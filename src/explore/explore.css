@@ -255,3 +255,84 @@
     padding: 18px;
   }
 }
+.addressbox,
+.place-input {
+  position: relative;
+}
+.addressbox input {
+  padding-right: 34px !important;
+}
+.addressbox button {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.suggest {
+  position: absolute;
+  top: 100%;
+  z-index: 6;
+  background: #1a282b;
+  width: 100%;
+  border: 1px solid #4c625a;
+  border-radius: 7px;
+  box-shadow: 0 8px 20px #0006;
+  max-height: 220px;
+  overflow: auto;
+}
+.suggest:empty,
+.suggest:not(:has(button)):has(small:empty) {
+  display: none;
+}
+.suggest button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 9px;
+}
+.suggest button:hover,
+.suggest [aria-selected="true"] {
+  background: #30453b;
+}
+.suggest small {
+  display: block;
+  color: #becbc3;
+  font-size: 12px;
+}
+.suggest > small:not(:empty) {
+  padding: 7px;
+}
+.place-input label small {
+  color: #c5f36a;
+}
+.community-panel textarea {
+  width: 100%;
+  min-height: 68px;
+  background: #111d21;
+  color: white;
+  padding: 9px;
+}
+.place-info gmp-place-details {
+  display: block;
+  color-scheme: dark;
+}
+.place-info {
+  max-width: min(410px, 92%);
+}
+.place-info section {
+  margin-top: 12px;
+}
+.pick-hint {
+  position: absolute;
+  bottom: 35px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  background: #20312c;
+  color: #ddf7be;
+  border-radius: 6px;
+  pointer-events: none;
+  text-align: center;
+}

@@ -1,14 +1,20 @@
+import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useEffect, useRef, useState } from "react";
 import { DateTime } from "luxon";
 import Search from "./Search";
 import Atlas from "./Atlas";
-import { apiKey, candidates, corridor, detail, search } from "./api";
+import { apiKey, candidates, corridor, detail } from "./api";
 import { analyse, zone } from "./analysis";
 import { groups } from "./config";
 import { PlaceInfo, Results } from "./Results";
 import "./explore.css";
-export default function Explorer() {
+export default function Explorer({ user, login }) {
+  const community = useReports();
+  useEffect(() => {
+    community.mark(null);
+    community.pick(false);
+  }, [user?.id]);
   const [from, setFrom] = useState({ label: "" }),
     [to, setTo] = useState({ label: "" }),
     [mode, setMode] = useState("walk"),
@@ -42,13 +48,6 @@ export default function Explorer() {
     },
     [],
   );
-  async function resolve(v, signal) {
-    if (v.coords) return v;
-    const list = await search(v.label, signal, true);
-    if (list.length !== 1)
-      throw Error("Select an address suggestion for " + v.label + ".");
-    return list[0];
-  }
   async function compare(e) {
     e.preventDefault();
     openDiscovery(null);
@@ -63,10 +62,9 @@ export default function Explorer() {
       const start = DateTime.fromISO(date, { zone }).toMillis();
       if (!Number.isFinite(start))
         throw Error("Choose a valid departure time.");
-      const a = await resolve(from, c.signal),
-        b = await resolve(to, c.signal);
-      setFrom(a);
-      setTo(b);
+      const a = from,
+        b = to;
+      if (!a.coords || !b.coords) throw Error("Select both addresses first.");
       const result = await candidates(a.coords, b.coords, mode, c.signal),
         out = [];
       for (const [i, r] of result.routes.entries()) {
@@ -216,7 +214,10 @@ export default function Explorer() {
               }}
             />
           </label>
-          <button className="primary" disabled={busy || !apiKey}>
+          <button
+            className="primary"
+            disabled={busy || !apiKey || !from.coords || !to.coords}
+          >
             {busy ? "Comparing…" : "Compare routes"}
           </button>
         </form>
@@ -305,20 +306,23 @@ export default function Explorer() {
               <button
                 className="poi-entry"
                 key={p.id}
-                onClick={() => pick(p.id)}
+                onClick={() => {
+                  community.select(null);
+                  pick(p.id);
+                }}
               >
                 {p.p.name || groups[p.group].label} · {p.status}
               </button>
             ))}
           </details>
         )}
-        <details>
-          <summary>Community reports</summary>
-          <p>
-            No verified community report layer is connected. Map places come
-            from Geoapify and OpenStreetMap.
-          </p>
-        </details>
+        <Community
+          key={user?.id || "guest"}
+          map={community}
+          route={r}
+          user={user}
+          login={login}
+        />
         <p className="fine">
           Fewer listed indicators can reflect missing data. The estimate does
           not measure personal safety.
@@ -326,18 +330,28 @@ export default function Explorer() {
       </aside>
       <div className="mapspace">
         <Atlas
+          community={community}
           routes={routes}
           selected={selected}
           choose={(id) => {
             select(id);
             pick("");
           }}
-          onPlace={pick}
+          onPlace={(id) => {
+            community.select(null);
+            pick(id);
+          }}
           origin={from.coords}
           filters={filters}
           alternatives={alternatives}
         />
-        {poi && (
+        {community.selected && (
+          <ReportInfo
+            r={community.selected}
+            close={() => community.select(null)}
+          />
+        )}
+        {poi && !community.selected && (
           <PlaceInfo
             findBusiness={() => openDiscovery({ routeId: r.id, poi })}
             p={poi}

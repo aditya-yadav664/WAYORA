@@ -3,6 +3,7 @@ import length from "@turf/length";
 import nearest from "@turf/nearest-point-on-line";
 import { groups, rules } from "./config";
 export const apiKey = import.meta.env.VITE_GEOAPIFY_API_KEY;
+const suggestionLimit = 6;
 const cache = new Map();
 export async function request(path, params, signal) {
   signal?.throwIfAborted();
@@ -32,13 +33,15 @@ export async function search(text, signal, forward = false, bias) {
     {
       text,
       filter: "countrycode:in",
-      limit: 5,
+      limit: suggestionLimit,
+      lang: "en",
       ...(bias ? { bias: "proximity:" + bias.join(",") } : {}),
     },
     signal,
   );
   return res.features.map((f) => ({
     label: f.properties.formatted,
+    feature: f,
     coords: f.geometry.coordinates,
   }));
 }

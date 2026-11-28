@@ -20,11 +20,12 @@ export default function Atlas({
   onPlace,
   origin,
   alternatives,
+  community,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
     latest = useRef(null);
-  latest.current = { onPlace, choose };
+  latest.current = { onPlace, choose, community };
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0);
@@ -45,6 +46,13 @@ export default function Atlas({
           attributionControl: false,
         });
         mapRef.current = map;
+        map.on("click", (event) => {
+          const c = latest.current.community;
+          if (c.picking) {
+            c.mark([event.lngLat.wrap().lng, event.lngLat.lat]);
+            c.pick(false);
+          }
+        });
         map.addControl(new maplibregl.NavigationControl());
         map.addControl(new maplibregl.FullscreenControl());
         map.addControl(
@@ -119,6 +127,7 @@ export default function Atlas({
             paint: { "text-color": "#101719" },
           });
           map.on("click", "points", async (e) => {
+            if (latest.current.community.picking) return;
             const f = e.features[0];
             if (f.properties.cluster) {
               const zoom = await map
@@ -128,12 +137,49 @@ export default function Atlas({
             } else latest.current.onPlace(f.properties.id);
           });
           map.on("click", "alternate", (e) => {
+            if (latest.current.community.picking) return;
             if (
               !map.queryRenderedFeatures(e.point, {
                 layers: ["points", "active"],
               }).length
             )
               latest.current.choose(e.features[0].properties.id);
+          });
+          map.addSource("community", { type: "geojson", data: fc([]) });
+          map.addLayer({
+            id: "community",
+            type: "circle",
+            source: "community",
+            paint: {
+              "circle-radius": 8,
+              "circle-color": [
+                "match",
+                ["get", "category"],
+                "lighting",
+                "#ffe28c",
+                "road",
+                "#f68c79",
+                "footpath",
+                "#bc9bf0",
+                "construction",
+                "#f7ad69",
+                "signal",
+                "#70dce3",
+                "sidewalk",
+                "#a2bdef",
+                "#aedb9e",
+              ],
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#eef7ee",
+            },
+          });
+          map.on("click", (event) => {
+            const c = latest.current.community;
+            if (c.picking) return;
+            const f = map.queryRenderedFeatures(event.point, {
+              layers: ["community"],
+            })[0];
+            if (f) c.select(c.reports.find((r) => r.id === f.properties.id));
           });
           setReady(true);
           fail("");
@@ -152,6 +198,30 @@ export default function Atlas({
       mapRef.current = null;
     };
   }, [attempt]);
+  useEffect(() => {
+    if (ready)
+      mapRef.current?.getSource("community")?.setData(
+        fc(
+          (community.visible ? community.reports : []).map((r) => ({
+            type: "Feature",
+            properties: { id: r.id, category: r.category },
+            geometry: {
+              type: "Point",
+              coordinates: [r.longitude, r.latitude],
+            },
+          })),
+        ),
+      );
+  }, [ready, community.visible, community.reports]);
+  useEffect(() => {
+    const m = mapRef.current;
+    if (!ready || !community.draft || !m) return;
+    const marker = new maplibregl.Marker({ color: "#ffae70" })
+      .setLngLat(community.draft)
+      .addTo(m);
+    m.easeTo({ center: community.draft });
+    return () => marker.remove();
+  }, [ready, community.draft]);
   const r = routes.find((x) => x.id === selected);
   useEffect(() => {
     if (!ready || !mapRef.current) return;
@@ -200,6 +270,11 @@ export default function Atlas({
   return (
     <div className="atlas">
       <div ref={el} className="canvas" />
+      {community.picking && (
+        <div className="pick-hint" role="status">
+          Click the street condition on the map.
+        </div>
+      )}
       <div className="maptools">
         <button
           disabled={!ready || !origin}

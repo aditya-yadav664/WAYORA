@@ -129,7 +129,7 @@ function App() {
       </header>
       {window.location.pathname === "/explore" ? (
         <React.Suspense fallback={<p>Loading route explorer…</p>}>
-          <Explorer />
+          <Explorer user={user} login={() => show("Log in")} />
         </React.Suspense>
       ) : (
         <>
@@ -377,10 +377,12 @@ function App() {
         {modal === "Privacy" ? (
           <p>
             Google handles sign-in through Supabase. The route explorer sends
-            selected locations to Geoapify. Opening Google business discovery
-            sends the selected business search or route section to Google Maps.
-            Current location is requested only when you choose it. Journey
-            searches are held in memory.
+            selected locations to Geoapify. Opening a supported business or
+            Google discovery sends the selected business search or route section
+            to Google Maps. Current location is requested only when you choose
+            it. Journey searches are held in memory. Submitted street reports go
+            to Supabase for moderation. Verified reports can show the chosen
+            point, description and an approved photo.
           </p>
         ) : modal === "Contact" ? (
           <p>A public contact address has not been provided for WAYORA yet.</p>

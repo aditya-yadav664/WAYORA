@@ -14,12 +14,27 @@ Passing times use distance progress interpolated through timed steps, falling ba
 
 The six specified weights total 90. A complete normalized score is raw points divided by 90, multiplied by 100. The component weights and prototype thresholds live in src/explore/config.js. Each density component saturates at its threshold. The gap and turn components decline linearly. Partial results show earned points, assessable weight and the range attributable to unassessed components. That range is not a statistical confidence interval. Coverage counts describe the records retrieved, not all activity on the street.
 
-A low score is not evidence of danger. Routes, street activity and opening times are estimates. Searches and route histories are not stored in Supabase. Verified community records require a confirmed schema and read policy before a layer can be connected.
+A low score is not evidence of danger. Routes, street activity and opening times are estimates. Searches and route histories are not stored in Supabase. Community observations are displayed in a separate verified layer.
 
 ## Google business information
 
-Set VITE_GOOGLE_MAPS_API_KEY in .env.local for local development and in the hosting environment before building. In the same billing-enabled Google Cloud project, enable Maps JavaScript API and Places UI Kit. Restrict the browser key to the production website and the intended localhost development origin using HTTP referrers. Apply API restrictions to those two services. Configure usage quotas and billing alerts for the project. [Google setup guide](https://developers.google.com/maps/documentation/javascript/places-ui-kit/get-started)
+Set VITE_GOOGLE_MAPS_API_KEY in .env.local for local development and in the hosting environment before building. In the same billing-enabled Google Cloud project, enable Maps JavaScript API, Places API (New) and Places UI Kit. Restrict the browser key to the production website and the intended localhost development origin using HTTP referrers. Apply API restrictions to these services. Configure usage quotas and billing alerts for the project. [Google setup guide](https://developers.google.com/maps/documentation/javascript/places-ui-kit/get-started)
 
-A selected map place opens an optional Google listing search biased toward its OSM coordinates. Choose a matching listing to see its Google details. Route discovery searches one category within 500 metres of one of four distance-based anchors. Six listings are requested per search. Panning, scoring and initial page load do not start a Google search. Changing a category or section while discovery is open requests a new search. Google controls the standard result cards, including any thumbnails they show. The selected detail card requests name, address, opening hours, website and phone.
+Opening a named, supported business starts one contextual Text Search. A distinctive name, compatible category and address evidence are required to display its official Google card automatically. Ambiguous branches retain the manual listing selector. Route discovery searches one category within 500 metres of one of four distance-based anchors. Six listings are requested per search. Panning, scoring and initial page load do not start a Google search. Changing a category or section while discovery is open requests a new search. Google controls the standard result cards, including any thumbnails they show. The selected detail card requests name, address, opening hours, website and phone.
 
 Google displays its own schedule and current status inside the official widget. Future passing-time estimates remain tied to the independently evaluated OSM schedules. Google content stays in the widget session, outside the map layers, score calculation and database. If Google denies a request without supplying a reason, WAYORA shows a general failure with a retry control.
+
+
+## Deploy community reports
+
+The migration is in supabase/migrations/202611280001_street_reports.sql. Review the existing database schema and storage policies in the Supabase dashboard first. The public API did not expose a street_reports table during development. The migration runs transactionally and deliberately stops on naming conflicts. Apply it through a trusted database administration session or the linked Supabase CLI. Only infrastructure descriptions and explicitly selected points are published after moderation.
+
+Deploy the verified-report-photo Edge Function with the CLI command below. It is a public, read-only endpoint. It accepts only a report UUID, checks the verified, unexpired projection and signs the approved private image for at most 90 seconds. Its service credential comes from the Edge runtime. The browser uses the publishable key.
+
+    supabase functions deploy verified-report-photo --no-verify-jwt
+
+After the intended moderator signs in with Google, verify their account in Supabase Authentication. In the project's SQL Editor, assign that account's UUID with a parameterized administrative insert or replace the placeholder below. Only a trusted database administrator should run this statement.
+
+    insert into wayora_private.moderators(user_id) values ('<verified auth.users UUID>');
+
+Moderators open Community street observations → Moderator review. Verification and explicit photo approval are separate decisions. The private action log records transitions. The default lifetime is 30 days from verification and can be adjusted in wayora_private.report_settings. Remaining live checks after deployment are Google-authenticated submission, actual storage upload, signed photo delivery, moderator review and public visibility on the deployed project.

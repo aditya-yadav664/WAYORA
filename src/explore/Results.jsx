@@ -1,3 +1,4 @@
+import { AutomaticBusiness } from "./AutomaticBusiness";
 import { groups } from "./config";
 import React from "react";
 import { clock } from "./analysis";
@@ -91,9 +92,7 @@ export function PlaceInfo({ p, close, findBusiness }) {
       <small>
         Geoapify · {p.p.datasource?.sourcename || "source not specified"}
       </small>
-      <button className="secondary business-link" onClick={findBusiness}>
-        Find Google Maps details
-      </button>
+      <AutomaticBusiness key={p.id} poi={p} manual={findBusiness} />
     </section>
   );
 }
