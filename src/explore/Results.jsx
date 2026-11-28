@@ -74,7 +74,7 @@ export function Results({ r }) {
     </details>
   );
 }
-export function PlaceInfo({ p, close }) {
+export function PlaceInfo({ p, close, findBusiness }) {
   return (
     <section className="place-info" aria-label="Place details">
       <button onClick={close} aria-label="Close place details">
@@ -91,6 +91,9 @@ export function PlaceInfo({ p, close }) {
       <small>
         Geoapify · {p.p.datasource?.sourcename || "source not specified"}
       </small>
+      <button className="secondary business-link" onClick={findBusiness}>
+        Find Google Maps details
+      </button>
     </section>
   );
 }

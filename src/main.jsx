@@ -377,8 +377,10 @@ function App() {
         {modal === "Privacy" ? (
           <p>
             Google handles sign-in through Supabase. The route explorer sends
-            selected locations to Geoapify. Current location is requested only
-            when you choose it. Journey searches are held in memory.
+            selected locations to Geoapify. Opening Google business discovery
+            sends the selected business search or route section to Google Maps.
+            Current location is requested only when you choose it. Journey
+            searches are held in memory.
           </p>
         ) : modal === "Contact" ? (
           <p>A public contact address has not been provided for WAYORA yet.</p>

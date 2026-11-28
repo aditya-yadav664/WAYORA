@@ -1,3 +1,4 @@
+import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useEffect, useRef, useState } from "react";
 import { DateTime } from "luxon";
 import Search from "./Search";
@@ -22,9 +23,11 @@ export default function Explorer() {
     [message, note] = useState(""),
     [busy, work] = useState(false),
     [drawer, expand] = useState(true);
+  const [discovery, openDiscovery] = useState(null);
   const controller = useRef(null),
     locateId = useRef(0);
   function invalidate() {
+    openDiscovery(null);
     controller.current?.abort();
     locateId.current++;
     work(false);
@@ -48,6 +51,7 @@ export default function Explorer() {
   }
   async function compare(e) {
     e.preventDefault();
+    openDiscovery(null);
     controller.current?.abort();
     const c = new AbortController();
     controller.current = c;
@@ -248,7 +252,23 @@ export default function Explorer() {
             </span>
           </button>
         ))}
-        {r && <Results r={r} />}
+        {r && (
+          <>
+            <details>
+              <summary>Nearby places</summary>
+              <p>
+                Google Maps information near selected sections of your journey.
+              </p>
+              <button
+                className="secondary"
+                onClick={() => openDiscovery({ routeId: r.id })}
+              >
+                Explore places around route
+              </button>
+            </details>
+            <Results r={r} />
+          </>
+        )}
         <details>
           <summary>Map layers & legend</summary>
           <label>
@@ -317,8 +337,21 @@ export default function Explorer() {
           filters={filters}
           alternatives={alternatives}
         />
-        {poi && <PlaceInfo p={poi} close={() => pick("")} />}
+        {poi && (
+          <PlaceInfo
+            findBusiness={() => openDiscovery({ routeId: r.id, poi })}
+            p={poi}
+            close={() => pick("")}
+          />
+        )}
       </div>
+      {r && discovery?.routeId === r.id && (
+        <BusinessDiscovery
+          route={r}
+          poi={discovery.poi}
+          close={() => openDiscovery(null)}
+        />
+      )}
     </main>
   );
 }

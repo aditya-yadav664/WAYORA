@@ -190,3 +190,68 @@
     font-size: 9px;
   }
 }
+.discovery {
+  width: min(920px, 95vw);
+  max-height: 88dvh;
+  overflow: auto;
+  color-scheme: dark;
+}
+.discovery h2 {
+  font-size: clamp(24px, 3vw, 40px);
+  margin: 10px 0;
+}
+.discovery p {
+  margin: 12px 0;
+}
+.discovery label {
+  display: inline-grid;
+  gap: 4px;
+  margin: 6px 12px 6px 0;
+  font-size: 14px;
+}
+.discovery select {
+  font: inherit;
+  color: inherit;
+  background: #19262a;
+  border: 1px solid #64736b;
+  border-radius: 6px;
+  padding: 8px;
+}
+.kit-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 18px;
+}
+.kit-columns > div {
+  min-width: 0;
+}
+.kit-columns > div:empty,
+.kit-columns > div:not(:has(gmp-place-details)):last-child {
+  display: none;
+}
+.discovery gmp-place-search,
+.discovery gmp-place-details {
+  display: block;
+  color-scheme: dark;
+  --gmp-mat-color-surface: #182426;
+  --gmp-mat-color-on-surface: #eef5ed;
+}
+.place-info .business-link {
+  float: none;
+  font-size: 14px;
+  margin-top: 12px;
+}
+.place-info {
+  max-height: 90%;
+  overflow: auto;
+}
+@media (max-width: 600px) {
+  dialog.discovery {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 85dvh;
+    border-radius: 14px 14px 0 0;
+    padding: 18px;
+  }
+}
