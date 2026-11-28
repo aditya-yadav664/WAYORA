@@ -709,3 +709,24 @@ dialog [role="status"] {
     opacity: 0.35;
   }
 }
+.real-map {
+  margin-top: 28px;
+  border-top: 1px solid #384441;
+  padding-top: 24px;
+}
+.real-map p {
+  margin: 10px 0;
+}
+.google-canvas {
+  width: 100%;
+  height: clamp(300px, 45vh, 540px);
+  border-radius: 10px;
+}
+.google-login {
+  width: 100%;
+}
+.email-divider {
+  text-align: center;
+  font-size: 13px;
+  color: #acb9b4;
+}

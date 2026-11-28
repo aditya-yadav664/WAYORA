@@ -16,6 +16,7 @@ import {
   Footprints,
   MessageCircle,
 } from "lucide-react";
+import { GoogleMap } from "./GoogleMap";
 import { MapPanel } from "./Map";
 import { supabase } from "./supabase";
 import "./styles.css";
@@ -79,6 +80,27 @@ function App() {
       dialog.current.showModal();
     }
   }, [modal]);
+  async function signWithGoogle() {
+    if (!supabase) {
+      message("Google sign-in is unavailable on this site.");
+      return;
+    }
+    working(true);
+    message("");
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: window.location.origin + window.location.pathname,
+        },
+      });
+      if (error) throw error;
+    } catch {
+      message("Could not start Google sign-in. Please try again.");
+    } finally {
+      working(false);
+    }
+  }
   async function sign(e) {
     e.preventDefault();
     if (!supabase) {
@@ -233,6 +255,7 @@ function App() {
               might encounter along the way.
             </p>
             <MapPanel large />
+            <GoogleMap />
           </div>
         </section>
         <section id="how" className="wrap section reveal">
@@ -377,7 +400,9 @@ function App() {
           <p>
             The illustrative explorer works without your location. Account forms
             send your email and password to WAYORA’s Supabase authentication
-            service. Signing in stores a session in this browser.
+            service. Google sign-in opens Google Accounts. Loading the real map
+            connects your browser to Google Maps. Signing in stores a session in
+            this browser.
           </p>
         ) : modal === "Contact" ? (
           <p>A public contact address has not been provided for WAYORA yet.</p>
@@ -396,6 +421,15 @@ function App() {
           </>
         ) : (
           <form onSubmit={sign}>
+            <button
+              className="secondary google-login"
+              type="button"
+              disabled={busy}
+              onClick={signWithGoogle}
+            >
+              Continue with Google
+            </button>
+            <span className="email-divider">or use email</span>
             <label>
               Email
               <input type="email" name="email" autoComplete="email" required />
