@@ -1,0 +1,140 @@
+import OpeningHours from "opening_hours";
+import { DateTime } from "luxon";
+import { rules, weights } from "./config";
+import { hours } from "./api";
+export const zone = "Asia/Kolkata";
+export const clock = (ms) =>
+  DateTime.fromMillis(ms, { zone }).toFormat("dd LLL, HH:mm");
+function passingSeconds(r, progress) {
+  let remaining = progress * r.distance,
+    seconds = 0;
+  if (
+    r.steps.length &&
+    r.steps.every((s) => Number.isFinite(s.time) && Number.isFinite(s.distance))
+  ) {
+    for (const s of r.steps) {
+      if (s.distance > 0 && remaining <= s.distance)
+        return seconds + (s.time * remaining) / s.distance;
+      remaining -= s.distance;
+      seconds += s.time;
+    }
+    return seconds;
+  }
+  return progress * r.time;
+}
+export function assessPlace(f, r, start) {
+  const pass = start + 1000 * passingSeconds(r, f.progress);
+  let status = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
+  const schedule = hours(f.p);
+  // The parser has no Indian holiday calendar. Holiday-dependent schedules stay unknown.
+  if (schedule && /\b(?:PH|SH)\b/.test(schedule)) status = "Unable to verify";
+  else if (schedule) {
+    try {
+      const local = DateTime.fromMillis(pass, { zone });
+      const wall = new Date(
+        local.year,
+        local.month - 1,
+        local.day,
+        local.hour,
+        local.minute,
+      );
+      const parser = new OpeningHours(schedule, {
+        lat: f.coords[1],
+        lon: f.coords[0],
+        address: { country_code: "in", state: f.p.state },
+      });
+      status = parser.getUnknown(wall)
+        ? "Unable to verify"
+        : parser.getState(wall)
+          ? "Listed open"
+          : "Listed closed";
+    } catch {
+      status = "Unable to verify";
+    }
+  }
+  return { ...f, pass, status, schedule };
+}
+function gap(places, total) {
+  const positions = [
+    0,
+    ...places.map((f) => f.progress).sort((a, b) => a - b),
+    1,
+  ];
+  return Math.max(
+    ...positions.slice(1).map((n, i) => (n - positions[i]) * total),
+  );
+}
+export function analyse(r, data, start) {
+  const places = data.places.map((f) => assessPlace(f, r, start)),
+    open = places.filter((p) => p.status === "Listed open"),
+    known = places.filter((p) =>
+      ["Listed open", "Listed closed"].includes(p.status),
+    );
+  const help = open.filter((p) =>
+    ["clinic", "hospital", "support"].includes(p.group),
+  );
+  const km = r.distance / 1000,
+    major = r.steps
+      .filter((s) => rules.major.includes(s.road_class))
+      .reduce((n, s) => n + s.distance, 0);
+  const road = r.steps.some((s) => s.road_class)
+    ? Math.min(1, major / r.distance)
+    : null;
+  const turns = r.steps.some((s) => s.instruction?.type)
+    ? r.steps.filter((s) =>
+        /^(?:Slight|Sharp|Uturn|Ramp|Exit|Stay)?(?:Right|Left)$|^RoundaboutEnter$/i.test(
+          s.instruction?.type || "",
+        ),
+      ).length
+    : null;
+  const activity = open.filter((p) => p.group === "activity").length,
+    transport = open.filter((p) => p.group === "transport").length;
+  const longest = gap(open, r.distance),
+    helpGap = gap(help, r.distance);
+  const usable = !data.failed;
+  const has = (g) =>
+    usable &&
+    !g.some((k) => data.unavailable?.includes(k)) &&
+    known.some((p) => g.includes(p.group));
+  const measures = [
+    has(["activity"]) ? activity / km / rules.openPerKm : null,
+    road,
+    has(["clinic", "hospital", "support"])
+      ? help.length / km / rules.helpPerKm
+      : null,
+    usable && !data.unavailable?.length && known.length
+      ? 1 - longest / rules.gapMetres
+      : null,
+    turns === null ? null : 1 - turns / km / rules.turnsPerKm,
+    has(["transport"]) ? transport / km / rules.transportPerKm : null,
+  ];
+  const components = weights.map(([name, max], i) => ({
+    name,
+    max,
+    value:
+      measures[i] === null ? null : Math.max(0, Math.min(1, measures[i])) * max,
+  }));
+  const available = components.filter((c) => c.value !== null),
+    raw = available.reduce((n, c) => n + c.value, 0),
+    possible = available.reduce((n, c) => n + c.max, 0);
+  return {
+    ...r,
+    start,
+    unavailable: data.unavailable,
+    places,
+    open,
+    help,
+    known,
+    road,
+    turns,
+    activity,
+    transport,
+    longest,
+    helpGap,
+    components,
+    raw,
+    possible,
+    score: possible === 90 ? Math.round((raw / 90) * 100) : null,
+    ...{ issues: data.issues, failed: data.failed },
+  };
+}
