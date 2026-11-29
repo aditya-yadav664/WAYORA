@@ -1,0 +1,46 @@
+/* ── Google Places badge ─────────────────────────────────────────────────── */
+.google-badge {
+  background: #142028;
+  border: 1px solid #2a4252;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.google-badge details summary small {
+  cursor: pointer;
+}
+.google-badge ul {
+  margin: 4px 0 0;
+  padding-left: 1.2rem;
+  font-size: 12px;
+  color: #9bb;
+}
+
+/* ── Street activity segment rating badge ────────────────────────────────── */
+.segment-rating {
+  font-size: 11px;
+  color: #9ccfbc;
+  margin-top: 2px;
+}
+
+/* ── Corridor settings row ───────────────────────────────────────────────── */
+.corridor-settings {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #9bb;
+  margin: 4px 0;
+}
+.corridor-settings label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.corridor-settings input[type="range"] {
+  width: 90px;
+  accent-color: #c5f36a;
+}

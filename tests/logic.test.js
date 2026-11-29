@@ -93,7 +93,7 @@ test("score is deterministic, missing evidence stays unknown, external layers do
   );
   assert.equal(a.score, null);
   assert.equal(a.possible, 0);
-  assert.equal(a.analysisVersion, "osm-activity-v2");
+  assert.equal(a.analysisVersion, "osm-activity-v3-google");
 });
 test("overnight and split hours use estimated passing time in India", () => {
   const f = {
@@ -138,7 +138,7 @@ test("route discovery paginates and preserves separate branches and polygon foot
     properties: { place_id: id, name: "Same branch name" },
     geometry: { type: "Point", coordinates: [lon, 12.97] },
   });
-  const offsets = [];
+  const offsets = new Set();
   const polygon = {
     ...feature("large", 77.605),
     geometry: {
@@ -162,11 +162,11 @@ test("route discovery paginates and preserves separate branches and polygon foot
       assert.equal(body.filter.buffer, 300);
       if (!body.categories.includes("commercial.shopping_mall"))
         return { features: [] };
-      offsets.push(body.offset);
+      offsets.add(body.offset);
       return {
         features:
           body.offset === 0
-            ? Array.from({ length: 200 }, (_, i) =>
+            ? Array.from({ length: 500 }, (_, i) =>
                 feature("branch-" + i, 77.601 + i * 0.00001),
               )
             : [polygon, feature("branch-0", 77.601), feature("outlier", 78)],
@@ -174,9 +174,9 @@ test("route discovery paginates and preserves separate branches and polygon foot
     },
     controller.signal,
   );
-  assert.deepEqual(offsets, [0, 200]);
+  assert.deepEqual([...offsets].sort((a, b) => a - b), [0, 500]);
   const result = normalisePlaces({ line, km: 2.1 }, data.records, 300);
-  assert.equal(result.length, 201);
+  assert.equal(result.length, 501);
   assert.equal(result.find((p) => p.id === "large").geometry.type, "Polygon");
   assert.ok(result.filter((p) => p.p.name === "Same branch name").length > 20);
   const long = {
@@ -191,7 +191,7 @@ test("route discovery paginates and preserves separate branches and polygon foot
     150,
     async (body) => {
       if (body.categories.includes("catering")) throw Error("Unavailable");
-      return { features: Array(200).fill(polygon) };
+      return { features: Array(500).fill(polygon) };
     },
     controller.signal,
     1,
@@ -256,6 +256,7 @@ test("canonical scoring only considers everyday businesses for the gap and prese
     null,
   );
 });
+
 test("typical street sections count a place once and pulse never displays stale or invalid categories", async () => {
   const { streetSections, activePulse } =
     await import("../src/explore/streetActivity.js");
@@ -285,7 +286,7 @@ test("typical street sections count a place once and pulse never displays stale 
     sections.reduce((n, s) => n + s.businesses, 0),
     2,
   );
-  assert.equal(sections[0].level, "Incomplete information");
+  assert.equal(sections[0].level, "Quiet stretch (no open shops)");
   assert.deepEqual(
     sections[0].geometry.coordinates.at(-1),
     sections[1].geometry.coordinates[0],
@@ -301,5 +302,73 @@ test("typical street sections count a place once and pulse never displays stale 
       now,
     ).map((r) => r.activity),
     [1],
+  );
+});
+
+test("Overture catalog merge deduplicates nearby same-name shops and Google periods evaluate in IST", async () => {
+  const { mergeCatalogPlaces } = await import("../src/explore/supabaseCatalog.js");
+  const { evaluateGoogleHoursAt } = await import("../src/explore/googlePlaces.js");
+
+  const osm = [
+    { id: "osm:1", coords: [77.674, 12.976], p: { name: "More Supermarket" } },
+  ];
+  const overture = [
+    { id: "overture:dup", coords: [77.67405, 12.97605], p: { name: "More Supermarket" } },
+    { id: "overture:new", coords: [77.675, 12.977], p: { name: "Sri Lakshmi Medicals" } },
+  ];
+  const merged = mergeCatalogPlaces(osm, overture);
+  assert.deepEqual(
+    merged.map((p) => p.id),
+    ["osm:1", "overture:new"],
+  );
+
+  // Sunday 22:30 IST -> Google day 0, 22:30
+  const periods = [
+    { open: { day: 0, hour: 9, minute: 0 }, close: { day: 0, hour: 23, minute: 0 } },
+  ];
+  assert.equal(
+    evaluateGoogleHoursAt({ periods }, Date.parse("2026-11-29T22:30:00+05:30")),
+    true,
+  );
+  assert.equal(
+    evaluateGoogleHoursAt({ periods }, Date.parse("2026-11-29T23:30:00+05:30")),
+    false,
+  );
+});
+
+
+test("walking mode adapts activity weights and preserves 90-point total", async () => {
+  const { activityWeights } = await import("../src/explore/config.js");
+  assert.deepEqual(activityWeights("walk"), [25, 0, 25, 25, 5, 10]);
+  assert.deepEqual(activityWeights("drive"), [25, 15, 15, 15, 10, 10]);
+  const r = {
+    mode: "walk",
+    km: 1,
+    distance: 1000,
+    time: 600,
+    steps: [],
+    line: { type: "LineString", coordinates: [[77.6, 12.97], [77.609, 12.97]] },
+  };
+  const out = analyse(r, { places: [], issues: [] }, Date.now());
+  assert.equal(out.maxPoints, 90);
+  assert.equal(out.score, null);
+});
+
+test("cameraEvidence counts mapped cameras within 60 m and weighs 60% density + 40% spread", async () => {
+  const { cameraEvidence } = await import("../src/explore/cameraEvidence.js");
+  const route = {
+    km: 1.08,
+    line: { type: "LineString", coordinates: [[77.65, 12.97], [77.66, 12.97]] },
+  };
+  const a = { id: 1, lon: 77.651, lat: 12.97 };
+  const cameras = cameraEvidence(route, [
+    a,
+    a,
+    { id: 2, lon: 77.658, lat: 12.97 },
+    { id: 3, lon: 77.658, lat: 12.973 },
+  ]);
+  assert.deepEqual(
+    [cameras.count, cameras.occupied, cameras.sections, cameras.index],
+    [2, 2, 3, 67],
   );
 });

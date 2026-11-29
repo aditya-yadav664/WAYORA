@@ -2,6 +2,8 @@ import { AutomaticBusiness } from "./AutomaticBusiness";
 import { groups } from "./config";
 import React from "react";
 import { clock } from "./analysis";
+import "./google-badge.css";
+
 export function Results({ r }) {
   const value = (n) => (r.failed ? "Unavailable" : n),
     km = (n) => (n / 1000).toFixed(2) + " km";
@@ -75,6 +77,48 @@ export function Results({ r }) {
     </details>
   );
 }
+
+function GoogleBadge({ googleData }) {
+  if (!googleData) return null;
+  const { openNow, rating, userRatingCount, weekdayDescriptions, businessStatus } = googleData;
+  const statusColor =
+    businessStatus === "CLOSED_PERMANENTLY" || businessStatus === "CLOSED_TEMPORARILY"
+      ? "#f4a1a2"
+      : openNow === true
+        ? "#c5f36a"
+        : openNow === false
+          ? "#ffcb91"
+          : "#aaa";
+  return (
+    <div className="google-badge">
+      <small style={{ color: statusColor }}>
+        {businessStatus === "CLOSED_PERMANENTLY"
+          ? "⚠ Permanently closed (Google)"
+          : businessStatus === "CLOSED_TEMPORARILY"
+            ? "⚠ Temporarily closed (Google)"
+            : openNow === true
+              ? "✓ Open now (Google)"
+              : openNow === false
+                ? "✗ Closed now (Google)"
+                : ""}
+      </small>
+      {rating != null && (
+        <small>
+          {" "}· ⭐ {rating.toFixed(1)}{userRatingCount ? ` (${userRatingCount.toLocaleString()} reviews)` : ""}
+        </small>
+      )}
+      {weekdayDescriptions?.length > 0 && (
+        <details>
+          <summary><small>Opening hours (Google)</small></summary>
+          <ul style={{ margin: "0.25rem 0", paddingLeft: "1.2rem", fontSize: "0.78rem" }}>
+            {weekdayDescriptions.map((d, i) => <li key={i}>{d}</li>)}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function PlaceInfo({ p, close, findBusiness }) {
   return (
     <section className="place-info" aria-label="Place details">
@@ -87,8 +131,16 @@ export function PlaceInfo({ p, close, findBusiness }) {
       </p>
       <p>{p.p.formatted}</p>
       <p>Estimated pass {clock(p.pass)} IST</p>
-      <strong>{p.status} at estimated passing time</strong>
+      <strong>
+        {p.status} at estimated passing time
+      </strong>
+      {p.osmStatus && p.osmStatus !== p.status && (
+        <small style={{ display: "block", color: "#aaa" }}>
+          OSM hours: {p.osmStatus}
+        </small>
+      )}
       <p>{p.schedule || "Opening hours not listed"}</p>
+      <GoogleBadge googleData={p.googleData} />
       <small>
         OpenStreetMap / Geoapify{" "}
         {p.p.datasource?.raw?.timestamp

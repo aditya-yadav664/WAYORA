@@ -180,13 +180,14 @@ export function StreetActivity({
               <>
                 <strong>Typical Nearby Business Activity</strong>
                 <p>
-                  OpenStreetMap / Geoapify · recurring hours at the estimated
-                  passing time. Counts describe mapped businesses.
+                  Google Maps + OpenStreetMap · evaluated at your estimated
+                  passing time in IST.
                 </p>
-                <p>
-                  Source update time unavailable. Cyan to lime shows fewer,
-                  moderate and more listed indicators. Grey sections have
-                  incomplete information.
+                <p style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "12px" }}>
+                  <span style={{ color: "#39e75f" }}>● High</span>
+                  <span style={{ color: "#38bdf8" }}>● Moderate</span>
+                  <span style={{ color: "#f59e0b" }}>● Low</span>
+                  <span style={{ color: "#ef4444" }}>● Quiet</span>
                 </p>
               </>
             ) : (

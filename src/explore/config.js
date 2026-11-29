@@ -30,13 +30,18 @@ export const groups = {
     color: "#f4b285",
   },
 };
+
 export const rules = {
-  corridor: 120,
-  chunkKm: 1.2,
-  maxChunks: 20,
+  // corridor buffer in metres (each side of the route)
+  corridor: 300,
+  // chunk size for the route slicing that feeds each Geoapify request
+  chunkKm: 1.0,
+  maxChunks: 50,
   maxUrbanKm: 48,
-  pageSize: 100,
-  enrichmentLimit: 8,
+  pageSize: 500,
+  // how many pages of 500 to fetch per chunk — 6 × 500 = 3000 max POIs per chunk
+  maxPages: 6,
+  enrichmentLimit: 30,
   major: ["motorway", "trunk", "primary", "secondary", "tertiary"],
   openPerKm: 4,
   helpPerKm: 1,
@@ -44,7 +49,8 @@ export const rules = {
   gapMetres: 1000,
   turnsPerKm: 6,
 };
-// Prototype thresholds. The visible six weights total 90; normalize a complete raw score by 90.
+
+// Prototype thresholds. The visible six weights total 90; normalize a complete raw score by maxPoints.
 export const weights = [
   ["Open places along the route", 25],
   ["Distance on main roads", 15],
@@ -53,3 +59,9 @@ export const weights = [
   ["Fewer turns", 10],
   ["Transport locations listed open", 10],
 ];
+
+const walkWeights = [25, 0, 25, 25, 5, 10];
+
+export function activityWeights(mode) {
+  return mode === "walk" ? walkWeights : weights.map(([, max]) => max);
+}

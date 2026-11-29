@@ -1,17 +1,21 @@
 import OpeningHours from "opening_hours";
 import { DateTime } from "luxon";
-import { rules, weights } from "./config.js";
+import { activityWeights, rules, weights } from "./config.js";
 import { measure } from "./requests.js";
+import { mergeStatus } from "./googlePlaces.js";
+
 const hours = (p) =>
   typeof p.opening_hours === "string"
     ? p.opening_hours
     : typeof p.datasource?.raw?.opening_hours === "string"
       ? p.datasource.raw.opening_hours
       : "";
+
 const evaluations = new WeakMap();
 export const zone = "Asia/Kolkata";
 export const clock = (ms) =>
   DateTime.fromMillis(ms, { zone }).toFormat("dd LLL, HH:mm");
+
 function passingSeconds(r, progress) {
   let remaining = progress * r.distance,
     seconds = 0;
@@ -29,25 +33,30 @@ function passingSeconds(r, progress) {
   }
   return progress * r.time;
 }
+
 export function assessPlace(f, r, start) {
   const pass = start + 1000 * passingSeconds(r, f.progress);
-  let status = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
+  let osmStatus = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
   const schedule = hours(f.p);
   const hoursSource = schedule
     ? typeof f.p.opening_hours === "string"
       ? "Geoapify"
       : "OpenStreetMap"
     : null;
-  // The parser has no Indian holiday calendar. Holiday-dependent schedules stay unknown.
+
   const cached = evaluations.get(f.p);
   if (
     cached &&
     cached.pass === pass &&
     cached.schedule === schedule &&
     cached.failed === f.detailFailed
-  )
-    return { ...f, pass, schedule, hoursSource, status: cached.status };
-  if (schedule && /\b(?:PH|SH)\b/.test(schedule)) status = "Unable to verify";
+  ) {
+    // Merge cached OSM status with Google data evaluated at exact passing time
+    const status = mergeStatus(cached.status, f.googleData, pass);
+    return { ...f, pass, schedule, hoursSource, osmStatus: cached.status, status };
+  }
+
+  if (schedule && /\b(?:PH|SH)\b/.test(schedule)) osmStatus = "Unable to verify";
   else if (schedule) {
     try {
       const local = DateTime.fromMillis(pass, { zone });
@@ -65,18 +74,23 @@ export function assessPlace(f, r, start) {
         lon: f.coords[0],
         address: { country_code: "in", state: f.p.state },
       });
-      status = parser.getUnknown(wall)
+      osmStatus = parser.getUnknown(wall)
         ? "Unable to verify"
         : parser.getState(wall)
           ? "Listed open"
           : "Listed closed";
     } catch {
-      status = "Unable to verify";
+      osmStatus = "Unable to verify";
     }
   }
-  evaluations.set(f.p, { pass, schedule, status, failed: f.detailFailed });
-  return { ...f, pass, status, schedule, hoursSource };
+
+  evaluations.set(f.p, { pass, schedule, status: osmStatus, failed: f.detailFailed });
+  
+  // Merge with Google live/scheduled data if available
+  const status = mergeStatus(osmStatus, f.googleData, pass);
+  return { ...f, pass, osmStatus, status, schedule, hoursSource };
 }
+
 function gap(places, total) {
   const positions = [
     0,
@@ -87,12 +101,22 @@ function gap(places, total) {
     ...positions.slice(1).map((n, i) => (n - positions[i]) * total),
   );
 }
+
 export function analyse(r, data, start) {
   const started = performance.now();
   const places = data.places.map((f) => assessPlace(f, r, start)),
-    open = places.filter((p) => p.status === "Listed open"),
+    open = places.filter(
+      (p) => p.status === "Listed open" || p.status === "Listed open (Google)",
+    ),
     known = places.filter((p) =>
-      ["Listed open", "Listed closed"].includes(p.status),
+      [
+        "Listed open",
+        "Listed open (Google)",
+        "Listed closed",
+        "Listed closed (Google)",
+        "Permanently closed",
+        "Temporarily closed",
+      ].includes(p.status),
     );
   const help = open.filter((p) =>
     ["clinic", "hospital", "support"].includes(p.group),
@@ -142,19 +166,26 @@ export function analyse(r, data, start) {
     turns === null ? null : 1 - turns / km / rules.turnsPerKm,
     has(["transport"]) ? transport / km / rules.transportPerKm : null,
   ];
-  const components = weights.map(([name, max], i) => ({
-    name,
-    max,
-    value:
-      measures[i] === null ? null : Math.max(0, Math.min(1, measures[i])) * max,
-  }));
+  const modeWeights = activityWeights(r.mode);
+  const components = weights.map(([name], i) => {
+    const max = modeWeights[i];
+    return {
+      name,
+      max,
+      value:
+        max === 0 || measures[i] === null
+          ? null
+          : Math.max(0, Math.min(1, measures[i])) * max,
+    };
+  });
+  const maxPoints = components.reduce((sum, c) => sum + c.max, 0);
   const available = components.filter((c) => c.value !== null),
     raw = available.reduce((n, c) => n + c.value, 0),
     possible = available.reduce((n, c) => n + c.max, 0);
   measure("scoring ms", performance.now() - started);
   return {
     ...r,
-    analysisVersion: "osm-activity-v2",
+    analysisVersion: "osm-activity-v3-google",
     start,
     unavailable: data.unavailable,
     coverage: data.coverage,
@@ -171,9 +202,10 @@ export function analyse(r, data, start) {
     majorRoadDistance: major,
     helpGap,
     components,
+    maxPoints,
     raw,
     possible,
-    score: possible === 90 ? Math.round((raw / 90) * 100) : null,
+    score: possible === maxPoints && maxPoints > 0 ? Math.round((raw / maxPoints) * 100) : null,
     ...{ issues: data.issues, failed: data.failed },
   };
 }

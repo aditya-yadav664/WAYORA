@@ -1,9 +1,14 @@
 import lineIntersect from "@turf/line-intersect";
 import inside from "@turf/boolean-point-in-polygon";
 import nearest from "@turf/nearest-point-on-line";
+import lineSliceAlong from "@turf/line-slice-along";
+import length from "@turf/length";
 import { representativePoint, validCoordinate } from "./geometry.js";
 import { groups } from "./config.js";
-export const pageSize = 200;
+
+// ─── Increased page-size: Geoapify v2/places max is 500 per request ───────────
+export const pageSize = 500;
+
 export const placeGroups = [
   [
     "large",
@@ -24,21 +29,7 @@ export const placeGroups = [
     "Everyday shops",
     "#c5f36a",
     "▤",
-    [
-      "convenience",
-      "food_and_drink",
-      "clothing",
-      "books",
-      "elektronics",
-      "furniture_and_interior",
-      "houseware_and_hardware",
-      "garden",
-      "baby_goods",
-      "toy_and_game",
-      "stationery",
-      "chemist",
-      "pet",
-    ].map((x) => "commercial." + x),
+    ["commercial", "service.beauty", "service.financial", "service.cleaning"],
     "activity",
   ],
   ["food", "Food and cafes", "#ffcb91", "♨", ["catering"], "activity"],
@@ -78,11 +69,12 @@ export const placeGroups = [
     "fuel",
     "Roadside services",
     "#f4b285",
-    "⚑",
+    "⛽",
     ["service.vehicle.fuel", "parking"],
     "fuel",
   ],
 ];
+
 export function routeSections(line, maxPositions = 1800) {
   const lines =
     line.type === "MultiLineString" ? line.coordinates : [line.coordinates];
@@ -98,45 +90,149 @@ export function routeSections(line, maxPositions = 1800) {
     return sections;
   });
 }
+
+/**
+ * Slice the route into ~chunkKm-length segments so that each Geoapify
+ * polyline-buffer request covers a manageable corridor area.  Smaller
+ * chunks mean the polygon is tighter -> fewer irrelevant results -> the
+ * API page budget goes further -> far more real POIs are captured.
+ */
+function chunkRoute(geometry, chunkKm = 1.0) {
+  const line =
+    geometry.type === "MultiLineString"
+      ? { type: "LineString", coordinates: geometry.coordinates.flat() }
+      : geometry;
+  const totalKm = length(line);
+  if (totalKm <= 0) return [line];
+  const count = Math.max(1, Math.ceil(totalKm / chunkKm));
+  const chunks = [];
+  for (let i = 0; i < count; i++) {
+    const start = (i / count) * totalKm;
+    const end = ((i + 1) / count) * totalKm;
+    try {
+      const sliced = lineSliceAlong(line, start, Math.min(end, totalKm));
+      if (sliced?.geometry?.coordinates?.length >= 2)
+        chunks.push(sliced.geometry);
+    } catch {
+      // skip degenerate slice
+    }
+  }
+  return chunks.length ? chunks : [line];
+}
+
+/**
+ * fetchAllPlacesAlongRoute -- the core POI fetcher.
+ *
+ * Key improvements over the original:
+ *  1. Routes are split into 1 km chunks (was using full polyline sections).
+ *     This tightens the buffer polygon -> more results per API call.
+ *  2. pageSize raised to 500 (Geoapify maximum).
+ *  3. maxPages raised to 6 by default (caller can still override).
+ *  4. Duplicate elimination by OSM id across chunks (was per-category only).
+ *  5. Parallel chunk fetching per category with concurrency limit of 3
+ *     so we don't get rate-limited.
+ */
 export async function fetchAllPlacesAlongRoute(
   line,
   width,
   load,
   signal,
-  maxPages = 3,
+  maxPages = 6,
 ) {
-  const sections = routeSections(line),
-    records = [],
-    coverage = [];
+  const chunkKm = Math.max(0.5, Math.min(1.2, width / 150));
+  const chunks = chunkRoute(line, chunkKm);
+  const records = [];
+  const coverage = [];
+  const seen = new Set(); // global dedup across all chunks & categories
+
   for (const [key, label, , , categories, group] of placeGroups) {
     let state = "complete";
-    for (const geometry of sections) {
-      for (let page = 0; page < maxPages; page++) {
-        signal.throwIfAborted();
-        try {
-          const { features } = await load(
-            {
-              categories,
-              filter: { type: "polyline", geometry, buffer: width },
-              limit: pageSize,
-              offset: page * pageSize,
-            },
-            signal,
+
+    // Process chunks with a concurrency window of 3
+    const concurrency = 3;
+    for (let ci = 0; ci < chunks.length; ci += concurrency) {
+      const batch = chunks.slice(ci, ci + concurrency);
+      const batchResults = await Promise.allSettled(
+        batch.map((geometry) =>
+          fetchChunk(geometry, categories, width, load, signal, maxPages, seen),
+        ),
+      );
+      for (const result of batchResults) {
+        if (result.status === "fulfilled") {
+          records.push(
+            ...result.value.records.map((feature) => ({
+              feature,
+              key,
+              group,
+            })),
           );
-          records.push(...features.map((feature) => ({ feature, key, group })));
-          if (features.length < pageSize) break;
-          if (page === maxPages - 1 && state !== "failed") state = "limited";
-        } catch {
+          if (result.value.limited && state !== "failed") state = "limited";
+        } else {
           signal.throwIfAborted();
-          state = "failed";
-          break;
+          if (state !== "failed") state = "failed";
         }
       }
+      signal.throwIfAborted();
     }
+
     coverage.push({ key, label, group, state });
   }
+
   return { records, coverage };
 }
+
+async function fetchChunk(
+  geometry,
+  categories,
+  width,
+  load,
+  signal,
+  maxPages,
+  seen,
+) {
+  const chunkRecords = [];
+  let limited = false;
+
+  for (let page = 0; page < maxPages; page++) {
+    signal.throwIfAborted();
+    const { features } = await load(
+      {
+        categories,
+        filter: { type: "polyline", geometry, buffer: width },
+        limit: pageSize,
+        offset: page * pageSize,
+      },
+      signal,
+    );
+
+    for (const feature of features) {
+      const p = feature?.properties;
+      if (!p) continue;
+      // Build a stable dedup key
+      const raw = p.datasource?.raw;
+      const osmKey =
+        raw?.osm_type && raw?.osm_id
+          ? `osm:${raw.osm_type}:${raw.osm_id}`
+          : null;
+      const dedupKey =
+        osmKey ||
+        p.place_id ||
+        `src:${p.name || ""}|${p.formatted || ""}|${p.lon?.toFixed(5)},${p.lat?.toFixed(5)}`;
+
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      chunkRecords.push(feature);
+    }
+
+    // If we got fewer results than a full page, there's nothing more to fetch
+    if (features.length < pageSize) break;
+    // If this was the last allowed page, mark as limited
+    if (page === maxPages - 1) limited = true;
+  }
+
+  return { records: chunkRecords, limited };
+}
+
 function routeProjection(line, anchor, geometry) {
   let closest = nearest(line, anchor).properties;
   if (!["Polygon", "MultiPolygon"].includes(geometry?.type)) return closest;
@@ -161,6 +257,7 @@ function routeProjection(line, anchor, geometry) {
     }
   return closest;
 }
+
 export function normalisePlaces(route, records, width) {
   const places = new Map();
   for (const { feature, key, group } of records) {

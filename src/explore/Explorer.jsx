@@ -3,15 +3,41 @@ import { PlaceSuggestion } from "./PlaceSuggestion";
 import { Overview, PlaceList, km, metrics } from "./Overview";
 import { placeGroups } from "./discovery";
 import { browserCoordinate } from "./geometry";
-import { Bike, CarFront, Footprints } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bike,
+  Camera,
+  CarFront,
+  Footprints,
+  GitCompareArrows,
+  ShieldCheck,
+} from "lucide-react";
+import RouteInsightsModal from "./RouteInsightsModal";
 import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DateTime } from "luxon";
 import Search from "./Search";
 import Atlas from "./Atlas";
-import { apiKey, candidates, corridor, detail, reverse } from "./api";
+import {
+  apiKey,
+  candidates,
+  corridor,
+  customCandidate,
+  detail,
+  reverse,
+} from "./api";
 import { analyse, zone } from "./analysis";
+import {
+  discoverGooglePlacesAlongRoute,
+  enrichUnmatchedWithSearchText,
+  mergeGoogleIntoPlaces,
+} from "./googlePlaces";
+import {
+  fetchCatalogAlongRoute,
+  mergeCatalogPlaces,
+} from "./supabaseCatalog";
+import { fetchLocalOvertureAlongRoute } from "./overtureTiles";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
@@ -40,15 +66,26 @@ export default function Explorer({ user, login }) {
     [position, setPosition] = useState(null),
     [geo, setGeo] = useState(""),
     [segment, setSegment] = useState(null),
-    [pages, setPages] = useState(3);
+    [pages, setPages] = useState(6);
+  const googleEnricher = useRef(null);
   const [discovery, openDiscovery] = useState(null);
+  const [insightsTab, setInsightsTab] = useState(null);
+  const [showCameras, setShowCameras] = useState(false);
+  const [routeCameras, setRouteCameras] = useState([]);
+  const [customVias, setCustomVias] = useState([]);
+  const [pickingVia, setPickingVia] = useState(false);
   const controller = useRef(null),
     locateId = useRef(0),
     reverseRequest = useRef(null);
   function invalidate(cancelLocation = true) {
     setSegment(null);
     openDiscovery(null);
+    setInsightsTab(null);
+    setRouteCameras([]);
+    setCustomVias([]);
+    setPickingVia(false);
     controller.current?.abort();
+    googleEnricher.current?.abort();
     if (cancelLocation) {
       locateId.current++;
       reverseRequest.current?.abort();
@@ -62,11 +99,103 @@ export default function Explorer({ user, login }) {
   useEffect(
     () => () => {
       controller.current?.abort();
+      googleEnricher.current?.abort();
       locateId.current++;
       reverseRequest.current?.abort();
     },
     [],
   );
+  async function scoreCandidate(r, nextWidth, nextPages, start, signal) {
+    const [catalogRows, localOvertureRows] = await Promise.all([
+      fetchCatalogAlongRoute(r, nextWidth, signal).catch(() => []),
+      fetchLocalOvertureAlongRoute(r, nextWidth, signal).catch(() => []),
+    ]);
+    const catalogPlaces = mergeCatalogPlaces(catalogRows, localOvertureRows);
+
+    const [osmData, googleRaw] = await Promise.all([
+      corridor(r, signal, nextWidth, nextPages),
+      discoverGooglePlacesAlongRoute(r, nextWidth, signal).catch(() => []),
+    ]);
+    const basePlaces = mergeCatalogPlaces(osmData.places, catalogPlaces);
+    const mergedPlaces = mergeGoogleIntoPlaces(
+      basePlaces,
+      googleRaw,
+      r,
+      nextWidth,
+    ).filter((p) => p.metres <= nextWidth);
+    return analyse(r, { ...osmData, places: mergedPlaces }, start);
+  }
+
+  function startBackgroundEnrichment(routeList) {
+    const ge = new AbortController();
+    googleEnricher.current = ge;
+    const uniquePlaces = [
+      ...new Map(
+        routeList.flatMap((r) => r.places).map((p) => [p.id, p]),
+      ).values(),
+    ];
+    void enrichUnmatchedWithSearchText(uniquePlaces, ge.signal, (updates) => {
+      if (ge.signal.aborted || !updates.size) return;
+      setRoutes((current) =>
+        current.map((r) => {
+          if (!r.places.some((p) => updates.has(p.id))) return r;
+          const updatedPlaces = r.places.map((p) =>
+            updates.has(p.id) ? { ...p, googleData: updates.get(p.id) } : p,
+          );
+          return analyse(
+            r,
+            {
+              places: updatedPlaces,
+              failed: r.failed,
+              unavailable: r.unavailable,
+              issues: r.issues,
+              coverage: r.coverage,
+            },
+            r.start,
+          );
+        }),
+      );
+    });
+  }
+
+  async function addCustomVia(coords) {
+    if (!from.coords || !to.coords) return;
+    const nextVias = [...customVias.slice(-2), coords];
+    setCustomVias(nextVias);
+    setPickingVia(false);
+    controller.current?.abort();
+    googleEnricher.current?.abort();
+    const c = new AbortController();
+    controller.current = c;
+    work(true);
+    note("Routing through your chosen road…");
+    try {
+      const start = DateTime.fromISO(date, { zone }).toMillis();
+      if (!Number.isFinite(start)) throw Error("Choose a valid departure time.");
+      const raw = await customCandidate(
+        from.coords,
+        nextVias,
+        to.coords,
+        mode,
+        c.signal,
+      );
+      const analysed = await scoreCandidate(raw, width, pages, start, c.signal);
+      c.signal.throwIfAborted();
+      setRoutes((current) => {
+        const withoutOld = current.filter((x) => x.id !== "custom_path");
+        const next = [...withoutOld, analysed];
+        startBackgroundEnrichment([analysed]);
+        return next;
+      });
+      select("custom_path");
+      note("Custom road route added and scored.");
+    } catch (e) {
+      if (!c.signal.aborted) note(e.message || "Could not route through that road.");
+    } finally {
+      if (!c.signal.aborted) work(false);
+    }
+  }
+
   async function compare(
     e,
     nextMode = mode,
@@ -76,7 +205,10 @@ export default function Explorer({ user, login }) {
     e?.preventDefault();
     setSegment(null);
     openDiscovery(null);
+    setCustomVias([]);
+    setPickingVia(false);
     controller.current?.abort();
+    googleEnricher.current?.abort();
     const c = new AbortController();
     controller.current = c;
     work(true);
@@ -94,16 +226,18 @@ export default function Explorer({ user, login }) {
         out = [];
       for (const [i, r] of result.routes.entries()) {
         note(
-          "Checking places along route " +
+          "Checking OSM & Google Maps places along route " +
             (i + 1) +
             " of " +
             result.routes.length +
             "…",
         );
-        const analysed = analyse(
+        const analysed = await scoreCandidate(
           r,
-          await corridor(r, c.signal, nextWidth, nextPages),
+          nextWidth,
+          nextPages,
           start,
+          c.signal,
         );
         out.push(analysed);
         c.signal.throwIfAborted();
@@ -118,6 +252,8 @@ export default function Explorer({ user, login }) {
           : "Compare " + out.length + " distinct routes.") +
           (result.failed ? " Some routing requests failed." : ""),
       );
+
+      startBackgroundEnrichment(out);
     } catch (e) {
       if (!c.signal.aborted) note(e.message || "Comparison failed. Try again.");
     } finally {
@@ -300,18 +436,19 @@ export default function Explorer({ user, login }) {
                 const w = +e.target.value;
                 invalidate();
                 setWidth(w);
-                setPages(3);
-                if (from.coords && to.coords) compare(null, mode, w, 3);
+                setPages(6);
+                if (from.coords && to.coords) compare(null, mode, w, 6);
               }}
             >
-              <option value="150">150 m · Close</option>
+              <option value="150">150 m · Close (fastest)</option>
               <option value="300">300 m · Standard</option>
-              <option value="500">500 m · Expanded</option>
+              <option value="500">500 m · Expanded (slower)</option>
             </select>
           </label>
           <small>
-            Distance from the route measures proximity. Actual detours may
-            differ.
+            Distance from route for place discovery. Narrower = faster &amp; more
+            accurate. Each option now fetches up to 6 pages of 500 places per
+            segment.
           </small>
           <fieldset className="travel-modes">
             <legend>Travel mode</legend>
@@ -382,6 +519,15 @@ export default function Explorer({ user, login }) {
                 {x.time === Math.min(...routes.map((y) => y.time))
                   ? " · Fastest"
                   : ""}
+                {routes.length > 1 &&
+                (x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100)) ===
+                  Math.max(
+                    ...routes.map(
+                      (y) => y.score ?? Math.round((y.raw / (y.maxPoints || 90)) * 100),
+                    ),
+                  )
+                  ? " · Higher activity"
+                  : ""}
               </span>
               <span>
                 {x.score === null
@@ -405,6 +551,50 @@ export default function Explorer({ user, login }) {
         })}
         {r && (
           <>
+            <div className="insights-trigger-grid">
+              <button
+                type="button"
+                className="insights-trigger-btn"
+                onClick={() => setInsightsTab("score")}
+              >
+                <span>
+                  <strong>
+                    <ShieldCheck size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                    Night Activity Score · {r.score ?? "Partial"}
+                  </strong>
+                  <small>What goes into this score &amp; travel-mode weights</small>
+                </span>
+                <ArrowUpRight size={17} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="insights-trigger-btn"
+                onClick={() => setInsightsTab("compare")}
+              >
+                <span>
+                  <strong>
+                    <GitCompareArrows size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                    Compare {routes.length} {routes.length === 1 ? "route" : "routes"} in depth
+                  </strong>
+                  <small>Side-by-side shops, gaps, roads &amp; safety factors</small>
+                </span>
+                <ArrowUpRight size={17} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="insights-trigger-btn cctv"
+                onClick={() => setInsightsTab("cctv")}
+              >
+                <span>
+                  <strong>
+                    <Camera size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                    CCTV surveillance spots
+                  </strong>
+                  <small>Route camera map &amp; 500 m spread indicator</small>
+                </span>
+                <ArrowUpRight size={17} aria-hidden="true" />
+              </button>
+            </div>
             <details>
               <summary>Nearby places</summary>
               <p>
@@ -513,6 +703,34 @@ export default function Explorer({ user, login }) {
           filters={filters}
           filter={filter}
           alternatives={alternatives}
+          corridorWidth={width}
+          routeCameras={routeCameras}
+          showCameras={showCameras}
+          onToggleCameras={() => setShowCameras((v) => !v)}
+          onOpenCctv={() => setInsightsTab("cctv")}
+          customVias={customVias}
+          pickingVia={pickingVia}
+          onTogglePickVia={() => {
+            community.pick(false);
+            setPickingVia((v) => !v);
+          }}
+          onPickVia={addCustomVia}
+          onClearVias={() => {
+            setCustomVias([]);
+            setPickingVia(false);
+            setRoutes((current) => {
+              const next = current.filter((x) => x.id !== "custom_path");
+              if (selected === "custom_path" && next[0]) select(next[0].id);
+              note(
+                next.length <= 1
+                  ? next.length === 1
+                    ? "One distinct route returned."
+                    : ""
+                  : "Compare " + next.length + " distinct routes.",
+              );
+              return next;
+            });
+          }}
         />
         {community.selected && (
           <ReportInfo
@@ -535,6 +753,20 @@ export default function Explorer({ user, login }) {
           close={() => openDiscovery(null)}
         />
       )}
+      <RouteInsightsModal
+        openTab={insightsTab}
+        onClose={() => setInsightsTab(null)}
+        route={r}
+        routes={routes}
+        onSelectRoute={(id) => {
+          setSegment(null);
+          select(id);
+          pick("");
+        }}
+        showCamerasOnMap={showCameras}
+        onToggleCamerasOnMap={() => setShowCameras((v) => !v)}
+        onCamerasLoaded={(data) => setRouteCameras(data?.mapped?.cameras || [])}
+      />
     </main>
   );
 }

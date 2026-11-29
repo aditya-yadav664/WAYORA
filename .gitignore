@@ -1,6 +1,8 @@
 .env*
 node_modules/
 dist/
+__pycache__/
+*.pyc
 !.env.example
 playwright-report/
 test-results/

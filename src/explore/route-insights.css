@@ -1,0 +1,576 @@
+/* ── Glassmorphic Route Insights & Comparison Popup ──────────────────────── */
+.insights-dialog {
+  width: min(760px, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgba(173, 198, 224, 0.22);
+  border-radius: 22px;
+  background: radial-gradient(circle at 82% 8%, rgba(168, 128, 72, 0.22), transparent 44%),
+    radial-gradient(circle at 12% 72%, rgba(44, 84, 194, 0.28), transparent 52%),
+    linear-gradient(165deg, #0b101b 0%, #0d1322 52%, #0a0f18 100%);
+  color: #f1f5f9;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.insights-dialog::backdrop {
+  background: rgba(5, 8, 14, 0.76);
+  backdrop-filter: blur(6px);
+}
+
+.insights-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 34px);
+}
+
+.insights-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 22px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.insights-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.insights-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.insights-tabs button[aria-selected="true"] {
+  background: rgba(230, 200, 138, 0.16);
+  border-color: rgba(230, 200, 138, 0.7);
+  color: #f8e7bf;
+  box-shadow: 0 0 18px rgba(230, 200, 138, 0.16);
+}
+
+.insights-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.insights-body {
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  display: grid;
+  gap: 18px;
+}
+
+/* ── Night Activity Score Header ─────────────────────────────────────────── */
+.score-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.score-hero h2 {
+  margin: 0;
+  font-size: clamp(24px, 4vw, 32px);
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.score-hero p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.score-ring {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.score-ring svg {
+  width: 90px;
+  height: 90px;
+  transform: rotate(-90deg);
+}
+
+.score-ring circle {
+  fill: none;
+  stroke-width: 3.1;
+}
+
+.score-ring circle:first-child {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+
+.score-ring circle:last-child {
+  stroke: #eef2f6;
+  stroke-linecap: round;
+}
+
+.score-ring b {
+  position: absolute;
+  display: grid;
+  text-align: center;
+  font-size: 24px;
+  line-height: 1;
+  color: #ffffff;
+}
+
+.score-ring b small {
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+  margin-top: 3px;
+}
+
+/* ── Travel By Mode Switcher ─────────────────────────────────────────────── */
+.travel-by-box {
+  justify-self: center;
+  padding: 12px 18px 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: grid;
+  gap: 10px;
+  text-align: center;
+}
+
+.travel-by-box span {
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.travel-by-buttons {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+}
+
+.travel-by-buttons button {
+  width: 60px;
+  height: 50px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.72);
+  color: #94a3b8;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.travel-by-buttons button[aria-pressed="true"] {
+  border-color: #e6c88a;
+  color: #ffffff;
+  background: rgba(230, 200, 138, 0.12);
+  box-shadow: 0 0 18px rgba(230, 200, 138, 0.24);
+}
+
+/* ── Glassmorphic Factor Card ("What goes into this score") ──────────────── */
+.glass-factor-card {
+  border-radius: 20px;
+  padding: 18px 20px;
+  border: 1px solid rgba(190, 208, 238, 0.22);
+  background: radial-gradient(circle at 86% 12%, rgba(196, 154, 88, 0.22), transparent 48%),
+    radial-gradient(circle at 8% 72%, rgba(41, 88, 219, 0.34), transparent 56%),
+    rgba(16, 23, 41, 0.84);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.glass-card-kicker {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #d6c39c;
+  margin-bottom: 10px;
+}
+
+.glass-factor-card h3 {
+  margin: 0 0 14px;
+  font-size: 18px;
+  color: #ffffff;
+}
+
+.factor-rows {
+  display: grid;
+}
+
+.factor-row {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.factor-row:first-child {
+  border-top: none;
+}
+
+.factor-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 30%, #f5dfb0, #bfa065);
+  color: #141923;
+  font-size: 13px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 3px rgba(230, 200, 138, 0.18);
+}
+
+.factor-text strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: #e2e8f0;
+}
+
+.factor-text p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.factor-pts {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+
+.factor-pts.muted {
+  color: #d69e8e;
+  font-weight: 600;
+}
+
+/* ── Route Comparison Grid ───────────────────────────────────────────────── */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.compare-card {
+  border-radius: 18px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.72);
+  display: grid;
+  gap: 10px;
+}
+
+.compare-card.active {
+  border-color: rgba(197, 243, 106, 0.65);
+  background: linear-gradient(170deg, rgba(32, 54, 42, 0.65), rgba(15, 23, 42, 0.85));
+}
+
+.compare-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 8px;
+}
+
+.compare-head h4 {
+  margin: 0;
+  font-size: 16px;
+  color: #ffffff;
+}
+
+.compare-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(197, 243, 106, 0.16);
+  color: #c5f36a;
+  border: 1px solid rgba(197, 243, 106, 0.35);
+  white-space: nowrap;
+  flex: none;
+}
+
+.compare-metrics {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.compare-metrics div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.compare-metrics dt {
+  color: #94a3b8;
+}
+
+.compare-metrics dd {
+  margin: 0;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+/* ── CCTV Rough Route Map & Two-Way Card ─────────────────────────────────── */
+.cctv-map-frame {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: radial-gradient(circle at 50% 45%, #121c2c 0%, #090e18 100%);
+  padding: 12px;
+}
+
+.cctv-svg {
+  width: 100%;
+  height: 260px;
+  display: block;
+}
+
+.cctv-legend-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.cctv-weights-card {
+  border-radius: 18px;
+  padding: 16px 18px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: linear-gradient(180deg, rgba(22, 31, 48, 0.92), rgba(13, 19, 32, 0.95));
+  display: grid;
+  gap: 14px;
+}
+
+.cctv-weights-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.cctv-weights-head strong {
+  color: #38bdf8;
+  letter-spacing: 0.1em;
+}
+
+.cctv-meter-row {
+  display: grid;
+  gap: 6px;
+}
+
+.cctv-meter-labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 14px;
+  color: #f1f5f9;
+}
+
+.cctv-meter-labels span small {
+  margin-left: 6px;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.cctv-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.cctv-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4, #22d3ee);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.65);
+  transition: width 0.35s ease;
+}
+
+.insights-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.insights-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.12);
+  color: #bae6fd;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.insights-btn[aria-pressed="true"] {
+  background: rgba(34, 211, 238, 0.24);
+  border-color: #22d3ee;
+  color: #ffffff;
+}
+
+/* ── Trigger buttons in sidebar ──────────────────────────────────────────── */
+.insights-trigger-grid {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.insights-trigger-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(230, 200, 138, 0.28);
+  background: linear-gradient(135deg, rgba(23, 33, 54, 0.9), rgba(14, 22, 32, 0.95));
+  color: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.insights-trigger-btn:hover {
+  border-color: rgba(230, 200, 138, 0.65);
+  transform: translateY(-1px);
+}
+
+.insights-trigger-btn.cctv {
+  border-color: rgba(34, 211, 238, 0.35);
+}
+
+.insights-trigger-btn.cctv:hover {
+  border-color: rgba(34, 211, 238, 0.75);
+}
+
+.insights-trigger-btn small {
+  display: block;
+  font-size: 12px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+/* ── Map Elements Tri-Button ─────────────────────────────────────────────── */
+.poi-scope-bar {
+  position: absolute;
+  top: 12px;
+  right: 54px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(16, 26, 30, 0.92);
+  border: 1px solid #41645c;
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+  backdrop-filter: blur(6px);
+}
+
+.poi-scope-bar button {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.poi-scope-bar button:hover {
+  color: #ffffff;
+}
+
+.poi-scope-bar button[aria-pressed="true"] {
+  background: #233a33;
+  color: #c5f36a;
+  box-shadow: inset 0 0 0 1px rgba(197, 243, 106, 0.45);
+}
+
+@media (max-width: 760px) {
+  .poi-scope-bar {
+    top: auto;
+    bottom: 36px;
+    right: 8px;
+  }
+  .poi-scope-bar button {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+}
+
+.popup-google-hours:empty {
+  display: none;
+  margin: 0;
+}
+
+.popup-google-hours {
+  margin: 4px 0 6px;
+  max-width: 276px;
+  max-height: 150px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.popup-google-hours gmp-place-details {
+  display: block;
+  width: 100%;
+  max-width: 276px;
+  min-width: 0;
+}
+
+.maplibregl-popup {
+  z-index: 5;
+}
+
+.maptools button[aria-pressed="true"] {
+  color: #38bdf8;
+  font-weight: 700;
+}
