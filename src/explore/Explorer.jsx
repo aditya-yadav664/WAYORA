@@ -1,3 +1,7 @@
+import { PlaceSuggestion } from "./PlaceSuggestion";
+import { Overview, PlaceList, km, metrics } from "./Overview";
+import { placeGroups } from "./discovery";
+import { validCoordinate } from "./geometry";
 import { Bike, CarFront, Footprints } from "lucide-react";
 import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
@@ -5,10 +9,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { DateTime } from "luxon";
 import Search from "./Search";
 import Atlas from "./Atlas";
-import { apiKey, candidates, corridor, detail } from "./api";
+import { apiKey, candidates, corridor, detail, reverse } from "./api";
 import { analyse, zone } from "./analysis";
-import { groups } from "./config";
-import { PlaceInfo, Results } from "./Results";
+
+import { PlaceInfo } from "./Results";
 import "./explore.css";
 export default function Explorer({ user, login }) {
   const community = useReports();
@@ -25,18 +29,25 @@ export default function Explorer({ user, login }) {
   const [routes, setRoutes] = useState([]),
     [selected, select] = useState(""),
     [place, pick] = useState(""),
-    [filters, filter] = useState(Object.keys(groups)),
+    [filters, filter] = useState(placeGroups.map((g) => g[0])),
     [alternatives, toggle] = useState(true),
     [message, note] = useState(""),
     [busy, work] = useState(false),
     [drawer, expand] = useState(true);
+  const [suggesting, setSuggesting] = useState(false);
+  const [width, setWidth] = useState(300),
+    [position, setPosition] = useState(null),
+    [geo, setGeo] = useState(""),
+    [segment, setSegment] = useState(null),
+    [pages, setPages] = useState(3);
   const [discovery, openDiscovery] = useState(null);
   const controller = useRef(null),
     locateId = useRef(0);
-  function invalidate() {
+  function invalidate(cancelLocation = true) {
+    setSegment(null);
     openDiscovery(null);
     controller.current?.abort();
-    locateId.current++;
+    if (cancelLocation) locateId.current++;
     work(false);
     setRoutes([]);
     pick("");
@@ -45,12 +56,18 @@ export default function Explorer({ user, login }) {
   useEffect(
     () => () => {
       controller.current?.abort();
-      locateId.current++;
+      if (cancelLocation) locateId.current++;
     },
     [],
   );
-  async function compare(e, nextMode = mode) {
+  async function compare(
+    e,
+    nextMode = mode,
+    nextWidth = width,
+    nextPages = pages,
+  ) {
     e?.preventDefault();
+    setSegment(null);
     openDiscovery(null);
     controller.current?.abort();
     const c = new AbortController();
@@ -76,7 +93,11 @@ export default function Explorer({ user, login }) {
             result.routes.length +
             "…",
         );
-        const analysed = analyse(r, await corridor(r, c.signal), start);
+        const analysed = analyse(
+          r,
+          await corridor(r, c.signal, nextWidth, nextPages),
+          start,
+        );
         out.push(analysed);
         c.signal.throwIfAborted();
         setRoutes((current) => [...current, analysed]);
@@ -97,40 +118,63 @@ export default function Explorer({ user, login }) {
     }
   }
   function locate() {
-    invalidate();
-    const id = locateId.current;
-    if (!navigator.geolocation) {
-      note("Location unavailable. Type a starting address.");
+    const id = ++locateId.current;
+    setGeo("Finding your location…");
+    const failed = () => {
+      if (id === locateId.current)
+        setGeo(
+          "We couldn't access your current location. Enter your starting point instead.",
+        );
+    };
+    if (!window.isSecureContext || !navigator.geolocation) {
+      failed();
       return;
     }
-    note("Locating your starting point…");
     navigator.geolocation.getCurrentPosition(
-      (p) => {
-        if (id === locateId.current) {
-          setFrom({
-            label: "Current location",
-            coords: [p.coords.longitude, p.coords.latitude],
-          });
-          note("");
+      async (result) => {
+        if (id !== locateId.current) return;
+        const coords = [result.coords.longitude, result.coords.latitude];
+        if (!validCoordinate(coords)) {
+          failed();
+          return;
+        }
+        controller.current?.abort();
+        setRoutes([]);
+        work(false);
+        pick("");
+        setPosition({ coords, accuracy: result.coords.accuracy });
+        setFrom({ label: "Your current location", coords });
+        setGeo("");
+        try {
+          const label = await reverse(coords);
+          if (id === locateId.current && label) setFrom({ label, coords });
+        } catch {
+          /* The coordinate remains usable. */
         }
       },
-      () => {
-        if (id === locateId.current)
-          note("Location unavailable. Type a starting address.");
-      },
-      { timeout: 10000 },
+      failed,
+      { enableHighAccuracy: true, maximumAge: 30000, timeout: 12000 },
     );
   }
+  useEffect(() => {
+    locate();
+  }, []);
   const r = routes.find((x) => x.id === selected),
     poi = r?.places.find((p) => p.id === place);
   useEffect(() => {
-    if (!poi || poi.schedule || poi.detailsChecked || poi.detailFailed) return;
+    if (
+      !poi?.p.place_id ||
+      poi.schedule ||
+      poi.detailsChecked ||
+      poi.detailFailed
+    )
+      return;
     const c = new AbortController();
     async function enrich() {
       let extra,
         failed = false;
       try {
-        extra = await detail(poi.id, c.signal);
+        extra = await detail(poi.p.place_id, c.signal);
       } catch {
         failed = true;
       }
@@ -177,18 +221,64 @@ export default function Explorer({ user, login }) {
               setFrom(v);
             }}
           />
+          {position && from.coords === position.coords && (
+            <button
+              className="locate"
+              type="button"
+              onClick={() => {
+                invalidate();
+                setFrom({ label: "" });
+                document
+                  .querySelector(".journey input[role=combobox]")
+                  ?.focus();
+              }}
+            >
+              Change starting point
+            </button>
+          )}
           <button type="button" className="locate" onClick={locate}>
-            Use current location
+            Use my current location
           </button>
           <Search
             label="To"
             value={to}
             bias={from.coords}
             change={(v) => {
-              invalidate();
+              invalidate(false);
               setTo(v);
             }}
           />
+          {geo && (
+            <p role="status">
+              {geo}{" "}
+              {geo.startsWith("We") && (
+                <button type="button" onClick={locate}>
+                  Try again
+                </button>
+              )}
+            </p>
+          )}{" "}
+          <label>
+            Place coverage
+            <select
+              value={width}
+              onChange={(e) => {
+                const w = +e.target.value;
+                invalidate();
+                setWidth(w);
+                setPages(3);
+                if (from.coords && to.coords) compare(null, mode, w, 3);
+              }}
+            >
+              <option value="150">150 m · Close</option>
+              <option value="300">300 m · Standard</option>
+              <option value="500">500 m · Expanded</option>
+            </select>
+          </label>
+          <small>
+            Distance from the route measures proximity. Actual detours may
+            differ.
+          </small>
           <fieldset className="travel-modes">
             <legend>Travel mode</legend>
             {[
@@ -236,33 +326,49 @@ export default function Explorer({ user, login }) {
             ? message
             : "Geoapify key missing. Configure VITE_GEOAPIFY_API_KEY."}
         </p>
-        {routes.map((x, i) => (
-          <button
-            className="route-card"
-            aria-pressed={selected === x.id}
-            key={x.id}
-            onClick={() => {
-              select(x.id);
-              pick("");
-            }}
-          >
-            <strong>
-              Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
-            </strong>
-            <span>
-              {(x.distance / 1000).toFixed(2)} km · {x.id.replace("_", " ")}
-              {x.time === Math.min(...routes.map((y) => y.time))
-                ? " · Fastest"
-                : ""}
-            </span>
-            <span>
-              {x.score === null
-                ? `Partial · ${Math.round((x.raw / 90) * 100)}–${Math.ceil(((x.raw + 90 - x.possible) / 90) * 100)}/100`
-                : x.score + "/100 activity"}{" "}
-              · {x.known.length}/{x.places.length} known hours
-            </span>
-          </button>
-        ))}
+        {routes.map((x, i) => {
+          const m = metrics(x).values;
+          return (
+            <button
+              className="route-card"
+              aria-pressed={selected === x.id}
+              key={x.id}
+              onClick={() => {
+                setSegment(null);
+                select(x.id);
+                pick("");
+              }}
+            >
+              <strong>
+                Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)}{" "}
+                min
+              </strong>
+              <span>
+                {(x.distance / 1000).toFixed(2)} km · {x.id.replace("_", " ")}
+                {x.time === Math.min(...routes.map((y) => y.time))
+                  ? " · Fastest"
+                  : ""}
+              </span>
+              <span>
+                {x.score === null
+                  ? `Partial · ${Math.round((x.raw / 90) * 100)}–${Math.ceil(((x.raw + 90 - x.possible) / 90) * 100)}/100`
+                  : x.score + "/100 activity"}{" "}
+                · {x.known.length}/{x.places.length} known hours
+              </span>
+              <span className="route-comparison">
+                {m[0]} open shops · {m[1]} major roads
+                <br />
+                {m[3]} gap · {m[4]} turns
+              </span>
+              <meter
+                aria-label="Travel time relative to longest option"
+                min={0}
+                max={Math.max(1, ...routes.map((y) => y.time))}
+                value={x.time}
+              />
+            </button>
+          );
+        })}
         {r && (
           <>
             <details>
@@ -277,55 +383,61 @@ export default function Explorer({ user, login }) {
                 Explore places around route
               </button>
             </details>
-            <Results r={r} />
+            <Overview
+              r={r}
+              reports={community.reports}
+              comparison={routes.find((route) => route.id !== r.id)}
+              onSegment={setSegment}
+            />{" "}
+            {pages < 6 && r.coverage?.some((g) => g.state === "limited") && (
+              <p>
+                More places may be available.{" "}
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    setPages(6);
+                    compare(null, mode, width, 6);
+                  }}
+                >
+                  Expand discovery
+                </button>
+              </p>
+            )}
           </>
         )}
-        <details>
-          <summary>Map layers & legend</summary>
-          <label>
-            <input
-              type="checkbox"
-              checked={alternatives}
-              onChange={(e) => toggle(e.target.checked)}
-            />
-            Alternative routes · coral
-          </label>
-          <p>Selected route · lime</p>
-          {Object.entries(groups).map(([key, g]) => (
-            <label key={key}>
-              <input
-                type="checkbox"
-                checked={filters.includes(key)}
-                onChange={() =>
-                  filter(
-                    filters.includes(key)
-                      ? filters.filter((v) => v !== key)
-                      : [...filters, key],
-                  )
-                }
-              />
-              <i style={{ background: g.color }} />
-              {g.label}
-            </label>
-          ))}
-        </details>
         {r && (
-          <details>
-            <summary>Places along this route ({r.places.length})</summary>
-            {r.places.map((p) => (
-              <button
-                className="poi-entry"
-                key={p.id}
-                onClick={() => {
-                  community.select(null);
-                  pick(p.id);
-                }}
-              >
-                {p.p.name || groups[p.group].label} · {p.status}
-              </button>
-            ))}
-          </details>
-        )}
+          <PlaceList
+            r={r}
+            choose={(id) => {
+              community.select(null);
+              pick(id);
+            }}
+          />
+        )}{" "}
+        <label>
+          <input
+            type="checkbox"
+            checked={alternatives}
+            onChange={(e) => toggle(e.target.checked)}
+          />
+          Alternative routes · coral
+        </label>
+        <PlaceSuggestion
+          user={user}
+          login={login}
+          map={community}
+          active={suggesting && !!user}
+          start={() => {
+            setSuggesting(true);
+            community.mark(null);
+            community.pick(true);
+          }}
+          finish={() => {
+            setSuggesting(false);
+            community.mark(null);
+            community.pick(false);
+          }}
+        />{" "}
         <Community
           key={user?.id || "guest"}
           map={community}
@@ -341,9 +453,17 @@ export default function Explorer({ user, login }) {
       <div className="mapspace">
         <Atlas
           community={community}
+          position={position}
+          segment={segment}
+          closeSegment={() => setSegment(null)}
+          changeOrigin={(coords) => {
+            invalidate();
+            setFrom({ label: "Map-selected origin", coords });
+          }}
           routes={routes}
           selected={selected}
           choose={(id) => {
+            setSegment(null);
             select(id);
             pick("");
           }}
@@ -353,6 +473,7 @@ export default function Explorer({ user, login }) {
           }}
           origin={from.coords}
           filters={filters}
+          filter={filter}
           alternatives={alternatives}
         />
         {community.selected && (

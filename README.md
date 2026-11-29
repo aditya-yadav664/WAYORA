@@ -6,7 +6,7 @@ Run npm install and copy .env.example to .env.local. Supply a browser-restricted
 
 Search covers India. Departure, estimated arrival and opening schedules use India Standard Time. Geoapify supplies OSM-derived vector tiles, addresses, routes, places and place details. Distinct routing preferences can produce the same street path. WAYORA compares 31 equally spaced samples in both directions, merging candidates when at least 29 samples in each direction fall within 40 metres.
 
-The corridor is 120 metres on either side of the line. Each section queries six category groups independently. Place IDs are deduplicated and projected onto the route. Category requests run two at a time with cancellation and a bounded ten-minute memory cache. A returned page of 100 places is flagged as incomplete. The urban analysis limit is 48 km per route, with up to 20 adaptive corridor sections. Up to eight missing schedules per route are enriched automatically, with additional details requested when a place is opened.
+Place discovery uses Geoapify POST polyline queries with a 150, 300 or 500 metre corridor. Categories are paged independently at 200 results per page. The first pass allows three pages per section and category and expanded discovery allows six. The explorer flags incomplete results and preserves footprint geometry when Geoapify supplies it. OpenStreetMap and Geoapify coverage varies by area.
 
 Passing times use distance progress interpolated through timed steps, falling back to proportional route duration. The opening_hours library evaluates OSM schedules. Unlisted schedules, unsupported Indian holiday rules and lookup failures remain unknown.
 
@@ -43,3 +43,8 @@ Moderators open Community street observations → Moderator review. Verification
 ## Phase 4 verification
 
 Run npm test for geometry, matching, request cancellation, opening-hours and scoring regression tests. Run npm run test:browser after installing Playwright Chromium, or set WAYORA_TEST_BROWSER=msedge to use installed Edge. Browser tests use local provider fixtures. Development aggregate timings and counts are available from the diagnostics export in src/explore/requests.js. Metrics have fixed operation names and contain no addresses, coordinates or keys.
+
+
+The explorer requests browser geolocation once on entry. It uses the permission-granted point as the default origin and asks Geoapify for a readable address. The editable origin and the location marker stay in the active page session.
+
+Apply supabase/migrations/202611290001_place_suggestions.sql to enable establishment suggestions. Signed-in visitors can submit approximate map-selected points for review. Pending suggestions are available for administrative review in Supabase and do not appear in place discovery.

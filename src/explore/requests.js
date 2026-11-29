@@ -49,12 +49,19 @@ export function sharedReads() {
   };
 }
 let quotaPauseUntil = 0;
-export async function fetchJson(url, signal) {
+export async function fetchJson(url, signal, body) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     if (Date.now() < quotaPauseUntil)
       throw Error("Geoapify usage limit reached. Please retry later.");
     const res = await fetch(url, {
+      ...(body
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : {}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(18000)]),
     });
     if (res.ok) return res.json();

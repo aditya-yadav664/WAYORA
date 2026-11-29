@@ -142,6 +142,7 @@ export function analyse(r, data, start) {
     analysisVersion: "osm-activity-v1",
     start,
     unavailable: data.unavailable,
+    coverage: data.coverage,
     places,
     open,
     help,

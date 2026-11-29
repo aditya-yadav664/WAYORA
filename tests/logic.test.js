@@ -122,3 +122,83 @@ test("overnight and split hours use estimated passing time in India", () => {
       expected,
     );
 });
+
+test("route discovery paginates and preserves separate branches and polygon footprints", async () => {
+  const { fetchAllPlacesAlongRoute, normalisePlaces, routeSections } =
+    await import("../src/explore/discovery.js");
+  const line = {
+    type: "LineString",
+    coordinates: [
+      [77.6, 12.97],
+      [77.61, 12.97],
+      [77.62, 12.97],
+    ],
+  };
+  const feature = (id, lon) => ({
+    properties: { place_id: id, name: "Same branch name" },
+    geometry: { type: "Point", coordinates: [lon, 12.97] },
+  });
+  const offsets = [];
+  const polygon = {
+    ...feature("large", 77.605),
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [77.604, 12.969],
+          [77.606, 12.969],
+          [77.606, 12.971],
+          [77.604, 12.969],
+        ],
+      ],
+    },
+  };
+  const controller = new AbortController();
+  const data = await fetchAllPlacesAlongRoute(
+    line,
+    300,
+    async (body) => {
+      assert.equal(body.filter.type, "polyline");
+      assert.equal(body.filter.buffer, 300);
+      if (!body.categories.includes("commercial.shopping_mall"))
+        return { features: [] };
+      offsets.push(body.offset);
+      return {
+        features:
+          body.offset === 0
+            ? Array.from({ length: 200 }, (_, i) =>
+                feature("branch-" + i, 77.601 + i * 0.00001),
+              )
+            : [polygon, feature("branch-0", 77.601), feature("outlier", 78)],
+      };
+    },
+    controller.signal,
+  );
+  assert.deepEqual(offsets, [0, 200]);
+  const result = normalisePlaces({ line, km: 2.1 }, data.records, 300);
+  assert.equal(result.length, 201);
+  assert.equal(result.find((p) => p.id === "large").geometry.type, "Polygon");
+  assert.ok(result.filter((p) => p.p.name === "Same branch name").length > 20);
+  const long = {
+    type: "LineString",
+    coordinates: Array.from({ length: 12 }, (_, i) => [77 + i * 0.01, 12]),
+  };
+  const split = routeSections(long, 5);
+  assert.ok(split.length > 1);
+  assert.deepEqual(split[0].coordinates.at(-1), split[1].coordinates[1]);
+  const partial = await fetchAllPlacesAlongRoute(
+    line,
+    150,
+    async (body) => {
+      if (body.categories.includes("catering")) throw Error("Unavailable");
+      return { features: Array(200).fill(polygon) };
+    },
+    controller.signal,
+    1,
+  );
+  assert.equal(partial.coverage.find((g) => g.key === "food").state, "failed");
+  assert.equal(
+    partial.coverage.find((g) => g.key === "large").state,
+    "limited",
+  );
+});

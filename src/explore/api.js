@@ -1,14 +1,15 @@
+import { fetchAllPlacesAlongRoute, normalisePlaces } from "./discovery.js";
 import { sharedReads, fetchJson, measure } from "./requests.js";
-import { representativePoint, validCoordinate } from "./geometry.js";
+import { validCoordinate } from "./geometry.js";
 const read = sharedReads();
 import along from "@turf/along";
 import length from "@turf/length";
 import nearest from "@turf/nearest-point-on-line";
-import { groups, rules } from "./config";
+import { rules } from "./config";
 export const apiKey = import.meta.env.VITE_GEOAPIFY_API_KEY;
 const suggestionLimit = 6;
 const cache = new Map();
-export async function request(path, params, signal) {
+export async function request(path, params, signal, body) {
   signal?.throwIfAborted();
   if (!apiKey) throw Error("Geoapify is not configured.");
   const url =
@@ -16,16 +17,17 @@ export async function request(path, params, signal) {
     path +
     "?" +
     new URLSearchParams({ ...params, apiKey });
-  const hit = cache.get(url);
+  const key = body ? url + "|" + JSON.stringify(body) : url;
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.time < 600000) return hit.data;
-  return read(url, signal, async (shared) => {
+  return read(key, signal, async (shared) => {
     const started = performance.now();
-    const data = await fetchJson(url, shared);
+    const data = await fetchJson(url, shared, body);
     measure(path + " ms", performance.now() - started);
     if (!Array.isArray(data?.features))
       throw Error("Geoapify returned incomplete data.");
     if (cache.size >= 256) cache.delete(cache.keys().next().value);
-    cache.set(url, { data, time: Date.now() });
+    cache.set(key, { data, time: Date.now() });
     return data;
   });
 }
@@ -95,6 +97,7 @@ export async function candidates(from, to, mode, signal) {
         id: method,
         mode,
         line,
+        sourceGeometry: f.geometry,
         km: length(line),
         ...f.properties,
         steps: (f.properties.legs || []).flatMap((l) => l.steps || []),
@@ -124,146 +127,53 @@ export async function detail(id, signal) {
   );
   return r.features?.[0]?.properties || {};
 }
-const completeBoxes = [];
-async function placesInBox(categories, box, signal) {
-  signal.throwIfAborted();
-  const key = categories.join(","),
-    now = Date.now();
-  const prior = completeBoxes.find(
-    (e) =>
-      e.key === key &&
-      now - e.time < 600000 &&
-      e.box[0] <= box[0] &&
-      e.box[1] <= box[1] &&
-      e.box[2] >= box[2] &&
-      e.box[3] >= box[3],
-  );
-  if (prior) {
-    measure("corridor reads reused", 1);
-    return {
-      features: prior.features.filter((f) => {
-        const p = representativePoint(f.geometry);
-        return (
-          p &&
-          p[0] >= box[0] &&
-          p[1] >= box[1] &&
-          p[0] <= box[2] &&
-          p[1] <= box[3]
-        );
-      }),
-    };
-  }
+export async function reverse(coords, signal) {
   const data = await request(
-    "v2/places",
-    { categories: key, filter: "rect:" + box.join(","), limit: rules.pageSize },
+    "v1/geocode/reverse",
+    { lon: coords[0], lat: coords[1], limit: 1 },
     signal,
   );
-  if (data.features.length < rules.pageSize) {
-    completeBoxes.unshift({ key, box, features: data.features, time: now });
-    if (completeBoxes.length > 64) completeBoxes.pop();
-  }
-  return data;
+  return data.features[0]?.properties?.formatted;
 }
-/** @param {import("./models").RouteCandidate} route @param {AbortSignal} signal */
-export async function corridor(route, signal) {
-  const spacing = Math.max(rules.chunkKm, route.km / rules.maxChunks);
-  const chunks = Math.min(rules.maxChunks, Math.ceil(route.km / spacing)),
-    places = new Map(),
-    issues = [];
-  if (route.km > rules.maxUrbanKm)
-    return {
-      places: [],
-      issues: ["Route exceeds the urban corridor analysis limit."],
-      failed: true,
-    };
-  let failures = 0;
-  const unavailable = new Set();
-  const coords = route.line.coordinates;
-  let start = 0;
-  for (let i = 1; i <= chunks; i++) {
-    const end =
-      i === chunks
-        ? coords.length - 1
-        : nearest(route.line, along(route.line, (route.km * i) / chunks))
-            .properties.index;
-    const points = coords.slice(start, Math.max(start, end) + 1);
-    start = Math.max(start, end);
-    const ys = points.map((p) => p[1]),
-      xs = points.map((p) => p[0]),
-      dy = rules.corridor / 110000,
-      dx = dy / Math.cos((Math.max(...ys) * Math.PI) / 180);
-    const box = [
-      Math.min(...xs) - dx,
-      Math.min(...ys) - dy,
-      Math.max(...xs) + dx,
-      Math.max(...ys) + dy,
-    ];
-    const entries = Object.entries(groups);
-    for (let j = 0; j < entries.length; j += 2) {
-      await Promise.all(
-        entries.slice(j, j + 2).map(async ([groupKey, settings]) => {
-          try {
-            const r = await placesInBox(settings.categories, box, signal);
-            if (r.features.length === rules.pageSize)
-              issues.push(
-                "Place result limit reached in part of the corridor.",
-              );
-            for (const f of r.features) {
-              const p = f?.properties || {},
-                id = p.place_id;
-              if (places.has(id) || !id) continue;
-              const point = representativePoint(f.geometry);
-              if (!point || !Array.isArray(p.categories)) continue;
-              const snap = nearest(route.line, point);
-              if (snap.properties.dist * 1000 > rules.corridor) continue;
-              const group = [
-                "hospital",
-                "clinic",
-                "support",
-                "fuel",
-                "transport",
-                "activity",
-              ].find((k) =>
-                groups[k].categories.some((c) => p.categories.includes(c)),
-              );
-              if (!group) continue;
-              places.set(id, {
-                id,
-                group,
-                coords: point,
-                p,
-                metres: snap.properties.dist * 1000,
-                progress: snap.properties.location / route.km,
-              });
-            }
-          } catch {
-            signal.throwIfAborted();
-            failures++;
-            unavailable.add(groupKey);
-            issues.push(settings.label + " query incomplete.");
-          }
-        }),
-      );
-    }
-  }
-  const missing = [...places.values()]
-    .filter((f) => !hours(f.p))
+export async function corridor(route, signal, width = 300, maxPages = 3) {
+  const { records, coverage } = await fetchAllPlacesAlongRoute(
+    route.sourceGeometry || route.line,
+    width,
+    (body, s) => request("v2/places", {}, s, body),
+    signal,
+    maxPages,
+  );
+  const places = normalisePlaces(route, records, width);
+  const missing = places
+    .filter((p) => p.p.place_id && !hours(p.p))
     .sort((a, b) => a.metres - b.metres);
-  for (const f of missing.slice(0, rules.enrichmentLimit)) {
+  for (const item of missing.slice(0, rules.enrichmentLimit)) {
     try {
-      const extra = await detail(f.id, signal);
-      f.p = { ...f.p, ...extra };
-      f.detailsChecked = true;
+      item.p = { ...item.p, ...(await detail(item.p.place_id, signal)) };
+      item.detailsChecked = true;
     } catch {
       signal.throwIfAborted();
-      f.detailFailed = true;
-      issues.push("Some place details could not be retrieved.");
+      item.detailFailed = true;
     }
   }
+  const unavailable = [
+    ...new Set(
+      coverage.filter((c) => c.state !== "complete").map((c) => c.group),
+    ),
+  ];
   return {
-    places: [...places.values()],
-    issues: [...new Set(issues)],
-    unavailable: [...unavailable],
-    failed: failures === chunks * Object.keys(groups).length,
+    places,
+    coverage,
+    unavailable,
+    failed: coverage.every((c) => c.state === "failed"),
+    issues: coverage
+      .filter((c) => c.state !== "complete")
+      .map(
+        (c) =>
+          c.label +
+          (c.state === "limited"
+            ? " reached its page budget."
+            : " could not be fully retrieved."),
+      ),
   };
 }

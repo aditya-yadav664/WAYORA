@@ -94,7 +94,7 @@ test("mode changes refresh correct routes; map, source and scores survive UI int
   }
   const before = modes.length;
   await page.getByText("Map layers & legend").click();
-  await page.getByLabel("Shops & food").uncheck();
+  await page.getByLabel(/Everyday shops/).uncheck();
   expect(modes.length).toBe(before);
   expect(styles).toBe(1);
   expect(
@@ -225,4 +225,45 @@ test("editing an address cancels obsolete suggestions and preserves only the lat
   await expect(
     page.getByRole("button", { name: "Compare routes" }),
   ).toBeDisabled();
+});
+
+test("current location fills origin, preserves manual changes, and can be restored", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["geolocation"]);
+  await context.setGeolocation({
+    latitude: 12.975,
+    longitude: 77.6,
+    accuracy: 25,
+  });
+  await page.route(/^https:\/\//, (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/reverse"))
+      return route.fulfill({
+        json: {
+          features: [{ properties: { formatted: "Reverse resolved address" } }],
+        },
+      });
+    if (url.pathname.endsWith("/autocomplete"))
+      return route.fulfill({
+        json: {
+          features: [
+            {
+              properties: { formatted: "Manual starting address" },
+              geometry: { type: "Point", coordinates: [77.61, 12.96] },
+            },
+          ],
+        },
+      });
+    return route.abort();
+  });
+  await page.goto("/explore");
+  const input = page.getByRole("combobox", { name: /^From/ });
+  await expect(input).toHaveValue("Reverse resolved address");
+  await input.fill("Manual");
+  await page.getByRole("option", { name: /Manual starting address/ }).click();
+  await expect(input).toHaveValue("Manual starting address");
+  await page.getByRole("button", { name: "Use my current location" }).click();
+  await expect(input).toHaveValue("Reverse resolved address");
 });

@@ -1,9 +1,12 @@
+import nearestPoint from "@turf/nearest-point-on-line";
+import along from "@turf/along";
+import { placeGroups } from "./discovery";
 import { measure } from "./requests";
 import React, { useRef, useEffect, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { mapStyle } from "./style";
-import { groups } from "./config";
+
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 const fc = (features) => ({ type: "FeatureCollection", features });
@@ -21,12 +24,18 @@ export default function Atlas({
   onPlace,
   origin,
   alternatives,
+  filter,
+  position,
+  changeOrigin,
+  segment,
+  closeSegment,
   community,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
     latest = useRef(null);
   latest.current = { onPlace, choose, community };
+  const popup = useRef(null);
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0);
@@ -77,7 +86,14 @@ export default function Atlas({
             );
         });
         map.on("load", () => {
-          for (const id of ["other", "chosen", "places"])
+          for (const id of [
+            "other",
+            "chosen",
+            "places",
+            "footprints",
+            "segment",
+            "accuracy",
+          ])
             map.addSource(id, {
               type: "geojson",
               data: fc([]),
@@ -110,7 +126,7 @@ export default function Atlas({
               "circle-color": [
                 "match",
                 ["get", "group"],
-                ...Object.entries(groups).flatMap(([k, g]) => [k, g.color]),
+                ...placeGroups.flatMap(([key, , color]) => [key, color]),
                 "#769591",
               ],
               "circle-stroke-width": 2,
@@ -128,15 +144,110 @@ export default function Atlas({
             },
             paint: { "text-color": "#101719" },
           });
-          map.on("click", "points", async (e) => {
-            if (latest.current.community.picking) return;
-            const f = e.features[0];
+          map.addLayer(
+            {
+              id: "footprints-fill",
+              source: "footprints",
+              type: "fill",
+              minzoom: 15,
+              paint: {
+                "fill-color": ["get", "color"],
+                "fill-opacity": 0.24,
+                "fill-outline-color": ["get", "color"],
+              },
+            },
+            "points",
+          );
+          map.addLayer({
+            id: "accuracy",
+            source: "accuracy",
+            type: "fill",
+            paint: { "fill-color": "#66e0f1", "fill-opacity": 0.14 },
+          });
+          map.addLayer(
+            {
+              id: "segment-line",
+              source: "segment",
+              type: "line",
+              paint: { "line-color": "#65e3df", "line-width": 8 },
+            },
+            "points",
+          );
+          map.addLayer({
+            id: "place-icons",
+            source: "places",
+            type: "symbol",
+            minzoom: 14,
+            filter: ["!", ["has", "point_count"]],
+            layout: {
+              "text-field": ["get", "icon"],
+              "text-size": 10,
+              "text-allow-overlap": true,
+            },
+            paint: { "text-color": "#111a1a" },
+          });
+          map.on("click", async (e) => {
+            if (
+              latest.current.community.picking ||
+              e.originalEvent.target.closest?.(".maplibregl-popup")
+            )
+              return;
+            const f = map.queryRenderedFeatures(e.point, {
+              layers: ["points", "footprints-fill"],
+            })[0];
+            if (!f) return;
             if (f.properties.cluster) {
               const zoom = await map
                 .getSource("places")
                 .getClusterExpansionZoom(f.properties.cluster_id);
               map.easeTo({ center: f.geometry.coordinates, zoom });
-            } else latest.current.onPlace(f.properties.id);
+              return;
+            }
+            const p = latest.current.route?.places.find(
+              (x) => x.id === f.properties.id,
+            );
+            if (!p) return;
+            popup.current?.remove();
+            const content = document.createElement("div");
+            content.className = "wayora-popup";
+            const title = document.createElement("strong"),
+              info = document.createElement("p"),
+              hours = document.createElement("p"),
+              button = document.createElement("button");
+            const group = placeGroups.find((g) => g[0] === p.displayGroup);
+            title.textContent =
+              (group?.[3] || "") + " " + (p.p.name || group?.[1] || "Place");
+            info.textContent =
+              (group?.[1] || "Place") +
+              " · " +
+              Math.round(p.metres) +
+              " m from route · " +
+              Math.round(p.progress * 100) +
+              "% along route · OpenStreetMap / Geoapify";
+            hours.textContent = p.schedule
+              ? p.status + " at estimated passing time · " + p.schedule
+              : "Opening hours not listed";
+            button.textContent = "View full details";
+            button.className = "secondary";
+            button.onclick = () => {
+              latest.current.onPlace(p.id);
+              popup.current?.remove();
+            };
+            content.append(title, info, hours, button);
+            popup.current = new maplibregl.Popup({ maxWidth: "280px" })
+              .setLngLat(p.coords)
+              .setDOMContent(content)
+              .addTo(map);
+            map.setPaintProperty("points", "circle-stroke-width", [
+              "case",
+              ["==", ["get", "id"], p.id],
+              4,
+              2,
+            ]);
+            popup.current.on("close", () => {
+              if (map.getLayer("points"))
+                map.setPaintProperty("points", "circle-stroke-width", 2);
+            });
           });
           map.on("click", "alternate", (e) => {
             if (latest.current.community.picking) return;
@@ -226,6 +337,110 @@ export default function Atlas({
     return () => marker.remove();
   }, [ready, community.draft]);
   const r = routes.find((x) => x.id === selected);
+  latest.current.route = r;
+  useEffect(() => {
+    popup.current?.remove();
+  }, [selected, filters]);
+  useEffect(() => {
+    const m = mapRef.current;
+    if (!ready || !m || !position) return;
+    const el = document.createElement("button");
+    el.className = "you-here";
+    el.textContent = "● You are here";
+    el.onclick = () => m.easeTo({ center: position.coords, zoom: 16 });
+    const marker = new maplibregl.Marker({ element: el })
+      .setLngLat(position.coords)
+      .addTo(m);
+    const [x, y] = position.coords,
+      radius = Math.min(position.accuracy, 2000) / 111195;
+    if (radius > 0) {
+      const ring = Array.from({ length: 33 }, (_, i) => {
+        const angle = (i * Math.PI) / 16;
+        return [
+          x + (Math.cos(angle) * radius) / Math.cos((y * Math.PI) / 180),
+          y + Math.sin(angle) * radius,
+        ];
+      });
+      ring[32] = ring[0];
+      m.getSource("accuracy").setData(
+        fc([
+          {
+            type: "Feature",
+            properties: {},
+            geometry: { type: "Polygon", coordinates: [ring] },
+          },
+        ]),
+      );
+    }
+    if (!r) m.easeTo({ center: position.coords });
+    return () => {
+      marker.remove();
+      m.getSource("accuracy")?.setData(fc([]));
+    };
+  }, [ready, position]);
+  useEffect(() => {
+    const m = mapRef.current;
+    if (!ready || !m) return;
+    if (!segment || !r) {
+      m.getSource("segment").setData(fc([]));
+      return;
+    }
+    const from = along(r.line, segment.start * r.km),
+      to = along(r.line, segment.end * r.km);
+    const left = nearestIndex(from),
+      right = nearestIndex(to);
+    function nearestIndex(f) {
+      return nearestPoint(r.line, f).properties.index;
+    }
+    const coords = [
+      from.geometry.coordinates,
+      ...r.line.coordinates.slice(left + 1, right + 1),
+      to.geometry.coordinates,
+    ];
+    m.getSource("segment").setData(
+      fc([
+        {
+          type: "Feature",
+          properties: {},
+          geometry: { type: "LineString", coordinates: coords },
+        },
+      ]),
+    );
+    const content = document.createElement("div");
+    content.className = "wayora-popup";
+    const title = document.createElement("strong"),
+      info = document.createElement("p"),
+      list = document.createElement("p");
+    title.textContent = "Route segment snapshot";
+    info.textContent =
+      ((segment.start * r.distance) / 1000).toFixed(2) +
+      "–" +
+      ((segment.end * r.distance) / 1000).toFixed(2) +
+      " km · " +
+      segment.open +
+      " listed open · " +
+      segment.places.length +
+      " places · " +
+      segment.reports.length +
+      " verified observations";
+    list.textContent = [
+      ...segment.places.slice(0, 6).map((p) => p.p.name || "Unnamed place"),
+      ...segment.reports.slice(0, 3).map((p) => p.description),
+    ].join(" · ");
+    content.append(title, info, list);
+    m.easeTo({ center: segment.coords, zoom: Math.max(m.getZoom(), 14) });
+    popup.current?.remove();
+    const widget = new maplibregl.Popup({ maxWidth: "280px" })
+      .setLngLat(segment.coords)
+      .setDOMContent(content)
+      .addTo(m);
+    popup.current = widget;
+    widget.on("close", closeSegment);
+    return () => {
+      widget.off("close", closeSegment);
+      widget.remove();
+    };
+  }, [ready, segment, r?.line]);
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     const m = mapRef.current;
@@ -261,16 +476,36 @@ export default function Atlas({
     const frame = requestAnimationFrame(() => {
       measure(
         "visible POIs",
-        (r?.places || []).filter((p) => filters.includes(p.group)).length,
+        (r?.places || []).filter((p) => filters.includes(p.displayGroup))
+          .length,
       );
+      const footprints = (r?.places || [])
+        .filter(
+          (p) =>
+            filters.includes(p.displayGroup) &&
+            ["Polygon", "MultiPolygon"].includes(p.geometry?.type),
+        )
+        .map((p) => ({
+          type: "Feature",
+          properties: {
+            id: p.id,
+            color: placeGroups.find((g) => g[0] === p.displayGroup)?.[2],
+          },
+          geometry: p.geometry,
+        }));
+      mapRef.current?.getSource("footprints")?.setData(fc(footprints));
       mapRef.current?.getSource("places")?.setData(
         fc(
           (r?.places || [])
-            .filter((p) => filters.includes(p.group))
+            .filter((p) => filters.includes(p.displayGroup))
             .map((p) => ({
               type: "Feature",
               geometry: { type: "Point", coordinates: p.coords },
-              properties: { group: p.group, id: p.id },
+              properties: {
+                group: p.displayGroup,
+                id: p.id,
+                icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
+              },
             })),
         ),
       );
@@ -279,13 +514,60 @@ export default function Atlas({
   }, [r, filters, ready]);
   return (
     <div className="atlas">
-      <div ref={el} className="canvas" />
+      <div
+        ref={el}
+        className="canvas"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") popup.current?.remove();
+        }}
+      />
       {community.picking && (
         <div className="pick-hint" role="status">
           Click the street condition on the map.
         </div>
       )}
+      <details className="map-filters">
+        <summary>Map layers & legend</summary>
+        <div>
+          <button onClick={() => filter(placeGroups.map((g) => g[0]))}>
+            All places · {r?.places.length || 0}
+          </button>
+          {placeGroups.map(([id, label, color, icon]) => (
+            <label key={id}>
+              <input
+                type="checkbox"
+                checked={filters.includes(id)}
+                onChange={() =>
+                  filter(
+                    filters.includes(id)
+                      ? filters.filter((k) => k !== id)
+                      : [...filters, id],
+                  )
+                }
+              />
+              <span style={{ color }}>{icon}</span> {label} ·{" "}
+              {r?.places.filter((p) => p.displayGroup === id).length || 0}
+            </label>
+          ))}
+          <label>
+            <input
+              type="checkbox"
+              checked={community.visible}
+              onChange={(e) => community.toggle(e.target.checked)}
+            />{" "}
+            Community reports · {community.reports.length}
+          </label>
+          <small>Selected route · lime</small>
+        </div>
+      </details>
       <div className="maptools">
+        <button
+          disabled={!ready}
+          onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
+        >
+          Use map centre as start
+        </button>
         <button
           disabled={!ready || !origin}
           onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
