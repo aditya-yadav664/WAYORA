@@ -1,30 +1,15 @@
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  ArrowUpRight,
-  ArrowRight,
-  ChevronDown,
-  Menu,
-  X,
-  MapPin,
-  Route,
-  Lightbulb,
-  Users,
-  Navigation,
-  Eye,
-  Signpost,
-  Footprints,
-  MessageCircle,
-} from "lucide-react";
+import { ArrowUpRight, Menu, X } from "lucide-react";
 const Explorer = React.lazy(() => import("./explore/Explorer"));
-import { MapPanel } from "./Map";
+import { DemoLanding } from "./DemoLanding";
 import { supabase } from "./supabase";
 import "./styles.css";
 const nav = [
-  ["Discover", "discover"],
+  ["Core idea", "discover"],
+  ["Scoring", "formula"],
   ["How it works", "how"],
-  ["Our approach", "approach"],
-  ["Community", "community"],
+  ["Honest evidence", "community"],
 ];
 function Brand() {
   return (
@@ -101,6 +86,7 @@ function App() {
       working(false);
     }
   }
+  const isExplore = window.location.pathname === "/explore";
   return (
     <>
       <header>
@@ -127,239 +113,12 @@ function App() {
           </div>
         </div>
       </header>
-      {window.location.pathname === "/explore" ? (
+      {isExplore ? (
         <React.Suspense fallback={<p>Loading route explorer…</p>}>
           <Explorer user={user} login={() => show("Log in")} />
         </React.Suspense>
       ) : (
-        <>
-          <main id="top">
-            <section className="hero">
-              <div className="wrap heroGrid">
-                <div className="copy">
-                  <div className="eyebrow">
-                    <i /> A NEW PERSPECTIVE ON EVERY JOURNEY
-                  </div>
-                  <h1>
-                    Know more
-                    <br />
-                    than <em>the way.</em>
-                  </h1>
-                  <p>
-                    Every route tells a different story. Explore the streets
-                    ahead with community insights, location awareness, and a
-                    clearer understanding of the journey.
-                  </p>
-                  <div className="cta">
-                    <a className="primary" href="/explore">
-                      Explore the map <ArrowRight />
-                    </a>
-                    <a className="secondary" href="#how">
-                      Discover how it works <ChevronDown />
-                    </a>
-                  </div>
-                  <small className="reassure">
-                    <Users size={15} /> Built around awareness. Powered by
-                    community.
-                  </small>
-                </div>
-                <MapPanel />
-              </div>
-            </section>
-            <section id="discover" className="wrap section reveal">
-              <div className="kicker">Discover</div>
-              <h2>A route is more than a line on a map.</h2>
-              <p>
-                Distance and travel time are only part of the picture. WAYORA
-                aims to make additional street-level information easier to
-                understand.
-              </p>
-              <div className="features">
-                {[
-                  [
-                    Lightbulb,
-                    "Street Visibility",
-                    "Understand available information about street lighting and visibility along the journey.",
-                  ],
-                  [
-                    MapPin,
-                    "Community Intelligence",
-                    "Explore location-based observations and reports contributed by the community.",
-                  ],
-                  [
-                    Route,
-                    "Informed Routes",
-                    "Compare route options using the information available, rather than looking at distance alone.",
-                  ],
-                ].map(([Icon, title, desc], i) => (
-                  <article key={title}>
-                    <div className={"art art" + i}>
-                      <Icon size={36} />
-                      {i === 0 ? (
-                        <div className="beam" />
-                      ) : i === 1 ? (
-                        <>
-                          <MapPin />
-                          <MapPin />
-                        </>
-                      ) : (
-                        <svg viewBox="0 0 210 60">
-                          <path
-                            d="M0 51h50l36-39h124M0 51h80l24-21h106"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                          />
-                        </svg>
-                      )}
-                    </div>
-                    <h3>{title}</h3>
-                    <p>{desc}</p>
-                  </article>
-                ))}
-              </div>
-            </section>
-            <section id="explorer" className="band">
-              <div className="wrap section reveal">
-                <div className="kicker">Route explorer</div>
-                <h2>See the journey differently.</h2>
-                <p>
-                  Compare available street-level information and explore what
-                  you might encounter along the way.
-                </p>
-                <MapPanel large />
-                <a className="primary" href="/explore">
-                  Compare real routes <ArrowRight />
-                </a>
-              </div>
-            </section>
-            <section id="how" className="wrap section reveal">
-              <div className="kicker">How it works</div>
-              <h2>Clarity at every step.</h2>
-              <div className="steps">
-                {[
-                  [
-                    Navigation,
-                    "Choose your destination",
-                    "Enter where you're heading and explore available route options.",
-                  ],
-                  [
-                    Eye,
-                    "Explore the information",
-                    "Review available street conditions, lighting information, and community reports.",
-                  ],
-                  [
-                    Signpost,
-                    "Make an informed choice",
-                    "Compare what is known, understand what is missing, and decide which route works for you.",
-                  ],
-                ].map(([Icon, t, d], i) => (
-                  <div key={t}>
-                    <small>
-                      0{i + 1} <Icon size={18} />
-                    </small>
-                    <h3>{t}</h3>
-                    <p>{d}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-            <section id="community" className="band">
-              <div className="wrap section split reveal">
-                <div className="reports">
-                  <small>ILLUSTRATIVE COMMUNITY REPORTS</small>
-                  {[
-                    [Lightbulb, "Streetlight outage"],
-                    [Route, "Road conditions"],
-                    [Footprints, "Blocked pathway"],
-                    [MessageCircle, "Other street-level concern"],
-                  ].map(([Icon, t]) => (
-                    <div key={t}>
-                      <Icon />
-                      <span>
-                        {t}
-                        <small>Community observation · Unverified</small>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                <div>
-                  <div className="kicker">Community</div>
-                  <h2>Better street awareness starts with people.</h2>
-                  <p>
-                    Local observations can help make overlooked street
-                    conditions more visible. WAYORA aims to give people a place
-                    to report relevant issues and help build a more informed
-                    picture of their surroundings.
-                  </p>
-                  <button
-                    className="secondary"
-                    onClick={() => show("Join the community")}
-                  >
-                    Be part of the community <ArrowRight />
-                  </button>
-                </div>
-              </div>
-            </section>
-            <section id="approach" className="wrap section split reveal">
-              <div>
-                <div className="kicker">Our approach</div>
-                <h2>
-                  More information.
-                  <br />
-                  Better awareness.
-                  <br />
-                  <em>No false promises.</em>
-                </h2>
-              </div>
-              <div>
-                {[
-                  [
-                    "Transparent information",
-                    "See what information is available and where it comes from.",
-                  ],
-                  [
-                    "Community with verification",
-                    "Community observations and verified reports should be clearly distinguishable.",
-                  ],
-                  [
-                    "Honest about uncertainty",
-                    "Missing information should never automatically be interpreted as a safe condition.",
-                  ],
-                ].map(([t, d]) => (
-                  <div className="principle" key={t}>
-                    <h3>{t}</h3>
-                    <p>{d}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-            <section className="last">
-              <div className="wrap">
-                <h2>Your next journey deserves a clearer perspective.</h2>
-                <p>Explore a new way to think about the streets you travel.</p>
-                <a className="primary" href="/explore">
-                  Explore WAYORA <ArrowRight />
-                </a>
-              </div>
-            </section>
-          </main>
-          <footer className="wrap">
-            <Brand />
-            <p>Know more than the way.</p>
-            <div className="footnav">
-              <NavLinks />
-              <button onClick={() => show("Privacy")}>Privacy</button>
-              <button onClick={() => show("Contact")}>Contact</button>
-            </div>
-            <small>
-              WAYORA provides location-based information and community
-              observations to support informed travel decisions. It does not
-              guarantee personal safety. Information may be incomplete,
-              outdated, or unavailable.
-            </small>
-          </footer>
-        </>
+        <DemoLanding user={user} onOpenDialog={(name) => show(name)} />
       )}
       <dialog aria-label={modal} ref={dialog} onClose={() => show("")}>
         <button
