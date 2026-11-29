@@ -1,3 +1,4 @@
+import { Bike, CarFront, Footprints } from "lucide-react";
 import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useEffect, useRef, useState } from "react";
@@ -48,8 +49,8 @@ export default function Explorer({ user, login }) {
     },
     [],
   );
-  async function compare(e) {
-    e.preventDefault();
+  async function compare(e, nextMode = mode) {
+    e?.preventDefault();
     openDiscovery(null);
     controller.current?.abort();
     const c = new AbortController();
@@ -65,7 +66,7 @@ export default function Explorer({ user, login }) {
       const a = from,
         b = to;
       if (!a.coords || !b.coords) throw Error("Select both addresses first.");
-      const result = await candidates(a.coords, b.coords, mode, c.signal),
+      const result = await candidates(a.coords, b.coords, nextMode, c.signal),
         out = [];
       for (const [i, r] of result.routes.entries()) {
         note(
@@ -188,20 +189,29 @@ export default function Explorer({ user, login }) {
               setTo(v);
             }}
           />
-          <label>
-            Travel mode
-            <select
-              value={mode}
-              onChange={(e) => {
-                invalidate();
-                setMode(e.target.value);
-              }}
-            >
-              <option value="walk">Walking</option>
-              <option value="drive">Driving</option>
-              <option value="bicycle">Cycling</option>
-            </select>
-          </label>
+          <fieldset className="travel-modes">
+            <legend>Travel mode</legend>
+            {[
+              ["bicycle", "Cycle", Bike],
+              ["drive", "Car", CarFront],
+              ["walk", "Walk", Footprints],
+            ].map(([value, label, Icon]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                onClick={() => {
+                  if (mode === value) return;
+                  invalidate();
+                  setMode(value);
+                  if (from.coords && to.coords) compare(null, value);
+                }}
+              >
+                <Icon aria-hidden="true" size={23} />
+                {label}
+              </button>
+            ))}
+          </fieldset>
           <label>
             Departure · India Standard Time
             <input

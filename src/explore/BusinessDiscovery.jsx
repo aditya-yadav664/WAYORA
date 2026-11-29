@@ -1,3 +1,5 @@
+import { businessTypes } from "./businessMatch";
+import { indiaCenter } from "./geometry";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import along from "@turf/along";
 import {
@@ -66,24 +68,18 @@ export default function BusinessDiscovery({ route, poi, close }) {
       try {
         const kit = await loadPlaces();
         if (controller.signal.aborted) return;
+        if (!indiaCenter(center)) throw Error("Missing location");
         const position = { lat: center[1], lng: center[0] };
         searchWidget = new kit.PlaceSearchElement({ selectable: true });
-        const query =
-          poi && name
-            ? new kit.PlaceTextSearchRequestElement()
-            : new kit.PlaceNearbySearchRequestElement();
-        if (poi && name) {
-          query.locationBias = position;
-          query.textQuery = name;
-          query.maxResultCount = 6;
-        } else {
-          query.locationRestriction = {
-            center: position,
-            radius: radiusMetres,
-          };
-          query.includedTypes = categories[category];
-          query.maxResultCount = 6;
-        }
+        const query = new kit.PlaceNearbySearchRequestElement();
+        query.locationRestriction = {
+          center: position,
+          radius: poi ? 280 : radiusMetres,
+        };
+        query.rankPreference = "DISTANCE";
+        const included = poi ? businessTypes(poi.p) : categories[category];
+        if (included.length) query.includedTypes = included;
+        query.maxResultCount = 6;
         searchWidget.addEventListener(
           "gmp-error",
           (e) => message(widgetError(e), true),

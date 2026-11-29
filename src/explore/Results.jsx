@@ -87,10 +87,13 @@ export function PlaceInfo({ p, close, findBusiness }) {
       </p>
       <p>{p.p.formatted}</p>
       <p>Estimated pass {clock(p.pass)} IST</p>
-      <strong>{p.status}</strong>
+      <strong>{p.status} at estimated passing time</strong>
       <p>{p.schedule || "Opening hours not listed"}</p>
       <small>
-        Geoapify · {p.p.datasource?.sourcename || "source not specified"}
+        OpenStreetMap / Geoapify{" "}
+        {p.p.datasource?.raw?.timestamp
+          ? "· Source update " + p.p.datasource.raw.timestamp
+          : "· Source update time unavailable"}
       </small>
       <AutomaticBusiness key={p.id} poi={p} manual={findBusiness} />
     </section>

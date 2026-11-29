@@ -1,3 +1,4 @@
+import { measure } from "./requests";
 import React, { useRef, useEffect, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -32,6 +33,7 @@ export default function Atlas({
   useEffect(() => {
     const abort = new AbortController();
     let map, resize;
+    const started = performance.now();
     setReady(false);
     fail("");
     (async () => {
@@ -181,6 +183,7 @@ export default function Atlas({
             })[0];
             if (f) c.select(c.reports.find((r) => r.id === f.properties.id));
           });
+          measure("map initialization ms", performance.now() - started);
           setReady(true);
           fail("");
         });
@@ -254,7 +257,12 @@ export default function Atlas({
     return () => markers.forEach((x) => x.remove());
   }, [ready, r?.line]);
   useEffect(() => {
-    if (ready)
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => {
+      measure(
+        "visible POIs",
+        (r?.places || []).filter((p) => filters.includes(p.group)).length,
+      );
       mapRef.current?.getSource("places")?.setData(
         fc(
           (r?.places || [])
@@ -266,6 +274,8 @@ export default function Atlas({
             })),
         ),
       );
+    });
+    return () => cancelAnimationFrame(frame);
   }, [r, filters, ready]);
   return (
     <div className="atlas">

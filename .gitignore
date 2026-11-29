@@ -2,3 +2,5 @@
 node_modules/
 dist/
 !.env.example
+playwright-report/
+test-results/

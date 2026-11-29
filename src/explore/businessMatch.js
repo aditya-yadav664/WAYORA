@@ -1,5 +1,3 @@
-import { loadPlaces } from "./googlePlaces";
-const config = { radius: 300, minimumName: 0.84, margin: 0.12 };
 const types = {
   supermarket: ["supermarket", "grocery_store"],
   convenience: ["convenience_store", "grocery_store"],
@@ -67,8 +65,12 @@ function similarToken(a, b) {
   return edits + (a.length - i) + (b.length - j) <= 1;
 }
 function nameScore(a, b) {
-  const left = words(a),
-    right = words(b);
+  const alias = (s) =>
+    /^more (shop|store|retail|superstore|supermarket)$/i.test(clean(s))
+      ? "more"
+      : s;
+  const left = words(alias(a)),
+    right = words(alias(b));
   if (!left.length || !right.length) return 0;
   if (left.join(" ") === right.join(" ")) return 1;
   const remaining = [...right];
@@ -82,71 +84,83 @@ function nameScore(a, b) {
   }
   return (2 * hits) / (left.length + right.length);
 }
-export function matchBusiness(p, candidates) {
-  const local = [p.quarter, p.suburb, p.neighbourhood, p.district]
-    .map(clean)
-    .filter(Boolean);
-  const street = clean(p.street),
-    name = p.name;
-  const allowed = (p.categories || []).flatMap(
-    (c) => types[c.split(".").at(-1)] || [],
+
+export const matching = {
+  radii: [140, 280],
+  limit: 6,
+  minimumName: 0.84,
+  margin: 0.12,
+  corroborationMetres: 40,
+};
+export function businessTypes(p) {
+  return [
+    ...new Set(
+      (p.categories || []).flatMap((c) => types[c.split(".").at(-1)] || []),
+    ),
+  ];
+}
+export function named(p) {
+  return words(p.name).some((w) => w.length >= 2);
+}
+export function localDistance(center, place) {
+  const point = place.location?.toJSON?.() || place.location;
+  if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lng))
+    return Infinity;
+  return Math.hypot(
+    (point.lat - center.lat) * 111195,
+    (point.lng - center.lng) * 111195 * Math.cos((center.lat * Math.PI) / 180),
   );
-  if (!allowed.length || !words(name).length) return null;
-  const scores = candidates
-    .map((c) => {
-      const address = " " + clean(c.formattedAddress) + " ",
-        locality = local.some((v) => address.includes(" " + v + " ")),
-        sameStreet = street && address.includes(" " + street + " ");
+}
+/** @returns {import("./models").GooglePlaceSelection} */
+export function resolveGoogleBusinessMatch(
+  p,
+  places,
+  center,
+  radius,
+  confirmation = [],
+) {
+  if (!center || !named(p) || !businessTypes(p).length)
+    return { state: "none" };
+  const allowed = businessTypes(p);
+  const plausible = places
+    .flatMap((place) => {
+      const distance = localDistance(center, place);
+      if (distance > radius) return [];
       if (
-        !allowed.some((t) =>
-          [c.primaryType, ...(c.types || [])].some(
-            (type) => type === t || type?.endsWith("_" + t),
-          ),
+        place.types?.length &&
+        !place.types.some(
+          (t) =>
+            allowed.includes(t) ||
+            allowed.some((kind) => t.endsWith("_" + kind)),
         )
       )
-        return null;
-      if (p.city && !address.includes(" " + clean(p.city) + " ")) return null;
-      if (!locality && !sameStreet) return null;
-      let candidateName = clean(c.displayName);
-      for (const area of local)
-        candidateName = (" " + candidateName + " ")
-          .replace(" " + area + " ", " ")
-          .trim();
-      const score = nameScore(name, candidateName);
-      return { id: c.id, score };
+        return [];
+      if (place.displayName) {
+        const score = nameScore(p.name, place.displayName);
+        return score >= matching.minimumName
+          ? [{ place, score, distance }]
+          : [];
+      }
+      // The UI Kit omits names on some SDK versions. Use the ID intersection only
+      // when a geographically restricted, category-filtered name query corroborates it.
+      return confirmation.some((c) => c.id === place.id)
+        ? [{ place, score: 1, distance, corroborated: true }]
+        : [];
     })
-    .filter(Boolean)
-    .sort((a, b) => b.score - a.score);
-  return scores[0]?.score >= config.minimumName &&
-    scores[0].score - (scores[1]?.score || 0) >= config.margin
-    ? scores[0].id
-    : null;
-}
-const pending = new Map();
-export function resolveGooglePlaceForOsmPoi(poi) {
-  const kind = (poi.p.categories || [])
-    .map((c) => c.split(".").at(-1))
-    .find((k) => types[k]);
-  if (!kind || !words(poi.p.name).length) return Promise.resolve(null);
-  if (pending.has(poi.id)) return pending.get(poi.id);
-  const task = (async () => {
-    const { Place } = await loadPlaces(),
-      p = poi.p;
-    const { places } = await Place.searchByText({
-      textQuery: [p.name, kind, p.quarter || p.suburb, p.street, p.city]
-        .filter(Boolean)
-        .join(" "),
-      locationBias: {
-        center: { lng: poi.coords[0], lat: poi.coords[1] },
-        radius: config.radius,
-      },
-      region: "in",
-      language: "en",
-      maxResultCount: 5,
-      fields: ["id", "displayName", "formattedAddress", "primaryType", "types"],
-    });
-    return matchBusiness(p, places);
-  })().finally(() => pending.delete(poi.id));
-  pending.set(poi.id, task);
-  return task;
+    .sort((a, b) => b.score - a.score || a.distance - b.distance);
+  if (!plausible.length) return { state: "none" };
+  if (
+    plausible.length > 1 &&
+    plausible[0].score - plausible[1].score < matching.margin
+  )
+    return { state: "ambiguous" };
+  if (
+    plausible[0].corroborated &&
+    (plausible[0].distance > matching.corroborationMetres ||
+      (places.length >= matching.limit &&
+        localDistance(center, places.at(-1)) <= plausible[0].distance + 10) ||
+      confirmation.length >= matching.limit)
+  )
+    return { state: "ambiguous" };
+  return { state: "matched", place: plausible[0].place };
 }

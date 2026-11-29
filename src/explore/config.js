@@ -34,6 +34,7 @@ export const rules = {
   corridor: 120,
   chunkKm: 1.2,
   maxChunks: 20,
+  maxUrbanKm: 48,
   pageSize: 100,
   enrichmentLimit: 8,
   major: ["motorway", "trunk", "primary", "secondary", "tertiary"],

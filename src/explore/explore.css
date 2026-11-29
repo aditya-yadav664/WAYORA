@@ -336,3 +336,42 @@
   pointer-events: none;
   text-align: center;
 }
+.travel-modes {
+  display: flex;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  margin: 4px 0;
+}
+.travel-modes legend {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.travel-modes button {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  flex: 1;
+  border: 1px solid #43534c;
+  border-radius: 7px;
+  color: #bbc7c0;
+  background: #162022;
+  padding: 9px;
+  font-size: 13px;
+}
+.travel-modes button:hover {
+  background: #25322c;
+}
+.travel-modes [aria-pressed="true"] {
+  color: #cdf58b;
+  background: #293823;
+  border-color: #a4c96a;
+}
+.travel-modes button:focus-visible {
+  outline: 2px solid #84e8d7;
+}
+.local-business gmp-place-search,
+.local-business gmp-place-details {
+  max-width: 100%;
+  color-scheme: dark;
+}

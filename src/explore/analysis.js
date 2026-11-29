@@ -1,7 +1,14 @@
 import OpeningHours from "opening_hours";
 import { DateTime } from "luxon";
-import { rules, weights } from "./config";
-import { hours } from "./api";
+import { rules, weights } from "./config.js";
+import { measure } from "./requests.js";
+const hours = (p) =>
+  typeof p.opening_hours === "string"
+    ? p.opening_hours
+    : typeof p.datasource?.raw?.opening_hours === "string"
+      ? p.datasource.raw.opening_hours
+      : "";
+const evaluations = new WeakMap();
 export const zone = "Asia/Kolkata";
 export const clock = (ms) =>
   DateTime.fromMillis(ms, { zone }).toFormat("dd LLL, HH:mm");
@@ -27,6 +34,14 @@ export function assessPlace(f, r, start) {
   let status = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
   const schedule = hours(f.p);
   // The parser has no Indian holiday calendar. Holiday-dependent schedules stay unknown.
+  const cached = evaluations.get(f.p);
+  if (
+    cached &&
+    cached.pass === pass &&
+    cached.schedule === schedule &&
+    cached.failed === f.detailFailed
+  )
+    return { ...f, pass, schedule, status: cached.status };
   if (schedule && /\b(?:PH|SH)\b/.test(schedule)) status = "Unable to verify";
   else if (schedule) {
     try {
@@ -38,6 +53,8 @@ export function assessPlace(f, r, start) {
         local.hour,
         local.minute,
       );
+      if (wall.getHours() !== local.hour || wall.getDate() !== local.day)
+        throw Error("Unrepresentable wall time");
       const parser = new OpeningHours(schedule, {
         lat: f.coords[1],
         lon: f.coords[0],
@@ -52,6 +69,7 @@ export function assessPlace(f, r, start) {
       status = "Unable to verify";
     }
   }
+  evaluations.set(f.p, { pass, schedule, status, failed: f.detailFailed });
   return { ...f, pass, status, schedule };
 }
 function gap(places, total) {
@@ -65,6 +83,7 @@ function gap(places, total) {
   );
 }
 export function analyse(r, data, start) {
+  const started = performance.now();
   const places = data.places.map((f) => assessPlace(f, r, start)),
     open = places.filter((p) => p.status === "Listed open"),
     known = places.filter((p) =>
@@ -117,8 +136,10 @@ export function analyse(r, data, start) {
   const available = components.filter((c) => c.value !== null),
     raw = available.reduce((n, c) => n + c.value, 0),
     possible = available.reduce((n, c) => n + c.max, 0);
+  measure("scoring ms", performance.now() - started);
   return {
     ...r,
+    analysisVersion: "osm-activity-v1",
     start,
     unavailable: data.unavailable,
     places,

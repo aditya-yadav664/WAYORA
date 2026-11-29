@@ -23,42 +23,67 @@ export function useReports() {
     [revision, refresh] = useState(0);
   useEffect(() => {
     let active = true;
+    const c = new AbortController();
+    let reading = false;
     async function read() {
-      if (!supabase) {
-        fail("Community service is not configured.");
-        return;
-      }
-      const data = [];
-      let error = null;
-      for (let offset = 0; active; offset += 500) {
-        const page = await supabase
-          .from("verified_street_reports")
-          .select("*")
-          .order("id")
-          .range(offset, offset + 499);
-        error = page.error;
-        if (error) break;
-        data.push(...page.data);
-        if (page.data.length < 500) break;
-      }
-      if (active) {
-        set(error ? [] : data);
-        fail(error ? "Verified reports are unavailable." : "");
-        select(
-          (current) =>
-            (current && data?.find((r) => r.id === current.id)) || null,
-        );
+      if (reading) return;
+      reading = true;
+      try {
+        if (!supabase) {
+          fail("Community service is not configured.");
+          return;
+        }
+        const data = [];
+        let error = null;
+        for (let offset = 0; active; offset += 500) {
+          const page = await supabase
+            .from("verified_street_reports")
+            .select("*")
+            .order("id")
+            .range(offset, offset + 499)
+            .abortSignal(
+              AbortSignal.any([c.signal, AbortSignal.timeout(15000)]),
+            );
+          error = page.error;
+          if (error) break;
+          data.push(...page.data);
+          if (page.data.length < 500) break;
+        }
+        if (active) {
+          set(
+            error
+              ? []
+              : data.filter(
+                  (r) =>
+                    Number.isFinite(r.latitude) &&
+                    Number.isFinite(r.longitude) &&
+                    Math.abs(r.latitude) <= 90 &&
+                    Math.abs(r.longitude) <= 180 &&
+                    Date.parse(r.expires_at) > Date.now(),
+                ),
+          );
+          fail(error ? "Verified reports are unavailable." : "");
+          select(
+            (current) =>
+              (current && data?.find((r) => r.id === current.id)) || null,
+          );
+        }
+      } finally {
+        reading = false;
       }
     }
     read();
-    const timer = setInterval(read, 60000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") read();
+    }, 60000);
     return () => {
       active = false;
+      c.abort();
       clearInterval(timer);
     };
   }, [revision]);
   return {
-    reports: reports.filter((r) => Date.parse(r.expires_at) > Date.now()),
+    reports,
     visible,
     toggle,
     draft,
@@ -193,15 +218,13 @@ export function Community({ map, route, user, login }) {
           .upload(path, blob, { contentType: "image/jpeg" });
         if (u.error) throw u.error;
       }
-      const { error } = await supabase
-        .from("street_reports")
-        .insert({
-          category: f.get("category"),
-          description: f.get("description").trim(),
-          longitude: map.draft[0],
-          latitude: map.draft[1],
-          photo_path: path,
-        });
+      const { error } = await supabase.from("street_reports").insert({
+        category: f.get("category"),
+        description: f.get("description").trim(),
+        longitude: map.draft[0],
+        latitude: map.draft[1],
+        photo_path: path,
+      });
       if (error) throw error;
       target.reset();
       map.mark(null);

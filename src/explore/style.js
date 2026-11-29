@@ -4,7 +4,7 @@ export async function mapStyle(signal) {
   const res = await fetch(
     "https://maps.geoapify.com/v1/styles/dark-matter/style.json?apiKey=" +
       apiKey,
-    { signal },
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(18000)]) },
   );
   if (!res.ok) throw Error("Map style unavailable (" + res.status + ").");
   const s = await res.json();
