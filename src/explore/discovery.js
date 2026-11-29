@@ -1,3 +1,5 @@
+import lineIntersect from "@turf/line-intersect";
+import inside from "@turf/boolean-point-in-polygon";
 import nearest from "@turf/nearest-point-on-line";
 import { representativePoint, validCoordinate } from "./geometry.js";
 import { groups } from "./config.js";
@@ -135,6 +137,30 @@ export async function fetchAllPlacesAlongRoute(
   }
   return { records, coverage };
 }
+function routeProjection(line, anchor, geometry) {
+  let closest = nearest(line, anchor).properties;
+  if (!["Polygon", "MultiPolygon"].includes(geometry?.type)) return closest;
+  const polygons =
+    geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  const insidePoint = line.coordinates.find((point) => inside(point, geometry));
+  if (insidePoint) return { ...nearest(line, insidePoint).properties, dist: 0 };
+  for (const polygon of polygons)
+    for (const ring of polygon) {
+      const boundary = { type: "LineString", coordinates: ring };
+      const crosses = lineIntersect(line, boundary).features[0];
+      if (crosses) return { ...nearest(line, crosses).properties, dist: 0 };
+      for (const point of ring) {
+        const snap = nearest(line, point).properties;
+        if (snap.dist < closest.dist) closest = snap;
+      }
+      for (const point of line.coordinates) {
+        const distance = nearest(boundary, point).properties.dist;
+        if (distance < closest.dist)
+          closest = { ...nearest(line, point).properties, dist: distance };
+      }
+    }
+  return closest;
+}
 export function normalisePlaces(route, records, width) {
   const places = new Map();
   for (const { feature, key, group } of records) {
@@ -151,14 +177,12 @@ export function normalisePlaces(route, records, width) {
       (raw?.osm_type && raw?.osm_id
         ? `osm:${raw.osm_type}:${raw.osm_id}`
         : `source:${p.name || ""}|${p.formatted || ""}|${coords.join(",")}`);
-    const snap = nearest(route.line, coords).properties;
-    if (
-      snap.dist * 1000 > width &&
-      !["Polygon", "MultiPolygon"].includes(geometry?.type)
-    )
-      continue;
+    const snap = routeProjection(route.line, coords, anchor ? geometry : null);
+    if (snap.dist * 1000 > width) continue;
     const item = {
       id,
+      sourceId: p.place_id || id,
+      sourceProvider: p.datasource?.sourcename || "Geoapify",
       p,
       geometry: anchor ? geometry : undefined,
       coords,

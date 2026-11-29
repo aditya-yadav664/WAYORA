@@ -379,10 +379,11 @@ function App() {
             Google handles sign-in through Supabase. The route explorer sends
             selected locations to Geoapify. Opening a supported business or
             Google discovery sends the selected business search or route section
-            to Google Maps. Current location is requested only when you choose
-            it. Journey searches are held in memory. Submitted street reports go
-            to Supabase for moderation. Verified reports can show the chosen
-            point, description and an approved photo.
+            to Google Maps. The explorer requests location on entry or when you
+            ask. Live Pulse shares a selected approximate route section and
+            activity category. Journey searches are held in memory. Submitted
+            street reports go to Supabase for moderation. Verified reports can
+            show the chosen point, description and an approved photo.
           </p>
         ) : modal === "Contact" ? (
           <p>A public contact address has not been provided for WAYORA yet.</p>

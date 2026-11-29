@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import along from "@turf/along";
+
 import nearest from "@turf/nearest-point-on-line";
 import { clock } from "./analysis";
 import { placeGroups } from "./discovery";
@@ -23,14 +23,14 @@ const factors = [
   [
     "Longest gap",
     "↔",
-    "Longest distance between listed-open places, including the endpoints.",
+    "Longest distance between listed-open everyday places, including the endpoints.",
   ],
   ["Meaningful turns", "↱", "Recorded turn instructions per kilometre."],
   ["Open transport", "▰", "Listed-open transport locations per kilometre."],
 ];
 export function metrics(r) {
   const distance = r.distance,
-    open = r.open || [],
+    open = r.everydayOpen || [],
     positions = [
       { progress: 0, p: { name: "Start" } },
       ...open.slice().sort((a, b) => a.progress - b.progress),
@@ -61,7 +61,7 @@ export function metrics(r) {
       !observed(["clinic", "hospital", "support"])
         ? "Unknown"
         : r.help.length,
-      r.known.length ? km(r.longest) : "Unknown",
+      r.longest !== null ? km(r.longest) : "Unknown",
       r.turns ?? "Unknown",
       unavailable(["transport"]) || !observed(["transport"])
         ? "Unknown"
@@ -70,7 +70,7 @@ export function metrics(r) {
     distance,
   };
 }
-export function Overview({ r, onSegment, reports, comparison }) {
+export function Overview({ r, onSegment, reports, comparison, sections }) {
   const { gap, values } = metrics(r),
     missing = r.places.filter((p) => !p.schedule).length,
     closed = r.known.length - r.open.length;
@@ -89,7 +89,7 @@ export function Overview({ r, onSegment, reports, comparison }) {
           `${r.help.filter((p) => p.group === k).length} ${k === "clinic" ? "clinics or pharmacies" : k === "support" ? "public support locations" : "hospitals"}`,
       )
       .join(" · "),
-    gap.from && r.known.length
+    gap.from && r.longest !== null
       ? `${km(gap.from.progress * r.distance)} to ${km(gap.to.progress * r.distance)} · ${gap.from.p.name || "Listed place"} to ${gap.to.p.name || "Listed place"}`
       : "Hours coverage is insufficient.",
     r.turns === null
@@ -161,13 +161,8 @@ export function Overview({ r, onSegment, reports, comparison }) {
       </p>
       <div className="kicker">Route activity profile</div>
       <div className="profile-strip">
-        {Array.from({ length: 5 }, (_, i) => {
-          const start = i / 5,
-            end = (i + 1) / 5,
-            places = r.places.filter(
-              (p) => Math.min(4, Math.floor(p.progress * 5)) === i,
-            ),
-            open = places.filter((p) => p.status === "Listed open").length;
+        {sections.map((section, i) => {
+          const { start, end, places, coords, open } = section;
           return (
             <button
               key={i}
@@ -184,11 +179,14 @@ export function Overview({ r, onSegment, reports, comparison }) {
                     ]).properties;
                     return (
                       snap.dist <= 0.12 &&
-                      Math.min(4, Math.floor((snap.location / r.km) * 5)) === i
+                      Math.min(
+                        sections.length - 1,
+                        Math.floor((snap.location / r.km) * sections.length),
+                      ) === i
                     );
                   }),
-                  coords: along(r.line, (r.km * (start + end)) / 2).geometry
-                    .coordinates,
+                  coords,
+                  geometry: section.geometry,
                 })
               }
             >
@@ -202,7 +200,7 @@ export function Overview({ r, onSegment, reports, comparison }) {
                 }
               </span>
               <small>
-                {i * 20}–{(i + 1) * 20}%
+                {Math.round(start * 100)}–{Math.round(end * 100)}%
               </small>
             </button>
           );

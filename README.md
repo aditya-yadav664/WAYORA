@@ -48,3 +48,11 @@ Run npm test for geometry, matching, request cancellation, opening-hours and sco
 The explorer requests browser geolocation once on entry. It uses the permission-granted point as the default origin and asks Geoapify for a readable address. The editable origin and the location marker stay in the active page session.
 
 Apply supabase/migrations/202611290001_place_suggestions.sql to enable establishment suggestions. Signed-in visitors can submit approximate map-selected points for review. Pending suggestions are available for administrative review in Supabase and do not appear in place discovery.
+
+## Street Activity
+
+Typical Activity derives mapped business and recurring-hours indicators from the selected route's existing place dataset. It evaluates hours at estimated passing times. The segment thresholds are in src/explore/streetActivity.js.
+
+Apply supabase/migrations/202611290002_street_pulse.sql to enable Live Pulse. In the absence of stable provider street IDs the prototype groups manually selected route sections by a rounded 0.001-degree cell and four undirected orientation bins. Nearby parallel streets can share a bin, and routes through the same street can select different bins. Only the coarse key and an activity category are submitted. The private contributor ID is used by the RPC for rate limits and distinct-contributor verification. The public Realtime table contains coarse aggregate categories and freshness timestamps only. Signals require at least five contributors and expire conservatively from their oldest included bucket. Enable Supabase Cron (pg_cron) before applying the migration for physical cleanup every five minutes. Otherwise expired observations are removed on the next submission, and expired aggregates are already hidden by RLS.
+
+The Route Activity Estimate still weights its six criteria out of 90 raw points. Version osm-activity-v2 measures gaps between listed-open everyday establishments and suppresses major-road coverage when road-class data covers less than 95% of the route distance.

@@ -1,11 +1,12 @@
+import { streetSections } from "./streetActivity";
 import { PlaceSuggestion } from "./PlaceSuggestion";
 import { Overview, PlaceList, km, metrics } from "./Overview";
 import { placeGroups } from "./discovery";
-import { validCoordinate } from "./geometry";
+import { browserCoordinate } from "./geometry";
 import { Bike, CarFront, Footprints } from "lucide-react";
 import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DateTime } from "luxon";
 import Search from "./Search";
 import Atlas from "./Atlas";
@@ -42,12 +43,17 @@ export default function Explorer({ user, login }) {
     [pages, setPages] = useState(3);
   const [discovery, openDiscovery] = useState(null);
   const controller = useRef(null),
-    locateId = useRef(0);
+    locateId = useRef(0),
+    reverseRequest = useRef(null);
   function invalidate(cancelLocation = true) {
     setSegment(null);
     openDiscovery(null);
     controller.current?.abort();
-    if (cancelLocation) locateId.current++;
+    if (cancelLocation) {
+      locateId.current++;
+      reverseRequest.current?.abort();
+      setGeo("");
+    }
     work(false);
     setRoutes([]);
     pick("");
@@ -56,7 +62,8 @@ export default function Explorer({ user, login }) {
   useEffect(
     () => () => {
       controller.current?.abort();
-      if (cancelLocation) locateId.current++;
+      locateId.current++;
+      reverseRequest.current?.abort();
     },
     [],
   );
@@ -118,6 +125,7 @@ export default function Explorer({ user, login }) {
     }
   }
   function locate() {
+    reverseRequest.current?.abort();
     const id = ++locateId.current;
     setGeo("Finding your location…");
     const failed = () => {
@@ -133,8 +141,8 @@ export default function Explorer({ user, login }) {
     navigator.geolocation.getCurrentPosition(
       async (result) => {
         if (id !== locateId.current) return;
-        const coords = [result.coords.longitude, result.coords.latitude];
-        if (!validCoordinate(coords)) {
+        const coords = browserCoordinate(result.coords);
+        if (!coords) {
           failed();
           return;
         }
@@ -142,11 +150,17 @@ export default function Explorer({ user, login }) {
         setRoutes([]);
         work(false);
         pick("");
-        setPosition({ coords, accuracy: result.coords.accuracy });
+        setPosition({
+          coords,
+          accuracy: result.coords.accuracy,
+          timestamp: result.timestamp,
+        });
         setFrom({ label: "Your current location", coords });
         setGeo("");
         try {
-          const label = await reverse(coords);
+          const request = new AbortController();
+          reverseRequest.current = request;
+          const label = await reverse(coords, request.signal);
           if (id === locateId.current && label) setFrom({ label, coords });
         } catch {
           /* The coordinate remains usable. */
@@ -161,6 +175,7 @@ export default function Explorer({ user, login }) {
   }, []);
   const r = routes.find((x) => x.id === selected),
     poi = r?.places.find((p) => p.id === place);
+  const sections = useMemo(() => streetSections(r), [r]);
   useEffect(() => {
     if (
       !poi?.p.place_id ||
@@ -239,6 +254,25 @@ export default function Explorer({ user, login }) {
           <button type="button" className="locate" onClick={locate}>
             Use my current location
           </button>
+          {position && (
+            <button
+              type="button"
+              className="locate"
+              onClick={() => {
+                const isOrigin = from.coords === position.coords;
+                locateId.current++;
+                reverseRequest.current?.abort();
+                setGeo("");
+                setPosition(null);
+                if (isOrigin) {
+                  invalidate();
+                  setFrom({ label: "" });
+                }
+              }}
+            >
+              Clear current location
+            </button>
+          )}
           <Search
             label="To"
             value={to}
@@ -386,6 +420,7 @@ export default function Explorer({ user, login }) {
             <Overview
               r={r}
               reports={community.reports}
+              sections={sections}
               comparison={routes.find((route) => route.id !== r.id)}
               onSegment={setSegment}
             />{" "}
@@ -453,6 +488,9 @@ export default function Explorer({ user, login }) {
       <div className="mapspace">
         <Atlas
           community={community}
+          sections={sections}
+          user={user}
+          login={login}
           position={position}
           segment={segment}
           closeSegment={() => setSegment(null)}

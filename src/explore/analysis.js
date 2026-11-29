@@ -33,6 +33,11 @@ export function assessPlace(f, r, start) {
   const pass = start + 1000 * passingSeconds(r, f.progress);
   let status = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
   const schedule = hours(f.p);
+  const hoursSource = schedule
+    ? typeof f.p.opening_hours === "string"
+      ? "Geoapify"
+      : "OpenStreetMap"
+    : null;
   // The parser has no Indian holiday calendar. Holiday-dependent schedules stay unknown.
   const cached = evaluations.get(f.p);
   if (
@@ -41,7 +46,7 @@ export function assessPlace(f, r, start) {
     cached.schedule === schedule &&
     cached.failed === f.detailFailed
   )
-    return { ...f, pass, schedule, status: cached.status };
+    return { ...f, pass, schedule, hoursSource, status: cached.status };
   if (schedule && /\b(?:PH|SH)\b/.test(schedule)) status = "Unable to verify";
   else if (schedule) {
     try {
@@ -70,7 +75,7 @@ export function assessPlace(f, r, start) {
     }
   }
   evaluations.set(f.p, { pass, schedule, status, failed: f.detailFailed });
-  return { ...f, pass, status, schedule };
+  return { ...f, pass, status, schedule, hoursSource };
 }
 function gap(places, total) {
   const positions = [
@@ -94,11 +99,18 @@ export function analyse(r, data, start) {
   );
   const km = r.distance / 1000,
     major = r.steps
-      .filter((s) => rules.major.includes(s.road_class))
+      .filter(
+        (s) =>
+          rules.major.includes(s.road_class) && Number.isFinite(s.distance),
+      )
       .reduce((n, s) => n + s.distance, 0);
-  const road = r.steps.some((s) => s.road_class)
-    ? Math.min(1, major / r.distance)
-    : null;
+  const classifiedDistance = r.steps
+    .filter((s) => s.road_class && Number.isFinite(s.distance))
+    .reduce((sum, s) => sum + s.distance, 0);
+  const road =
+    classifiedDistance >= r.distance * 0.95 && r.distance > 0
+      ? Math.min(1, major / r.distance)
+      : null;
   const turns = r.steps.some((s) => s.instruction?.type)
     ? r.steps.filter((s) =>
         /^(?:Slight|Sharp|Uturn|Ramp|Exit|Stay)?(?:Right|Left)$|^RoundaboutEnter$/i.test(
@@ -108,7 +120,12 @@ export function analyse(r, data, start) {
     : null;
   const activity = open.filter((p) => p.group === "activity").length,
     transport = open.filter((p) => p.group === "transport").length;
-  const longest = gap(open, r.distance),
+  const everydayOpen = open.filter((p) => p.group === "activity");
+  const gapKnown =
+    known.some((p) => p.group === "activity") &&
+    !data.failed &&
+    !data.unavailable?.includes("activity");
+  const longest = gapKnown ? gap(everydayOpen, r.distance) : null,
     helpGap = gap(help, r.distance);
   const usable = !data.failed;
   const has = (g) =>
@@ -121,9 +138,7 @@ export function analyse(r, data, start) {
     has(["clinic", "hospital", "support"])
       ? help.length / km / rules.helpPerKm
       : null,
-    usable && !data.unavailable?.length && known.length
-      ? 1 - longest / rules.gapMetres
-      : null,
+    gapKnown ? 1 - longest / rules.gapMetres : null,
     turns === null ? null : 1 - turns / km / rules.turnsPerKm,
     has(["transport"]) ? transport / km / rules.transportPerKm : null,
   ];
@@ -139,7 +154,7 @@ export function analyse(r, data, start) {
   measure("scoring ms", performance.now() - started);
   return {
     ...r,
-    analysisVersion: "osm-activity-v1",
+    analysisVersion: "osm-activity-v2",
     start,
     unavailable: data.unavailable,
     coverage: data.coverage,
@@ -152,6 +167,8 @@ export function analyse(r, data, start) {
     activity,
     transport,
     longest,
+    everydayOpen,
+    majorRoadDistance: major,
     helpGap,
     components,
     raw,

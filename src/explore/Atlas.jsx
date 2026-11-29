@@ -1,5 +1,5 @@
-import nearestPoint from "@turf/nearest-point-on-line";
-import along from "@turf/along";
+import { StreetActivity, usePulse, pulseLabels } from "./StreetActivityControl";
+
 import { placeGroups } from "./discovery";
 import { measure } from "./requests";
 import React, { useRef, useEffect, useState } from "react";
@@ -24,6 +24,9 @@ export default function Atlas({
   onPlace,
   origin,
   alternatives,
+  sections,
+  user,
+  login,
   filter,
   position,
   changeOrigin,
@@ -34,8 +37,19 @@ export default function Atlas({
   const el = useRef(null),
     mapRef = useRef(null),
     latest = useRef(null);
-  latest.current = { onPlace, choose, community };
-  const popup = useRef(null);
+  const [activityMode, setActivityMode] = useState("off"),
+    [activitySection, selectActivity] = useState(null);
+  const pulse = usePulse(activityMode === "live", sections);
+  latest.current = {
+    onPlace,
+    choose,
+    community,
+    activityMode,
+    sections,
+    pulse,
+  };
+  const popup = useRef(null),
+    livePopup = useRef(null);
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0);
@@ -295,6 +309,96 @@ export default function Atlas({
             if (f) c.select(c.reports.find((r) => r.id === f.properties.id));
           });
           measure("map initialization ms", performance.now() - started);
+          for (const id of ["live-pulse", "typical-activity"]) {
+            map.addSource(id, { type: "geojson", data: fc([]) });
+            map.addLayer(
+              {
+                id,
+                source: id,
+                type: "line",
+                layout: { "line-cap": "round", "line-join": "round" },
+                paint: {
+                  "line-color": ["get", "color"],
+                  "line-width": 8,
+                  "line-opacity": 0.78,
+                  "line-offset": 5,
+                },
+              },
+              "points",
+            );
+          }
+          map.on("click", (event) => {
+            const context = latest.current;
+            if (context.activityMode === "off" || context.community.picking)
+              return;
+            if (
+              map.queryRenderedFeatures(event.point, {
+                layers: ["points", "community", "footprints-fill"],
+              }).length
+            )
+              return;
+            const feature = map.queryRenderedFeatures(event.point, {
+              layers: [
+                context.activityMode === "live"
+                  ? "live-pulse"
+                  : "typical-activity",
+              ],
+            })[0];
+            if (!feature) return;
+            const section = context.sections[Number(feature.properties.index)];
+            if (!section) return;
+            selectActivity(section);
+            const content = document.createElement("div");
+            content.className = "wayora-popup";
+            const heading = document.createElement("strong"),
+              summary = document.createElement("p"),
+              source = document.createElement("p");
+            if (context.activityMode === "live") {
+              const row = context.pulse.rows.find(
+                (r) =>
+                  r.segment === section.key &&
+                  Date.parse(r.expires_at) > Date.now(),
+              );
+              heading.textContent = "Community Street Pulse";
+              summary.textContent = row
+                ? pulseLabels[row.activity] +
+                  " · Updated " +
+                  new Date(row.updated_at).toLocaleTimeString()
+                : "Not enough recent reports";
+              source.textContent =
+                "Approximate route section · voluntary aggregates from the last 30 minutes.";
+            } else {
+              heading.textContent = section.level;
+              summary.textContent =
+                section.businesses +
+                " businesses · " +
+                section.open +
+                " listed open · " +
+                section.closed +
+                " listed closed · " +
+                section.unknown +
+                " unknown";
+              source.textContent =
+                section.food +
+                " food · " +
+                section.retail +
+                " retail · " +
+                section.transport +
+                " transport · " +
+                Math.round(section.length) +
+                " m · " +
+                Math.round(section.coverage * 100) +
+                "% of businesses with evaluable hours. OpenStreetMap / Geoapify.";
+            }
+            content.append(heading, summary, source);
+            popup.current?.remove();
+            popup.current = new maplibregl.Popup({ maxWidth: "280px" })
+              .setLngLat(event.lngLat)
+              .setDOMContent(content)
+              .addTo(map);
+            if (context.activityMode === "live")
+              livePopup.current = popup.current;
+          });
           setReady(true);
           fail("");
         });
@@ -336,8 +440,52 @@ export default function Atlas({
     m.easeTo({ center: community.draft });
     return () => marker.remove();
   }, [ready, community.draft]);
+  useEffect(() => {
+    selectActivity(null);
+    popup.current?.remove();
+  }, [activityMode, selected]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const rows = new Map(pulse.rows.map((r) => [r.segment, r]));
+    const typicalColors = {
+      "Incomplete information": "#697988",
+      "Fewer listed business activity indicators": "#499bc4",
+      "Moderate listed business activity": "#6ed9cf",
+      "More listed business activity": "#c5f36a",
+    };
+    for (const [mode, id] of [
+      ["live", "live-pulse"],
+      ["typical", "typical-activity"],
+    ]) {
+      map.getSource(id)?.setData(
+        fc(
+          activityMode !== mode
+            ? []
+            : sections.map((section) => {
+                const row = rows.get(section.key);
+                const color =
+                  mode === "typical"
+                    ? typicalColors[section.level]
+                    : row
+                      ? ["", "#319b93", "#58d0c5", "#9af4ff"][row.activity]
+                      : "#697988";
+                return {
+                  type: "Feature",
+                  geometry: section.geometry,
+                  properties: { index: section.index, color },
+                };
+              }),
+        ),
+      );
+    }
+  }, [activityMode, sections, pulse.rows, ready]);
   const r = routes.find((x) => x.id === selected);
   latest.current.route = r;
+  useEffect(() => {
+    livePopup.current?.remove();
+    livePopup.current = null;
+  }, [pulse.rows]);
   useEffect(() => {
     popup.current?.remove();
   }, [selected, filters]);
@@ -385,18 +533,7 @@ export default function Atlas({
       m.getSource("segment").setData(fc([]));
       return;
     }
-    const from = along(r.line, segment.start * r.km),
-      to = along(r.line, segment.end * r.km);
-    const left = nearestIndex(from),
-      right = nearestIndex(to);
-    function nearestIndex(f) {
-      return nearestPoint(r.line, f).properties.index;
-    }
-    const coords = [
-      from.geometry.coordinates,
-      ...r.line.coordinates.slice(left + 1, right + 1),
-      to.geometry.coordinates,
-    ];
+    const coords = segment.geometry.coordinates;
     m.getSource("segment").setData(
       fc([
         {
@@ -561,6 +698,15 @@ export default function Atlas({
           <small>Selected route · lime</small>
         </div>
       </details>
+      <StreetActivity
+        mode={activityMode}
+        setMode={setActivityMode}
+        section={activitySection}
+        pulse={pulse}
+        hasRoute={!!r}
+        user={user}
+        login={login}
+      />
       <div className="maptools">
         <button
           disabled={!ready}

@@ -31,3 +31,9 @@ export function indiaCenter(p) {
     ? { lng: p[0], lat: p[1] }
     : null;
 }
+
+/** @param {{longitude:number,latitude:number}} position */
+export function browserCoordinate({ longitude, latitude }) {
+  const point = [longitude, latitude];
+  return validCoordinate(point) ? point : null;
+}

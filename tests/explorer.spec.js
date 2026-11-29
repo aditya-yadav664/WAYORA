@@ -92,6 +92,21 @@ test("mode changes refresh correct routes; map, source and scores survive UI int
     await expect(page.locator(".route-card")).toHaveCount(1);
     expect(modes.at(-1)).toBe(mode);
   }
+  await page.getByRole("button", { name: "Street Activity Off" }).click();
+  await expect(
+    page.getByRole("button", { name: "Off", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page
+    .getByRole("button", { name: "Typical Activity", exact: true })
+    .click();
+  await expect(
+    page.getByText("Typical Nearby Business Activity"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Live Pulse", exact: true }).click();
+  await expect(page.getByText("Not enough recent reports")).toBeVisible();
+  await page.getByRole("button", { name: "Off", exact: true }).click();
+  await page.locator(".profile-strip button").first().click();
+  await expect(page.getByText("Route segment snapshot")).toBeVisible();
   const before = modes.length;
   await page.getByText("Map layers & legend").click();
   await page.getByLabel(/Everyday shops/).uncheck();
@@ -167,10 +182,13 @@ test("a delayed Google result cannot replace the current POI, and SDK failure le
     el.dispatchEvent(new Event("gmp-load"));
   });
   await expect(page.locator("test-wayora-details")).toHaveCount(1);
+  await expect(
+    page.locator("test-wayora-details gmp-place-popular-times"),
+  ).toHaveCount(1);
   expect(
     await page
       .locator("gmp-place-details-place-request")
-      .evaluate((el) => el.place.id),
+      .evaluate((el) => el.place),
   ).toBe("central");
   await page.evaluate(() => {
     window.breakGoogle = true;
@@ -266,4 +284,45 @@ test("current location fills origin, preserves manual changes, and can be restor
   await expect(input).toHaveValue("Manual starting address");
   await page.getByRole("button", { name: "Use my current location" }).click();
   await expect(input).toHaveValue("Reverse resolved address");
+});
+
+test("denied and delayed geolocation leave the manual origin usable", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let attempts = 0;
+    navigator.geolocation.getCurrentPosition = (success, failure) => {
+      if (++attempts === 1) failure({ code: 1 });
+      else
+        window.returnPosition = () =>
+          success({
+            coords: { longitude: 77.6051, latitude: 12.9751, accuracy: 18 },
+            timestamp: Date.now(),
+          });
+    };
+  });
+  await page.route(/^https:\/\//, (route) =>
+    new URL(route.request().url()).pathname.endsWith("/autocomplete")
+      ? route.fulfill({
+          json: {
+            features: [
+              {
+                properties: { formatted: "My manual origin" },
+                geometry: { type: "Point", coordinates: [77.62, 12.96] },
+              },
+            ],
+          },
+        })
+      : route.abort(),
+  );
+  await page.goto("/explore");
+  await expect(
+    page.getByText(/We couldn't access your current location/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  const input = page.getByRole("combobox", { name: /^From/ });
+  await input.fill("manual");
+  await page.getByRole("option", { name: /My manual origin/ }).click();
+  await page.evaluate(() => window.returnPosition());
+  await expect(input).toHaveValue("My manual origin");
 });

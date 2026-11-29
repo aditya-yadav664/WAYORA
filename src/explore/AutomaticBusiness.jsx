@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { loadPlaces } from "./googlePlaces";
-import { indiaCenter } from "./geometry";
+import { indiaCenter, representativePoint } from "./geometry";
 import {
   businessTypes,
   matching,
@@ -49,7 +49,7 @@ export function AutomaticBusiness({ poi, manual }) {
     const c = new AbortController(),
       signal = c.signal,
       p = initial.current,
-      center = indiaCenter(p.coords),
+      center = indiaCenter(representativePoint(p.geometry) || p.coords),
       types = businessTypes(p.p);
     const hosts = [nearby.current, proof.current, details.current];
     let chosen = null,
@@ -67,7 +67,7 @@ export function AutomaticBusiness({ poi, manual }) {
       );
       const widget = new kit.PlaceDetailsElement(),
         request = element("details-place-request");
-      request.place = place;
+      request.place = place.id || place;
       const finish = (msg) => {
         if (hosts[2].contains(widget)) {
           clearTimeout(timer);
@@ -99,6 +99,7 @@ export function AutomaticBusiness({ poi, manual }) {
           "type",
           "address",
           "opening-hours",
+          "popular-times",
           "website",
           "phone-number",
         ].map(element),

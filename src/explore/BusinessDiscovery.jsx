@@ -128,6 +128,7 @@ export default function BusinessDiscovery({ route, poi, close }) {
                 "name",
                 "address",
                 "opening-hours",
+                "popular-times",
                 "website",
                 "phone-number",
               ].map(element),

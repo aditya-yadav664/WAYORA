@@ -93,7 +93,7 @@ test("score is deterministic, missing evidence stays unknown, external layers do
   );
   assert.equal(a.score, null);
   assert.equal(a.possible, 0);
-  assert.equal(a.analysisVersion, "osm-activity-v1");
+  assert.equal(a.analysisVersion, "osm-activity-v2");
 });
 test("overnight and split hours use estimated passing time in India", () => {
   const f = {
@@ -200,5 +200,106 @@ test("route discovery paginates and preserves separate branches and polygon foot
   assert.equal(
     partial.coverage.find((g) => g.key === "large").state,
     "limited",
+  );
+});
+
+test("canonical scoring only considers everyday businesses for the gap and preserves unknown hours", async () => {
+  const route = {
+    distance: 1000,
+    time: 600,
+    steps: [
+      {
+        distance: 600,
+        time: 360,
+        road_class: "primary",
+        instruction: { type: "Right" },
+      },
+      {
+        distance: 400,
+        time: 240,
+        road_class: "residential",
+        instruction: { type: "Continue" },
+      },
+    ],
+  };
+  const place = (id, group, progress, opening_hours) => ({
+    id,
+    group,
+    progress,
+    coords: [77.6, 12.97],
+    p: { opening_hours },
+  });
+  const data = {
+    places: [
+      place("shop", "activity", 0.3, "24/7"),
+      place("clinic", "clinic", 0.6, "24/7"),
+      place("transport", "transport", 0.8, "24/7"),
+      place("unknown", "activity", 0.7, undefined),
+    ],
+    issues: [],
+  };
+  const result = analyse(route, data, Date.parse("2026-11-29T12:00:00+05:30"));
+  assert.equal(result.longest, 700);
+  assert.equal(result.road, 0.6);
+  assert.equal(result.turns, 1);
+  assert.equal(result.help.length, 1);
+  assert.equal(result.known.length, 3);
+  assert.equal(result.possible, 90);
+  assert.equal(
+    result.score,
+    Math.round(
+      (result.components.reduce((sum, c) => sum + c.value, 0) / 90) * 100,
+    ),
+  );
+  assert.equal(
+    analyse({ ...route, steps: route.steps.slice(0, 1) }, data, 0).road,
+    null,
+  );
+});
+test("typical street sections count a place once and pulse never displays stale or invalid categories", async () => {
+  const { streetSections, activePulse } =
+    await import("../src/explore/streetActivity.js");
+  const route = {
+    km: 0.32,
+    distance: 320,
+    line: {
+      type: "LineString",
+      coordinates: [
+        [77.6, 12.97],
+        [77.603, 12.97],
+      ],
+    },
+    places: [
+      {
+        progress: 0.5,
+        group: "activity",
+        displayGroup: "retail",
+        status: "Listed open",
+      },
+      { progress: 1, group: "activity", status: "Opening hours not listed" },
+    ],
+  };
+  const sections = streetSections(route);
+  assert.equal(sections.length, 2);
+  assert.equal(
+    sections.reduce((n, s) => n + s.businesses, 0),
+    2,
+  );
+  assert.equal(sections[0].level, "Incomplete information");
+  assert.deepEqual(
+    sections[0].geometry.coordinates.at(-1),
+    sections[1].geometry.coordinates[0],
+  );
+  const now = Date.now();
+  assert.deepEqual(
+    activePulse(
+      [
+        { activity: 2, expires_at: new Date(now - 100).toISOString() },
+        { activity: 4, expires_at: new Date(now + 100).toISOString() },
+        { activity: 1, expires_at: new Date(now + 100).toISOString() },
+      ],
+      now,
+    ).map((r) => r.activity),
+    [1],
   );
 });

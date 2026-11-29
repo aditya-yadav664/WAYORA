@@ -582,3 +582,72 @@
 .profile-strip button[aria-pressed="true"] {
   outline: 1px solid #c5f36a;
 }
+.street-activity {
+  position: absolute;
+  bottom: 36px;
+  left: 12px;
+  z-index: 3;
+  background: #142224f5;
+  border: 1px solid #41645c;
+  border-radius: 9px;
+  max-width: min(340px, 90%);
+  max-height: 65%;
+  overflow: auto;
+  font-size: 13px;
+}
+.street-activity .street-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  cursor: pointer;
+  color: #e6f4df;
+}
+.street-activity .street-toggle small {
+  color: #8edbd0;
+}
+.street-controls {
+  padding: 10px;
+}
+.street-controls p {
+  margin: 6px 0;
+}
+.street-controls [role="group"] {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.street-controls button {
+  padding: 5px 8px;
+}
+.street-controls [aria-pressed="true"] {
+  background: #315141;
+  color: #d9f6ba;
+  border-radius: 5px;
+}
+.street-controls select {
+  margin: 6px;
+  color: inherit;
+  background: #233630;
+}
+@media (max-width: 760px) {
+  .street-activity {
+    top: auto;
+    bottom: 31px;
+    left: 8px;
+    max-height: 60%;
+  }
+  .street-activity[data-open="true"] {
+    width: min(340px, 85%);
+  }
+}
+.profile-strip {
+  display: flex;
+  overflow: auto;
+  scroll-snap-type: x proximity;
+  padding-bottom: 4px;
+}
+.profile-strip button {
+  flex: 1 0 57px;
+  scroll-snap-align: start;
+}
