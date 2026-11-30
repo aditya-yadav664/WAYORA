@@ -47,7 +47,7 @@ const types = {
   medical_clinic: ["medical_clinic", "doctor"],
 };
 const clean = (s) =>
-  (s || "")
+  (typeof s === "string" ? s : s && typeof s === "object" ? String(s.text || s.primary || s.en || "") : "")
     .normalize("NFKD")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")

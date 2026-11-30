@@ -1,7 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { MapPin, X } from "lucide-react";
 import { search } from "./api";
-export default function Search({ label, value, change, bias }) {
+export default function Search({
+  label,
+  value,
+  change,
+  bias,
+  popular = [],
+  onChoosePopular,
+}) {
   const id = useId(),
     input = useRef(null),
     [open, toggle] = useState(false),
@@ -34,7 +41,15 @@ export default function Search({ label, value, change, bias }) {
       c.abort();
     };
   }, [open, value, bias]);
+  const q = value.label.trim().toLowerCase();
+  const showPopular = open && !value.coords && value.label.trim().length < 3 && popular.length > 0;
+  const popularMatches = showPopular
+    ? popular.filter((p) => !q || p.label.toLowerCase().includes(q)).slice(0, 6)
+    : [];
+  const displayedItems = showPopular ? popularMatches : items;
+
   function choose(item) {
+    if (onChoosePopular) onChoosePopular(item);
     change(item);
     toggle(false);
   }
@@ -55,10 +70,10 @@ export default function Search({ label, value, change, bias }) {
           ref={input}
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={open && !!items.length}
+          aria-expanded={open && !!displayedItems.length}
           aria-controls={id + "-list"}
           aria-activedescendant={
-            open && items[active] ? id + active : undefined
+            open && displayedItems[active] ? id + active : undefined
           }
           value={value.label}
           placeholder="Street, landmark or address"
@@ -76,18 +91,18 @@ export default function Search({ label, value, change, bias }) {
               e.preventDefault();
               toggle(true);
               index((n) =>
-                items.length
+                displayedItems.length
                   ? n < 0
                     ? e.key === "ArrowDown"
                       ? 0
-                      : items.length - 1
-                    : (n + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
-                      items.length
+                      : displayedItems.length - 1
+                    : (n + (e.key === "ArrowDown" ? 1 : -1) + displayedItems.length) %
+                      displayedItems.length
                   : -1,
               );
             } else if (e.key === "Enter" && open && !value.coords) {
               e.preventDefault();
-              if (items[active]) choose(items[active]);
+              if (displayedItems[active]) choose(displayedItems[active]);
             }
           }}
         />
@@ -107,30 +122,36 @@ export default function Search({ label, value, change, bias }) {
       </div>
       {open && !value.coords && (
         <div className="suggest">
+          {showPopular && popularMatches.length > 0 && (
+            <small className="suggest-heading">Most searched destinations</small>
+          )}
           <div
             role="listbox"
             id={id + "-list"}
             aria-label={label + " suggestions"}
           >
-            {items.map((x, i) => (
+            {displayedItems.map((x, i) => (
               <button
                 type="button"
                 role="option"
                 aria-selected={active === i}
                 id={id + i}
                 tabIndex={-1}
-                key={x.feature.properties.place_id || i}
+                key={x.feature?.properties?.place_id || x.label || i}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => choose(x)}
               >
                 <MapPin size={15} />
                 <span>
                   <strong>
-                    {x.feature.properties.address_line1 || x.label}
+                    {x.feature?.properties?.address_line1 || x.label.split(",")[0]}
                   </strong>
                   <small>
-                    {x.feature.properties.address_line2} ·{" "}
-                    {x.feature.properties.result_type}
+                    {x.feature
+                      ? `${x.feature.properties.address_line2 || ""} · ${x.feature.properties.result_type || ""}`
+                      : x.searches > 1
+                        ? `Searched ${x.searches}× · Quick pick`
+                        : x.tag || "Popular Bengaluru hub"}
                   </small>
                 </span>
               </button>
@@ -138,7 +159,9 @@ export default function Search({ label, value, change, bias }) {
           </div>
           <small role="status">
             {status ||
-              (value.label.length < 3 ? "Type at least three characters." : "")}
+              (!showPopular && value.label.length < 3
+                ? "Type at least three characters."
+                : "")}
           </small>
         </div>
       )}

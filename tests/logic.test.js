@@ -372,3 +372,131 @@ test("cameraEvidence counts mapped cameras within 60 m and weighs 60% density + 
     [2, 2, 3, 67],
   );
 });
+
+test("navigation normalizes steps, tracks turn countdown, off-route, arrival, and smooths GPS", async () => {
+  const {
+    normalizeNavSteps,
+    computeNavProgress,
+    smoothGpsSample,
+    maneuverKind,
+  } = await import("../src/explore/navigation.js");
+
+  const route = {
+    id: "balanced",
+    mode: "walk",
+    time: 400,
+    line: {
+      type: "LineString",
+      coordinates: [
+        [77.64, 12.97],
+        [77.644, 12.97],
+        [77.644, 12.974],
+      ],
+    },
+    steps: [
+      {
+        global_from_index: 0,
+        global_to_index: 1,
+        distance: 430,
+        time: 200,
+        name: "100 Feet Road",
+        instruction: { type: "Right", text: "Turn right onto 100 Feet Road" },
+      },
+      {
+        global_from_index: 1,
+        global_to_index: 2,
+        distance: 440,
+        time: 200,
+        name: "12th Main Road",
+        instruction: { type: "Left", text: "Turn left onto 12th Main Road" },
+      },
+    ],
+  };
+
+  const steps = normalizeNavSteps(route);
+  assert.equal(steps.length, 2);
+  assert.equal(maneuverKind("Left", "Turn left"), "left");
+
+  // Mid-way along first leg (~[77.642, 12.97]): upcoming turn is steps[1]
+  const mid = computeNavProgress({
+    route,
+    steps,
+    coords: [77.642, 12.97],
+    accuracy: 10,
+  });
+  assert.equal(mid.isOffRoute, false);
+  assert.equal(mid.arrived, false);
+  assert.equal(mid.nextStep.index, 1);
+  assert.ok(mid.distanceToNextTurnM > 150 && mid.distanceToNextTurnM < 300);
+  assert.ok(mid.completedLine && mid.remainingLine);
+
+  // Far away (> 100 m off route)
+  const off = computeNavProgress({
+    route,
+    steps,
+    coords: [77.642, 12.972],
+    accuracy: 10,
+  });
+  assert.equal(off.isOffRoute, true);
+
+  // Arrival within 25 m of endpoint
+  const end = computeNavProgress({
+    route,
+    steps,
+    coords: [77.644, 12.9739],
+    accuracy: 8,
+  });
+  assert.equal(end.arrived, true);
+
+  // GPS Kalman smoother rejects coarse single-tick spike & trusts tighter fix
+  const s1 = smoothGpsSample(null, [77.64, 12.97], 12, null, null, 1000);
+  const sSpike = smoothGpsSample(s1, [77.642, 12.975], 120, null, null, 2000);
+  assert.deepEqual(sSpike.coords, s1.coords);
+  const sGood = smoothGpsSample(s1, [77.6401, 12.97], 6, null, null, 3000);
+  assert.ok(sGood.accuracy <= 10);
+});
+
+test("hasViaUturn detects out-and-back hairpin at custom via pin and allows through streets", async () => {
+  const { hasViaUturn, routeHasUturn } = await import("../src/explore/api.js");
+  // Out-and-back dead-end stub around [77.642, 12.971]
+  const backtrack = [
+    [77.64, 12.97],
+    [77.641, 12.97],
+    [77.641, 12.971],
+    [77.64102, 12.97],
+    [77.642, 12.969],
+  ];
+  assert.equal(hasViaUturn(backtrack, [77.641, 12.971]), true);
+
+  // Clean smooth through corridor without U-turn
+  const clean = [
+    [77.64, 12.97],
+    [77.641, 12.97],
+    [77.642, 12.97],
+    [77.642, 12.971],
+    [77.643, 12.971],
+  ];
+  assert.equal(hasViaUturn(clean, [77.642, 12.97]), false);
+
+  // Mid-route Geoapify U-turn instruction step
+  assert.equal(
+    routeHasUturn(
+      {
+        line: { type: "LineString", coordinates: clean },
+        steps: [
+          { instruction: { type: "Start", text: "Walk north" } },
+          { instruction: { type: "Uturn", text: "Make a right U-turn to stay on 12th Main" } },
+          { instruction: { type: "Destination", text: "Arrive" } },
+        ],
+      },
+      [77.642, 12.97],
+    ),
+    true,
+  );
+});
+
+test("busSchedule formats IST times cleanly", async () => {
+  const { formatMinutesIst } = await import("../src/explore/busSchedule.js");
+  assert.equal(formatMinutesIst(330), "5:30 AM");
+  assert.equal(formatMinutesIst(1290), "9:30 PM");
+});

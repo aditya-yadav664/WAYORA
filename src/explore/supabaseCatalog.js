@@ -3,6 +3,7 @@ import { supabase } from "../supabase.js";
 
 let catalogRpcAvailable = true;
 let proxyAvailable = import.meta.env?.VITE_ENABLE_PLACES_PROXY === "true";
+let proxyProbe = null;
 
 function toGoogleData(row) {
   if (!row.google_place_id && !row.google_rating && !row.google_periods)
@@ -123,40 +124,48 @@ export async function fetchCatalogAlongRoute(route, width, signal) {
  */
 export async function invokePlacesProxy(action, payload, extra = {}) {
   if (!supabase || !proxyAvailable) return null;
-  try {
-    const { data, error } = await supabase.functions.invoke("places-proxy", {
-      body: { action, payload, ...extra },
-    });
-    if (error) {
-      if (/404|Failed to send a request|FunctionsFetchError/i.test(error.message || "")) {
-        proxyAvailable = false;
+  if (proxyProbe) {
+    const ok = await proxyProbe;
+    if (!ok) return null;
+  }
+  const run = (async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke("places-proxy", {
+        body: { action, payload, ...extra },
+      });
+      if (error) {
+        if (/404|Failed to send a request|FunctionsFetchError/i.test(error.message || "")) {
+          proxyAvailable = false;
+        }
+        return null;
       }
+      return data ?? null;
+    } catch {
+      proxyAvailable = false;
       return null;
     }
-    return data ?? null;
-  } catch {
-    proxyAvailable = false;
-    return null;
+  })();
+  if (!proxyProbe) {
+    proxyProbe = run.then((res) => res !== null || proxyAvailable);
   }
+  return run;
 }
 
 function cleanNameTokens(name) {
-  return (name || "")
+  return (typeof name === "string" ? name : "")
     .toLowerCase()
     .replace(/[^a-z0-9 ]+/g, " ")
     .split(" ")
     .filter((w) => w.length >= 2);
 }
 
-function similarPlace(a, b) {
-  const dLat = (a.coords[1] - b.coords[1]) * 111195;
+function similarTokens(aCoords, ta, bCoords, tb) {
+  const dLat = (aCoords[1] - bCoords[1]) * 111195;
   const dLng =
-    (a.coords[0] - b.coords[0]) *
+    (aCoords[0] - bCoords[0]) *
     111195 *
-    Math.cos((a.coords[1] * Math.PI) / 180);
+    Math.cos((aCoords[1] * Math.PI) / 180);
   if (Math.hypot(dLat, dLng) > 40) return false;
-  const ta = cleanNameTokens(a.p?.name);
-  const tb = cleanNameTokens(b.p?.name);
   if (!ta.length || !tb.length) return false;
   const hits = ta.filter((w) => tb.some((v) => v === w || v.includes(w) || w.includes(v))).length;
   return (2 * hits) / (ta.length + tb.length) >= 0.5;
@@ -164,20 +173,65 @@ function similarPlace(a, b) {
 
 /**
  * Merge Overture/Supabase PostGIS places into an existing list of Geoapify/Google places,
- * avoiding duplicates within 40 m with matching names while enriching missing hours/ratings.
+ * using a 110 m spatial grid hash so large Bengaluru routes merge in milliseconds.
  */
 export function mergeCatalogPlaces(existingPlaces, catalogPlaces) {
   if (!catalogPlaces?.length) return existingPlaces;
   const out = [...existingPlaces];
+  const byId = new Map();
+  const grid = new Map();
+  const cellOf = ([lng, lat]) => [Math.floor(lng / 0.001), Math.floor(lat / 0.001)];
+  const tokensCache = new WeakMap();
+  const tokensOf = (p) => {
+    let t = tokensCache.get(p);
+    if (!t) {
+      t = cleanNameTokens(p.p?.name);
+      tokensCache.set(p, t);
+    }
+    return t;
+  };
+  const indexItem = (item, idx) => {
+    byId.set(item.id, idx);
+    if (!item.coords) return;
+    const [cx, cy] = cellOf(item.coords);
+    const key = `${cx}:${cy}`;
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push(idx);
+  };
+  out.forEach(indexItem);
+
   for (const cp of catalogPlaces) {
-    const matchIdx = out.findIndex((p) => p.id === cp.id || similarPlace(p, cp));
+    let matchIdx = byId.get(cp.id) ?? -1;
+    if (matchIdx < 0 && cp.coords) {
+      const cpTokens = tokensOf(cp);
+      const [cx, cy] = cellOf(cp.coords);
+      outer: for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = grid.get(`${cx + dx}:${cy + dy}`);
+          if (!bucket) continue;
+          for (const idx of bucket) {
+            const candidate = out[idx];
+            if (similarTokens(candidate.coords, tokensOf(candidate), cp.coords, cpTokens)) {
+              matchIdx = idx;
+              break outer;
+            }
+          }
+        }
+      }
+    }
     if (matchIdx >= 0) {
       if (!out[matchIdx].googleData && cp.googleData) {
         out[matchIdx] = { ...out[matchIdx], googleData: cp.googleData };
       }
       continue;
     }
+    const nextIdx = out.length;
     out.push(cp);
+    indexItem(cp, nextIdx);
   }
   return out;
 }

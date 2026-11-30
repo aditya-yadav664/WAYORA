@@ -97,14 +97,14 @@ export function routeSections(line, maxPositions = 1800) {
  * chunks mean the polygon is tighter -> fewer irrelevant results -> the
  * API page budget goes further -> far more real POIs are captured.
  */
-function chunkRoute(geometry, chunkKm = 1.0) {
+function chunkRoute(geometry, chunkKm = 1.0, maxChunks = 12) {
   const line =
     geometry.type === "MultiLineString"
       ? { type: "LineString", coordinates: geometry.coordinates.flat() }
       : geometry;
   const totalKm = length(line);
   if (totalKm <= 0) return [line];
-  const count = Math.max(1, Math.ceil(totalKm / chunkKm));
+  const count = Math.min(maxChunks, Math.max(1, Math.ceil(totalKm / chunkKm)));
   const chunks = [];
   for (let i = 0; i < count; i++) {
     const start = (i / count) * totalKm;
@@ -139,43 +139,59 @@ export async function fetchAllPlacesAlongRoute(
   signal,
   maxPages = 6,
 ) {
-  const chunkKm = Math.max(0.5, Math.min(1.2, width / 150));
-  const chunks = chunkRoute(line, chunkKm);
+  const flatLine =
+    line.type === "MultiLineString"
+      ? { type: "LineString", coordinates: line.coordinates.flat() }
+      : line;
+  const totalKm = length(flatLine);
+  // Keep very long routes (15-45 km) responsive without blowing up API & CPU budgets
+  const chunkKm =
+    totalKm > 22
+      ? 4.0
+      : totalKm > 12
+        ? 2.2
+        : Math.max(0.5, Math.min(1.2, width / 150));
+  const effectiveMaxPages =
+    totalKm > 22 ? Math.min(maxPages, 2) : totalKm > 12 ? Math.min(maxPages, 3) : maxPages;
+  const chunks = chunkRoute(line, chunkKm, 12);
   const records = [];
-  const coverage = [];
+  const coverage = new Array(placeGroups.length);
   const seen = new Set(); // global dedup across all chunks & categories
 
-  for (const [key, label, , , categories, group] of placeGroups) {
-    let state = "complete";
-
-    // Process chunks with a concurrency window of 3
-    const concurrency = 3;
-    for (let ci = 0; ci < chunks.length; ci += concurrency) {
-      const batch = chunks.slice(ci, ci + concurrency);
-      const batchResults = await Promise.allSettled(
-        batch.map((geometry) =>
-          fetchChunk(geometry, categories, width, load, signal, maxPages, seen),
-        ),
-      );
-      for (const result of batchResults) {
-        if (result.status === "fulfilled") {
-          records.push(
-            ...result.value.records.map((feature) => ({
-              feature,
-              key,
-              group,
-            })),
+  // Run 2 placeGroups concurrently (with chunk concurrency 2 each -> <=4 Geoapify calls at once)
+  for (let gi = 0; gi < placeGroups.length; gi += 2) {
+    const groupPair = placeGroups.slice(gi, gi + 2);
+    await Promise.all(
+      groupPair.map(async ([key, label, , , categories, group], offset) => {
+        let state = "complete";
+        const concurrency = 2;
+        for (let ci = 0; ci < chunks.length; ci += concurrency) {
+          const batch = chunks.slice(ci, ci + concurrency);
+          const batchResults = await Promise.allSettled(
+            batch.map((geometry) =>
+              fetchChunk(geometry, categories, width, load, signal, effectiveMaxPages, seen),
+            ),
           );
-          if (result.value.limited && state !== "failed") state = "limited";
-        } else {
+          for (const result of batchResults) {
+            if (result.status === "fulfilled") {
+              records.push(
+                ...result.value.records.map((feature) => ({
+                  feature,
+                  key,
+                  group,
+                })),
+              );
+              if (result.value.limited && state !== "failed") state = "limited";
+            } else {
+              signal.throwIfAborted();
+              if (state !== "failed") state = "failed";
+            }
+          }
           signal.throwIfAborted();
-          if (state !== "failed") state = "failed";
         }
-      }
-      signal.throwIfAborted();
-    }
-
-    coverage.push({ key, label, group, state });
+        coverage[gi + offset] = { key, label, group, state };
+      }),
+    );
   }
 
   return { records, coverage };

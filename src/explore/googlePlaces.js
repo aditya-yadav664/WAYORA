@@ -466,8 +466,16 @@ function savePersistentCache(key, gData) {
   }
 }
 
+function safeName(name) {
+  if (typeof name === "string") return name;
+  if (name && typeof name === "object") {
+    return String(name.text || name.primary || name.en || "");
+  }
+  return "";
+}
+
 function cacheKeyForPlace(name, coords) {
-  return `${(name || "").trim().toLowerCase()}|${coords[1].toFixed(4)},${coords[0].toFixed(4)}`;
+  return `${safeName(name).trim().toLowerCase()}|${coords[1].toFixed(4)},${coords[0].toFixed(4)}`;
 }
 
 /**
@@ -480,6 +488,18 @@ export function mergeGoogleIntoPlaces(osmPlaces, googleRawPlaces, route, width) 
   const saved = getPersistentCache();
   const usedGoogleIds = new Set();
 
+  const cellDeg = 0.0012;
+  const gpGrid = new Map();
+  if (googleRawPlaces?.length) {
+    for (const gp of googleRawPlaces) {
+      const gx = Math.floor(gp.location.longitude / cellDeg);
+      const gy = Math.floor(gp.location.latitude / cellDeg);
+      const k = `${gx}:${gy}`;
+      if (!gpGrid.has(k)) gpGrid.set(k, []);
+      gpGrid.get(k).push(gp);
+    }
+  }
+
   const enrichedOsm = osmPlaces.map((item) => {
     const osmName = item.p?.name;
     // Check persistent cache first
@@ -487,27 +507,34 @@ export function mergeGoogleIntoPlaces(osmPlaces, googleRawPlaces, route, width) 
       const cached = saved.get(cacheKeyForPlace(osmName, item.coords));
       if (cached) return { ...item, googleData: cached };
     }
-    if (!googleRawPlaces?.length) return item;
+    if (!googleRawPlaces?.length || !item.coords) return item;
 
     let best = null;
     let bestScore = 0;
+    const cx = Math.floor(item.coords[0] / cellDeg);
+    const cy = Math.floor(item.coords[1] / cellDeg);
 
-    for (const gp of googleRawPlaces) {
-      const gpCoords = [gp.location.longitude, gp.location.latitude];
-      const dist = metresBetween(item.coords, gpCoords);
-      if (dist > 110) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = gpGrid.get(`${cx + dx}:${cy + dy}`);
+        if (!bucket) continue;
+        for (const gp of bucket) {
+          const gpCoords = [gp.location.longitude, gp.location.latitude];
+          const dist = metresBetween(item.coords, gpCoords);
+          if (dist > 110) continue;
 
-      const gpName = gp.displayName?.text || "";
-      const sim = osmName ? nameSimilarity(osmName, gpName) : 0;
-      const gpGroup = mapGoogleTypesToGroup(gp.types).group;
-      const sameGroup = gpGroup === item.group;
+          const gpName = gp.displayName?.text || "";
+          const sim = osmName ? nameSimilarity(osmName, gpName) : 0;
+          const gpGroup = mapGoogleTypesToGroup(gp.types).group;
+          const sameGroup = gpGroup === item.group;
 
-      // Exact position match (<=28m) with category/partial name match, OR strong name match within 110m
-      if (sim >= 0.4 || (dist <= 28 && (sim >= 0.2 || sameGroup))) {
-        const score = sim + (sameGroup ? 0.15 : 0) - dist / 350;
-        if (score > bestScore) {
-          bestScore = score;
-          best = gp;
+          if (sim >= 0.4 || (dist <= 28 && (sim >= 0.2 || sameGroup))) {
+            const score = sim + (sameGroup ? 0.15 : 0) - dist / 350;
+            if (score > bestScore) {
+              bestScore = score;
+              best = gp;
+            }
+          }
         }
       }
     }
@@ -526,6 +553,14 @@ export function mergeGoogleIntoPlaces(osmPlaces, googleRawPlaces, route, width) 
 
   if (!googleRawPlaces?.length) return enrichedOsm;
 
+  const osmGrid = new Map();
+  for (const o of enrichedOsm) {
+    if (!o.coords) continue;
+    const key = `${Math.floor(o.coords[0] / cellDeg)}:${Math.floor(o.coords[1] / cellDeg)}`;
+    if (!osmGrid.has(key)) osmGrid.set(key, []);
+    osmGrid.get(key).push(o);
+  }
+
   // Add all Google-discovered shops/places that were missing from OSM/Geoapify
   const addedGoogle = [];
   for (const gp of googleRawPlaces) {
@@ -537,11 +572,24 @@ export function mergeGoogleIntoPlaces(osmPlaces, googleRawPlaces, route, width) 
 
     // Also skip if an OSM place with the exact same name is within 45m
     const gpName = gp.displayName?.text || "";
-    const duplicate = enrichedOsm.some(
-      (o) =>
-        metresBetween(o.coords, coords) <= 45 &&
-        nameSimilarity(o.p?.name, gpName) >= 0.5,
-    );
+    const cx = Math.floor(coords[0] / cellDeg);
+    const cy = Math.floor(coords[1] / cellDeg);
+    let duplicate = false;
+    dupSearch: for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = osmGrid.get(`${cx + dx}:${cy + dy}`);
+        if (!bucket) continue;
+        for (const o of bucket) {
+          if (
+            metresBetween(o.coords, coords) <= 45 &&
+            nameSimilarity(o.p?.name, gpName) >= 0.5
+          ) {
+            duplicate = true;
+            break dupSearch;
+          }
+        }
+      }
+    }
     if (duplicate) continue;
 
     const { group, displayGroup } = mapGoogleTypesToGroup(gp.types);
@@ -651,16 +699,16 @@ export async function enrichUnmatchedWithSearchText(places, signal, onBatch) {
   const remaining = [];
 
   for (const p of places) {
+    const cleanName = safeName(p.p?.name).trim();
     if (
       p.googleData ||
       p.schedule ||
-      !p.p?.name ||
-      p.p.name.trim().length < 3 ||
+      cleanName.length < 3 ||
       p.sourceProvider === "Google Maps"
     )
       continue;
 
-    const cKey = cacheKeyForPlace(p.p.name, p.coords);
+    const cKey = cacheKeyForPlace(cleanName, p.coords);
     const cached = saved.get(cKey);
     if (cached) {
       prewarmed.set(p.id, cached);
@@ -692,7 +740,8 @@ export async function enrichUnmatchedWithSearchText(places, signal, onBatch) {
     await Promise.allSettled(
       batch.map(async (poi) => {
         if (signal.aborted) return;
-        const name = poi.p.name.trim();
+        const name = safeName(poi.p?.name).trim();
+        if (name.length < 3) return;
         const [lng, lat] = poi.coords;
         const cKey = cacheKeyForPlace(name, poi.coords);
         const hit = textCache.get(cKey);
@@ -804,9 +853,8 @@ export function formatDayHours(googleData, passMillis) {
  */
 export async function lookupSingleGooglePlace(poi, signal) {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
-  if (!apiKey || !poi?.p?.name || !poi?.coords) return null;
-
-  const name = poi.p.name.trim();
+  const name = safeName(poi?.p?.name).trim();
+  if (!apiKey || !name || !poi?.coords) return null;
   const [lng, lat] = poi.coords;
   const cKey = cacheKeyForPlace(name, poi.coords);
   const savedHit = getPersistentCache().get(cKey);
@@ -931,7 +979,7 @@ export async function mountPopupGoogleHours(host, poi, signal) {
           const dx = dy / Math.cos((center.lat * Math.PI) / 180);
           const corrReq = new kit.PlaceTextSearchRequestElement();
           Object.assign(corrReq, {
-            textQuery: poi.p.name.trim(),
+            textQuery: safeName(poi.p?.name).trim(),
             locationRestriction: {
               south: center.lat - dy,
               north: center.lat + dy,
@@ -964,7 +1012,7 @@ export async function mountPopupGoogleHours(host, poi, signal) {
       const dx = dy / Math.cos((center.lat * Math.PI) / 180);
       const textReq = new kit.PlaceTextSearchRequestElement();
       Object.assign(textReq, {
-        textQuery: poi.p.name.trim(),
+        textQuery: safeName(poi.p?.name).trim(),
         locationRestriction: {
           south: center.lat - dy,
           north: center.lat + dy,

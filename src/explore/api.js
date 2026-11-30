@@ -11,7 +11,7 @@ const read = sharedReads();
 import along from "@turf/along";
 import length from "@turf/length";
 import nearest from "@turf/nearest-point-on-line";
-import { rules } from "./config";
+import { rules } from "./config.js";
 export const apiKey = import.meta.env?.VITE_GEOAPIFY_API_KEY;
 const suggestionLimit = 6;
 const cache = new Map();
@@ -103,6 +103,23 @@ async function fetchCandidateRoute(waypoints, id, mode, type, signal) {
     !(f.properties?.time >= 0)
   )
     throw Error("Incomplete route geometry.");
+  const legCoords =
+    f.geometry.type === "MultiLineString"
+      ? f.geometry.coordinates
+      : [f.geometry.coordinates];
+  let legOffset = 0;
+  const steps = (f.properties.legs || []).flatMap((l, legIdx) => {
+    const legLen = legCoords[legIdx]?.length || 0;
+    const mapped = (l.steps || []).map((s) => ({
+      ...s,
+      global_from_index:
+        typeof s.from_index === "number" ? legOffset + s.from_index : undefined,
+      global_to_index:
+        typeof s.to_index === "number" ? legOffset + s.to_index : undefined,
+    }));
+    legOffset += legLen;
+    return mapped;
+  });
   return {
     id,
     mode,
@@ -110,7 +127,7 @@ async function fetchCandidateRoute(waypoints, id, mode, type, signal) {
     sourceGeometry: f.geometry,
     km: length(line),
     ...f.properties,
-    steps: (f.properties.legs || []).flatMap((l) => l.steps || []),
+    steps,
   };
 }
 
@@ -207,14 +224,127 @@ export async function candidates(from, to, mode, signal) {
   return { routes: out, failed };
 }
 
+function distM(a, b) {
+  const dLat = (a[1] - b[1]) * 111195;
+  const dLng = (a[0] - b[0]) * 111195 * Math.cos(((a[1] + b[1]) * Math.PI) / 360);
+  return Math.hypot(dLat, dLng);
+}
+
+/**
+ * Detects whether a route makes an out-and-back U-turn reversal around `viaPoint`
+ * (entering a dead-end/stub road to touch `viaPoint` and backtracking along the same street).
+ */
+export function hasViaUturn(coords, viaPoint) {
+  if (!Array.isArray(coords) || coords.length < 4 || !viaPoint) return false;
+  let vIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const d = distM(coords[i], viaPoint);
+    if (d < bestD) {
+      bestD = d;
+      vIdx = i;
+    }
+  }
+  if (vIdx <= 1 || vIdx >= coords.length - 2) return false;
+
+  const sampleWindow = (dir) => {
+    const pts = [];
+    let acc = 0;
+    for (let i = vIdx + dir; i >= 0 && i < coords.length; i += dir) {
+      acc += distM(coords[i - dir], coords[i]);
+      if (acc >= 25 && acc <= 150) pts.push({ acc, pt: coords[i] });
+      if (acc > 150) break;
+    }
+    return pts;
+  };
+
+  const backPts = sampleWindow(-1);
+  const fwdPts = sampleWindow(1);
+  if (!backPts.length || !fwdPts.length) return false;
+
+  // 1. Outgoing path overlaps incoming path within 22 m after leaving the pin
+  for (const b of backPts) {
+    for (const f of fwdPts) {
+      if (distM(b.pt, f.pt) < 22) return true;
+    }
+  }
+
+  // 2. Sharp ~160-180° heading reversal across the via vertex
+  const inOrigin = backPts[Math.min(backPts.length - 1, 1)].pt;
+  const outTarget = fwdPts[Math.min(fwdPts.length - 1, 1)].pt;
+  const vPt = coords[vIdx];
+  const v1 = [vPt[0] - inOrigin[0], vPt[1] - inOrigin[1]];
+  const v2 = [outTarget[0] - vPt[0], outTarget[1] - vPt[1]];
+  const n1 = Math.hypot(v1[0], v1[1]);
+  const n2 = Math.hypot(v2[0], v2[1]);
+  if (n1 > 0 && n2 > 0) {
+    const cosA = (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2);
+    if (cosA <= -0.88) return true; // >= ~152 deg U-turn
+  }
+  return false;
+}
+
+/**
+ * Checks both geometric out-and-back overlap near `viaPoint` AND any mid-route
+ * Geoapify turn instruction containing a U-turn maneuver.
+ */
+export function routeHasUturn(route, viaPoint) {
+  if (hasViaUturn(route?.line?.coordinates, viaPoint)) return true;
+  const steps = route?.steps || [];
+  for (let i = 1; i < steps.length - 1; i++) {
+    const t = `${steps[i]?.instruction?.type || ""} ${steps[i]?.instruction?.text || ""}`.toLowerCase();
+    if (/\bu[- ]?turn\b/.test(t)) return true;
+  }
+  return false;
+}
+
 export async function customCandidate(from, viaPoints, to, mode, signal) {
-  return fetchCandidateRoute(
+  const direct = await fetchCandidateRoute(
     [from, ...viaPoints, to],
     "custom_path",
     mode,
     "balanced",
     signal,
   );
+  const lastVia = viaPoints[viaPoints.length - 1];
+  if (!lastVia || !routeHasUturn(direct, lastVia)) {
+    return direct;
+  }
+
+  // Try bypassing dead-end/wrong-side lane snap by probing forward & parallel nudges
+  // (~90 m & ~170 m) near the chosen street and picking a non-U-turn corridor if one exists
+  const dx = to[0] - lastVia[0];
+  const dy = to[1] - lastVia[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const prefix = viaPoints.slice(0, -1);
+
+  const nudgedVias = [
+    [lastVia[0] + ux * 0.0008, lastVia[1] + uy * 0.0008],
+    [lastVia[0] + px * 0.0009, lastVia[1] + py * 0.0009],
+    [lastVia[0] - px * 0.0009, lastVia[1] - py * 0.0009],
+    [lastVia[0] + ux * 0.0016, lastVia[1] + uy * 0.0016],
+    [lastVia[0] + px * 0.0016, lastVia[1] + py * 0.0016],
+    [lastVia[0] - px * 0.0016, lastVia[1] - py * 0.0016],
+  ];
+
+  const probes = await Promise.allSettled([
+    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", mode, "less_maneuvers", signal),
+    ...nudgedVias.map((altVia) =>
+      fetchCandidateRoute([from, ...prefix, altVia, to], "custom_path", mode, "balanced", signal),
+    ),
+  ]);
+
+  const clean = probes
+    .filter((p) => p.status === "fulfilled")
+    .map((p) => p.value)
+    .filter((cand) => !routeHasUturn(cand, lastVia))
+    .sort((a, b) => a.distance - b.distance);
+
+  return clean[0] || direct;
 }
 export const hours = (p) =>
   p.opening_hours || p.datasource?.raw?.opening_hours || "";
@@ -246,14 +376,20 @@ export async function corridor(route, signal, width = 150, maxPages = 6) {
   const missing = places
     .filter((p) => p.p.place_id && !hours(p.p))
     .sort((a, b) => a.metres - b.metres);
-  for (const item of missing.slice(0, rules.enrichmentLimit)) {
-    try {
-      item.p = { ...item.p, ...(await detail(item.p.place_id, signal)) };
-      item.detailsChecked = true;
-    } catch {
-      signal.throwIfAborted();
-      item.detailFailed = true;
-    }
+  const targets = missing.slice(0, rules.enrichmentLimit);
+  for (let i = 0; i < targets.length; i += 6) {
+    const batch = targets.slice(i, i + 6);
+    await Promise.all(
+      batch.map(async (item) => {
+        try {
+          item.p = { ...item.p, ...(await detail(item.p.place_id, signal)) };
+          item.detailsChecked = true;
+        } catch {
+          signal.throwIfAborted();
+          item.detailFailed = true;
+        }
+      }),
+    );
   }
   const unavailable = [
     ...new Set(

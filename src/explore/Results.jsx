@@ -1,7 +1,8 @@
 import { AutomaticBusiness } from "./AutomaticBusiness";
 import { groups } from "./config";
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { clock } from "./analysis";
+import { lookupBusSchedule } from "./busSchedule";
 import "./google-badge.css";
 
 export function Results({ r }) {
@@ -120,6 +121,23 @@ function GoogleBadge({ googleData }) {
 }
 
 export function PlaceInfo({ p, close, findBusiness }) {
+  const [busInfo, setBusInfo] = useState(null);
+  const isBusLike =
+    p.group === "transport" ||
+    /\bbus\b|bmtc|stand|stop|ttmc|depot/i.test(p.p?.name || "");
+
+  useEffect(() => {
+    setBusInfo(null);
+    if (!isBusLike || !p.coords) return;
+    const c = new AbortController();
+    lookupBusSchedule(p.coords, p.p?.name, p.pass, c.signal)
+      .then((res) => {
+        if (!c.signal.aborted) setBusInfo(res);
+      })
+      .catch(() => {});
+    return () => c.abort();
+  }, [p.id, isBusLike]);
+
   return (
     <section className="place-info" aria-label="Place details">
       <button onClick={close} aria-label="Close place details">
@@ -140,6 +158,27 @@ export function PlaceInfo({ p, close, findBusiness }) {
         </small>
       )}
       <p>{p.schedule || "Opening hours not listed"}</p>
+      {busInfo && (
+        <div className="popup-bus-schedule">
+          <strong>
+            BMTC Bus Timings · {busInfo.stopName} ({busInfo.totalRoutes} routes)
+          </strong>
+          {busInfo.activeWindow && (
+            <small>Service window: {busInfo.activeWindow} IST</small>
+          )}
+          {busInfo.upcoming.length > 0 ? (
+            <ul>
+              {busInfo.upcoming.map((u, idx) => (
+                <li key={idx}>
+                  <b>{u.routeNo}</b> → {u.headsign} · <span>{u.timeStr}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <small>No upcoming scheduled BMTC buses within 90 min of passing time.</small>
+          )}
+        </div>
+      )}
       <GoogleBadge googleData={p.googleData} />
       <small>
         OpenStreetMap / Geoapify{" "}

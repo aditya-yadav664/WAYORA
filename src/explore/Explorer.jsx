@@ -4,15 +4,28 @@ import { Overview, PlaceList, km, metrics } from "./Overview";
 import { placeGroups } from "./discovery";
 import { browserCoordinate } from "./geometry";
 import {
+  ArrowUpDown,
   ArrowUpRight,
   Bike,
   Camera,
   CarFront,
   Footprints,
   GitCompareArrows,
+  LocateFixed,
+  Navigation,
   ShieldCheck,
 } from "lucide-react";
+import along from "@turf/along";
 import RouteInsightsModal from "./RouteInsightsModal";
+import { DeparturePicker } from "./DeparturePicker";
+import { LiveNavHUD } from "./LiveNavHUD";
+import {
+  computeNavProgress,
+  formatNavDistance,
+  haversineMetres,
+  normalizeNavSteps,
+  smoothGpsSample,
+} from "./navigation";
 import { Community, ReportInfo, useReports } from "./Community";
 import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -41,6 +54,65 @@ import { fetchLocalOvertureAlongRoute } from "./overtureTiles";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
+const DEFAULT_POPULAR_DESTINATIONS = [
+  {
+    label: "Indiranagar Metro Station, Bengaluru, KA, India",
+    coords: [77.6384, 12.9784],
+    tag: "Transit & high evening activity",
+    searches: 1,
+  },
+  {
+    label: "Kempegowda Bus Station (Majestic), Bengaluru, KA, India",
+    coords: [77.5714, 12.9774],
+    tag: "Central bus & metro hub",
+    searches: 1,
+  },
+  {
+    label: "Koramangala 4th Block, Bengaluru, KA, India",
+    coords: [77.6245, 12.9352],
+    tag: "Commercial dining & shops",
+    searches: 1,
+  },
+  {
+    label: "MG Road Metro Station, Bengaluru, KA, India",
+    coords: [77.6066, 12.9756],
+    tag: "Central boulevard",
+    searches: 1,
+  },
+  {
+    label: "Whitefield ITPL Main Road, Bengaluru, KA, India",
+    coords: [77.7369, 12.9854],
+    tag: "Tech corridor",
+    searches: 1,
+  },
+  {
+    label: "Electronic City Phase 1, Bengaluru, KA, India",
+    coords: [77.6602, 12.8452],
+    tag: "Southern tech hub",
+    searches: 1,
+  },
+];
+
+function loadPopularDestinations() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("wayora_dest_counts_v1") || "[]");
+    if (!Array.isArray(raw) || !raw.length) return DEFAULT_POPULAR_DESTINATIONS;
+    const byLabel = new Map(DEFAULT_POPULAR_DESTINATIONS.map((d) => [d.label, { ...d }]));
+    for (const item of raw) {
+      if (!item?.label || !Array.isArray(item?.coords)) continue;
+      const existing = byLabel.get(item.label);
+      byLabel.set(item.label, {
+        ...existing,
+        ...item,
+        searches: Math.max(item.searches || 1, existing?.searches || 1),
+      });
+    }
+    return [...byLabel.values()].sort((a, b) => (b.searches || 1) - (a.searches || 1));
+  } catch {
+    return DEFAULT_POPULAR_DESTINATIONS;
+  }
+}
+
 export default function Explorer({ user, login }) {
   const community = useReports();
   useEffect(() => {
@@ -53,9 +125,32 @@ export default function Explorer({ user, login }) {
     [date, setDate] = useState(() =>
       DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm"),
     );
+  const [popularDestinations, setPopularDestinations] = useState(loadPopularDestinations);
+  function recordDestination(item) {
+    if (!item?.label || !item?.coords) return;
+    setPopularDestinations((curr) => {
+      const idx = curr.findIndex((x) => x.label === item.label);
+      const next =
+        idx >= 0
+          ? curr.map((x, i) =>
+              i === idx ? { ...x, searches: (x.searches || 1) + 1 } : x,
+            )
+          : [{ label: item.label, coords: item.coords, searches: 2 }, ...curr];
+      const sorted = [...next]
+        .sort((a, b) => (b.searches || 1) - (a.searches || 1))
+        .slice(0, 12);
+      try {
+        localStorage.setItem("wayora_dest_counts_v1", JSON.stringify(sorted));
+      } catch {
+        // ignore storage limits
+      }
+      return sorted;
+    });
+  }
   const [routes, setRoutes] = useState([]),
     [selected, select] = useState(""),
     [place, pick] = useState(""),
+    [selectedMapPoi, setSelectedMapPoi] = useState(null),
     [filters, filter] = useState(placeGroups.map((g) => g[0])),
     [alternatives, toggle] = useState(true),
     [message, note] = useState(""),
@@ -74,10 +169,38 @@ export default function Explorer({ user, login }) {
   const [routeCameras, setRouteCameras] = useState([]);
   const [customVias, setCustomVias] = useState([]);
   const [pickingVia, setPickingVia] = useState(false);
+  const [navActive, setNavActive] = useState(false),
+    [navFollow, setNavFollow] = useState(true),
+    [navGps, setNavGps] = useState(null),
+    [navVoice, setNavVoice] = useState(true),
+    [navGpsError, setNavGpsError] = useState(false),
+    [navRerouting, setNavRerouting] = useState(false),
+    [simActive, setSimActive] = useState(false),
+    [simPlaying, setSimPlaying] = useState(false),
+    [simDistanceKm, setSimDistanceKm] = useState(0);
   const controller = useRef(null),
     locateId = useRef(0),
-    reverseRequest = useRef(null);
+    locateWatchRef = useRef(null),
+    locateTimerRef = useRef(null),
+    reverseRequest = useRef(null),
+    rerouteAbortRef = useRef(null),
+    offRouteStreakRef = useRef(0),
+    rerouteCooldownRef = useRef(0),
+    lastSpokenStepRef = useRef("");
+  function stopNavigation() {
+    rerouteAbortRef.current?.abort();
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    setNavActive(false);
+    setSimActive(false);
+    setSimPlaying(false);
+    setNavRerouting(false);
+    setNavFollow(true);
+    offRouteStreakRef.current = 0;
+  }
   function invalidate(cancelLocation = true) {
+    stopNavigation();
     setSegment(null);
     openDiscovery(null);
     setInsightsTab(null);
@@ -88,6 +211,11 @@ export default function Explorer({ user, login }) {
     googleEnricher.current?.abort();
     if (cancelLocation) {
       locateId.current++;
+      if (locateWatchRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(locateWatchRef.current);
+        locateWatchRef.current = null;
+      }
+      clearTimeout(locateTimerRef.current);
       reverseRequest.current?.abort();
       setGeo("");
     }
@@ -100,7 +228,12 @@ export default function Explorer({ user, login }) {
     () => () => {
       controller.current?.abort();
       googleEnricher.current?.abort();
+      rerouteAbortRef.current?.abort();
       locateId.current++;
+      if (locateWatchRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(locateWatchRef.current);
+      }
+      clearTimeout(locateTimerRef.current);
       reverseRequest.current?.abort();
     },
     [],
@@ -117,12 +250,32 @@ export default function Explorer({ user, login }) {
       discoverGooglePlacesAlongRoute(r, nextWidth, signal).catch(() => []),
     ]);
     const basePlaces = mergeCatalogPlaces(osmData.places, catalogPlaces);
-    const mergedPlaces = mergeGoogleIntoPlaces(
+    const allMerged = mergeGoogleIntoPlaces(
       basePlaces,
       googleRaw,
       r,
       nextWidth,
     ).filter((p) => p.metres <= nextWidth);
+    // Keep very long routes (20-45 km) responsive while preserving every critical/help/open indicator
+    let mergedPlaces = allMerged;
+    if (allMerged.length > 3000) {
+      const keep = [];
+      const extra = [];
+      for (const p of allMerged) {
+        if (
+          ["support", "hospital", "clinic", "transport", "fuel"].includes(p.group) ||
+          p.googleData?.openNow === true ||
+          p.p?.opening_hours
+        ) {
+          keep.push(p);
+        } else {
+          extra.push(p);
+        }
+      }
+      const remSlots = Math.max(400, 3000 - keep.length);
+      const step = Math.max(1, Math.ceil(extra.length / remSlots));
+      mergedPlaces = [...keep, ...extra.filter((_, i) => i % step === 0).slice(0, remSlots)];
+    }
     return analyse(r, { ...osmData, places: mergedPlaces }, start);
   }
 
@@ -222,27 +375,38 @@ export default function Explorer({ user, login }) {
       const a = from,
         b = to;
       if (!a.coords || !b.coords) throw Error("Select both addresses first.");
-      const result = await candidates(a.coords, b.coords, nextMode, c.signal),
-        out = [];
-      for (const [i, r] of result.routes.entries()) {
+      const result = await candidates(a.coords, b.coords, nextMode, c.signal);
+      const out = new Array(result.routes.length);
+      let completedCount = 0;
+
+      // Score routes in bounded parallel pairs so Route A displays immediately and overall wait drops ~2x
+      for (let i = 0; i < result.routes.length; i += 2) {
+        const pair = result.routes.slice(i, i + 2);
         note(
-          "Checking OSM & Google Maps places along route " +
+          "Checking OSM & Google Maps places along routes " +
             (i + 1) +
+            (pair.length > 1 ? "–" + (i + pair.length) : "") +
             " of " +
             result.routes.length +
             "…",
         );
-        const analysed = await scoreCandidate(
-          r,
-          nextWidth,
-          nextPages,
-          start,
-          c.signal,
+        await Promise.all(
+          pair.map(async (r, offset) => {
+            const idx = i + offset;
+            const analysed = await scoreCandidate(
+              r,
+              nextWidth,
+              nextPages,
+              start,
+              c.signal,
+            );
+            c.signal.throwIfAborted();
+            out[idx] = analysed;
+            completedCount += 1;
+            setRoutes(out.filter(Boolean));
+            if (completedCount === 1 || idx === 0) select(analysed.id);
+          }),
         );
-        out.push(analysed);
-        c.signal.throwIfAborted();
-        setRoutes((current) => [...current, analysed]);
-        if (i === 0) select(out[0].id);
       }
       c.signal.throwIfAborted();
 
@@ -262,8 +426,13 @@ export default function Explorer({ user, login }) {
   }
   function locate() {
     reverseRequest.current?.abort();
+    if (locateWatchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(locateWatchRef.current);
+      locateWatchRef.current = null;
+    }
+    clearTimeout(locateTimerRef.current);
     const id = ++locateId.current;
-    setGeo("Finding your location…");
+    setGeo("Locking high-precision GPS…");
     const failed = () => {
       if (id === locateId.current)
         setGeo(
@@ -274,37 +443,80 @@ export default function Explorer({ user, login }) {
       failed();
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      async (result) => {
-        if (id !== locateId.current) return;
-        const coords = browserCoordinate(result.coords);
-        if (!coords) {
-          failed();
-          return;
-        }
+
+    let bestFix = null;
+    let appliedInitial = false;
+    let reverseDone = false;
+
+    const finishBurst = () => {
+      if (locateWatchRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(locateWatchRef.current);
+        locateWatchRef.current = null;
+      }
+      clearTimeout(locateTimerRef.current);
+    };
+
+    const applyFix = async (result) => {
+      if (id !== locateId.current) return;
+      const coords = browserCoordinate(result.coords);
+      if (!coords) {
+        if (!bestFix) failed();
+        return;
+      }
+      const acc = result.coords.accuracy || 50;
+      if (bestFix && acc > bestFix.accuracy * 1.4 && acc > 25) return;
+      bestFix = {
+        coords,
+        accuracy: acc,
+        timestamp: result.timestamp,
+      };
+      if (!appliedInitial) {
+        appliedInitial = true;
         controller.current?.abort();
         setRoutes([]);
         work(false);
         pick("");
-        setPosition({
-          coords,
-          accuracy: result.coords.accuracy,
-          timestamp: result.timestamp,
-        });
-        setFrom({ label: "Your current location", coords });
+      }
+      setPosition(bestFix);
+      setFrom((curr) => ({
+        label: curr.coords ? curr.label : "Your current location",
+        coords,
+      }));
+      setGeo(
+        acc <= 20
+          ? `GPS locked (±${Math.round(acc)} m)`
+          : `Refining GPS (±${Math.round(acc)} m)…`,
+      );
+      if (acc <= 18) {
+        finishBurst();
         setGeo("");
+      }
+      if (!reverseDone || acc <= 20) {
+        reverseDone = true;
         try {
+          reverseRequest.current?.abort();
           const request = new AbortController();
           reverseRequest.current = request;
           const label = await reverse(coords, request.signal);
           if (id === locateId.current && label) setFrom({ label, coords });
         } catch {
-          /* The coordinate remains usable. */
+          /* Coordinate remains usable. */
         }
+      }
+    };
+
+    locateWatchRef.current = navigator.geolocation.watchPosition(
+      applyFix,
+      () => {
+        if (!bestFix) failed();
+        finishBurst();
       },
-      failed,
-      { enableHighAccuracy: true, maximumAge: 30000, timeout: 12000 },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 },
     );
+    locateTimerRef.current = setTimeout(() => {
+      finishBurst();
+      if (id === locateId.current && bestFix) setGeo("");
+    }, 4500);
   }
   useEffect(() => {
     locate();
@@ -312,6 +524,242 @@ export default function Explorer({ user, login }) {
   const r = routes.find((x) => x.id === selected),
     poi = r?.places.find((p) => p.id === place);
   const sections = useMemo(() => streetSections(r), [r]);
+  const navSteps = useMemo(() => (r ? normalizeNavSteps(r) : []), [r]);
+
+  const simCoords = useMemo(() => {
+    if (!simActive || !r?.line) return null;
+    try {
+      const pt = along(r.line, Math.min(r.km || 0.01, simDistanceKm));
+      return pt?.geometry?.coordinates || null;
+    } catch {
+      return null;
+    }
+  }, [simActive, simDistanceKm, r]);
+
+  const activeNavSample = simActive && simCoords
+    ? { coords: simCoords, accuracy: 6, heading: null, speed: mode === "walk" ? 1.4 : mode === "bicycle" ? 4.8 : 9.2 }
+    : navGps;
+
+  const navProgress = useMemo(() => {
+    if (!navActive || !r || !activeNavSample?.coords) return null;
+    return computeNavProgress({
+      route: r,
+      steps: navSteps,
+      coords: activeNavSample.coords,
+      accuracy: activeNavSample.accuracy,
+      rawHeading: activeNavSample.heading,
+      speedMs: activeNavSample.speed,
+    });
+  }, [navActive, r, navSteps, activeNavSample]);
+
+  function startNavigation(targetRoute = r) {
+    if (!targetRoute) return;
+    if (targetRoute.id !== selected) select(targetRoute.id);
+    setSegment(null);
+    openDiscovery(null);
+    setInsightsTab(null);
+    pick("");
+    setPickingVia(false);
+    offRouteStreakRef.current = 0;
+    lastSpokenStepRef.current = "";
+    setSimActive(false);
+    setSimPlaying(false);
+    setSimDistanceKm(0);
+    setNavFollow(true);
+    setNavGpsError(false);
+    const useLiveSeed =
+      position?.coords &&
+      haversineMetres(position.coords, targetRoute.line.coordinates[0]) <= 2000;
+    const seedCoords = useLiveSeed
+      ? position.coords
+      : targetRoute.line.coordinates[0];
+    setNavGps({
+      coords: seedCoords,
+      accuracy: useLiveSeed ? position?.accuracy || 12 : 8,
+      heading: null,
+      speed: null,
+      timestamp: Date.now(),
+      remotePreview: !useLiveSeed,
+    });
+    setNavActive(true);
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      expand(false);
+    }
+  }
+
+  function swapEndpoints() {
+    if (!from.label && !to.label && !from.coords && !to.coords) return;
+    const prevFrom = from;
+    const prevTo = to;
+    invalidate(false);
+    setFrom(prevTo);
+    setTo(prevFrom);
+  }
+
+  function applyDeparturePreset(targetDt) {
+    invalidate(false);
+    setDate(targetDt.setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm"));
+  }
+
+  // High-frequency GPS tracking while live navigation is active
+  useEffect(() => {
+    if (!navActive || simActive) return;
+    if (!window.isSecureContext || !navigator.geolocation) {
+      setNavGpsError(true);
+      return;
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      (res) => {
+        const rawCoords = browserCoordinate(res.coords);
+        if (!rawCoords) return;
+        setNavGpsError(false);
+        setNavGps((prev) => {
+          const next = smoothGpsSample(
+            prev,
+            rawCoords,
+            res.coords.accuracy,
+            res.coords.heading,
+            res.coords.speed,
+            res.timestamp,
+          );
+          if (next) {
+            setPosition({
+              coords: next.coords,
+              accuracy: next.accuracy,
+              timestamp: next.timestamp,
+            });
+          }
+          if (
+            prev?.remotePreview &&
+            r?.line?.coordinates?.[0] &&
+            haversineMetres(rawCoords, r.line.coordinates[0]) > 5000
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      },
+      () => setNavGpsError(true),
+      { enableHighAccuracy: true, maximumAge: 500, timeout: 10000 },
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [navActive, simActive]);
+
+  // Simulation playback along selected route (for testing turn-by-turn indoors)
+  useEffect(() => {
+    if (!navActive || !simActive || !simPlaying || !r) return;
+    const stepKmPerTick =
+      mode === "walk" ? 0.006 : mode === "bicycle" ? 0.015 : 0.024;
+    const totalKm = r.km || 0.1;
+    const timer = setInterval(() => {
+      setSimDistanceKm((curr) => {
+        const next = curr + stepKmPerTick;
+        if (next >= totalKm) {
+          setSimPlaying(false);
+          return totalKm;
+        }
+        return next;
+      });
+    }, 300);
+    return () => clearInterval(timer);
+  }, [navActive, simActive, simPlaying, r, mode]);
+
+  // Automatic off-route rerouting cleanly using customCandidate from current GPS point
+  useEffect(() => {
+    if (!navActive || simActive || !navProgress || !r || !to.coords) return;
+    if (!navProgress.isOffRoute) {
+      offRouteStreakRef.current = 0;
+      return;
+    }
+    offRouteStreakRef.current += 1;
+    const now = Date.now();
+    if (
+      offRouteStreakRef.current < 2 ||
+      navRerouting ||
+      now - rerouteCooldownRef.current < 8000
+    )
+      return;
+    if (haversineMetres(navProgress.rawCoords, to.coords) > 60000) return;
+
+    rerouteCooldownRef.current = now;
+    offRouteStreakRef.current = 0;
+    rerouteAbortRef.current?.abort();
+    const c = new AbortController();
+    rerouteAbortRef.current = c;
+    setNavRerouting(true);
+    (async () => {
+      try {
+        const startMs = DateTime.fromISO(date, { zone }).toMillis();
+        const raw = await customCandidate(
+          navProgress.rawCoords,
+          [],
+          to.coords,
+          mode,
+          c.signal,
+        );
+        const rerouted = await scoreCandidate(
+          { ...raw, id: r.id },
+          width,
+          pages,
+          Number.isFinite(startMs) ? startMs : Date.now(),
+          c.signal,
+        );
+        c.signal.throwIfAborted();
+        setRoutes((curr) =>
+          curr.map((item) => (item.id === r.id ? rerouted : item)),
+        );
+      } catch {
+        // Keep current route cleanly on transient failure
+      } finally {
+        if (!c.signal.aborted) setNavRerouting(false);
+      }
+    })();
+  }, [navActive, simActive, navProgress, r, to.coords, mode, width, pages, date, navRerouting]);
+
+  // Voice maneuver announcements (once per maneuver threshold, never spamming)
+  useEffect(() => {
+    if (
+      !navActive ||
+      !navVoice ||
+      !navProgress ||
+      typeof window === "undefined" ||
+      !window.speechSynthesis
+    )
+      return;
+    const bannerStep = navProgress.arrived
+      ? navProgress.nextStep || navProgress.activeStep
+      : navProgress.nextStep &&
+          navProgress.nextStep.index !== navProgress.activeStep?.index
+        ? navProgress.nextStep
+        : navProgress.activeStep;
+    if (!bannerStep) return;
+
+    let cueKey = "";
+    let spoken = "";
+    if (navProgress.arrived) {
+      cueKey = "arrived";
+      spoken = "You have arrived at your destination.";
+    } else if (navProgress.distanceToNextTurnM <= 45) {
+      cueKey = `${bannerStep.index}:now`;
+      spoken = bannerStep.instruction;
+    } else if (
+      navProgress.distanceToNextTurnM <= 180 &&
+      navProgress.distanceToNextTurnM >= 90
+    ) {
+      cueKey = `${bannerStep.index}:approaching`;
+      spoken = `In ${formatNavDistance(navProgress.distanceToNextTurnM)}, ${bannerStep.instruction}`;
+    }
+    if (!cueKey || lastSpokenStepRef.current === cueKey) return;
+    lastSpokenStepRef.current = cueKey;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(spoken);
+      utter.rate = 1.02;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore speech synthesis restrictions
+    }
+  }, [navActive, navVoice, navProgress]);
   useEffect(() => {
     if (
       !poi?.p.place_id ||
@@ -360,96 +808,102 @@ export default function Explorer({ user, login }) {
         {drawer ? "Hide journey panel" : "Plan & compare routes"}
       </button>
       <aside className={drawer ? "journey" : "journey collapsed"}>
-        <div className="kicker">WAYORA / EXPLORE</div>
+        <div className="journey-head">
+          <div className="kicker">WAYORA / EXPLORE</div>
+        </div>
         <h1>Plan your journey.</h1>
-        <p>Compare street activity along routes in India.</p>
-        <form onSubmit={compare}>
-          <Search
-            label="From"
-            value={from}
-            change={(v) => {
-              invalidate();
-              setFrom(v);
-            }}
-          />
-          {position && from.coords === position.coords && (
+        <p>Compare evening street activity &amp; start live turn-by-turn directions.</p>
+        <form onSubmit={compare} className="journey-planner-card">
+          <div className="route-endpoints-box">
+            <div className="endpoint-row">
+              <span className="endpoint-dot origin" aria-hidden="true" />
+              <Search
+                label="From"
+                value={from}
+                change={(v) => {
+                  invalidate();
+                  setFrom(v);
+                }}
+              />
+            </div>
+            <div className="endpoint-row">
+              <span className="endpoint-dot dest" aria-hidden="true" />
+              <Search
+                label="To"
+                value={to}
+                bias={from.coords}
+                popular={popularDestinations}
+                onChoosePopular={recordDestination}
+                change={(v) => {
+                  invalidate(false);
+                  setTo(v);
+                }}
+              />
+            </div>
             <button
-              className="locate"
               type="button"
-              onClick={() => {
-                invalidate();
-                setFrom({ label: "" });
-                document
-                  .querySelector(".journey input[role=combobox]")
-                  ?.focus();
-              }}
+              className="swap-endpoints-btn"
+              onClick={swapEndpoints}
+              aria-label="Swap starting point and destination"
+              title="Swap origin & destination"
             >
-              Change starting point
+              <ArrowUpDown size={14} />
             </button>
-          )}
-          <button type="button" className="locate" onClick={locate}>
-            Use my current location
-          </button>
-          {position && (
-            <button
-              type="button"
-              className="locate"
-              onClick={() => {
-                const isOrigin = from.coords === position.coords;
-                locateId.current++;
-                reverseRequest.current?.abort();
-                setGeo("");
-                setPosition(null);
-                if (isOrigin) {
+          </div>
+          <div className="journey-quick-actions">
+            <button type="button" className="journey-chip-btn" onClick={locate}>
+              <LocateFixed size={12} /> Use my location
+            </button>
+            {position && from.coords === position.coords && (
+              <button
+                className="journey-chip-btn"
+                type="button"
+                onClick={() => {
                   invalidate();
                   setFrom({ label: "" });
-                }
-              }}
-            >
-              Clear current location
-            </button>
-          )}
-          <Search
-            label="To"
-            value={to}
-            bias={from.coords}
-            change={(v) => {
-              invalidate(false);
-              setTo(v);
-            }}
-          />
+                  document
+                    .querySelector(".journey input[role=combobox]")
+                    ?.focus();
+                }}
+              >
+                Edit origin
+              </button>
+            )}
+            {position && (
+              <button
+                type="button"
+                className="journey-chip-btn danger"
+                onClick={() => {
+                  const isOrigin = from.coords === position.coords;
+                  locateId.current++;
+                  if (locateWatchRef.current !== null && navigator.geolocation) {
+                    navigator.geolocation.clearWatch(locateWatchRef.current);
+                    locateWatchRef.current = null;
+                  }
+                  clearTimeout(locateTimerRef.current);
+                  reverseRequest.current?.abort();
+                  setGeo("");
+                  setPosition(null);
+                  if (isOrigin) {
+                    invalidate();
+                    setFrom({ label: "" });
+                  }
+                }}
+              >
+                Clear GPS
+              </button>
+            )}
+          </div>
           {geo && (
             <p role="status">
               {geo}{" "}
               {geo.startsWith("We") && (
-                <button type="button" onClick={locate}>
+                <button type="button" className="locate" onClick={locate}>
                   Try again
                 </button>
               )}
             </p>
-          )}{" "}
-          <label>
-            Place coverage
-            <select
-              value={width}
-              onChange={(e) => {
-                const w = +e.target.value;
-                invalidate();
-                setWidth(w);
-                setPages(6);
-                if (from.coords && to.coords) compare(null, mode, w, 6);
-              }}
-            >
-              <option value="150">150 m · Close (fastest)</option>
-              <option value="300">300 m · Standard</option>
-              <option value="500">500 m · Expanded (slower)</option>
-            </select>
-          </label>
-          <small>
-            Distance from route for place discovery. Narrower = faster &amp; more
-            accurate. Each option now fetches up to 6 pages of 500 places per
-            segment.
-          </small>
+          )}
           <fieldset className="travel-modes">
             <legend>Travel mode</legend>
             {[
@@ -468,28 +922,29 @@ export default function Explorer({ user, login }) {
                   if (from.coords && to.coords) compare(null, value);
                 }}
               >
-                <Icon aria-hidden="true" size={23} />
+                <Icon aria-hidden="true" size={22} />
                 {label}
               </button>
             ))}
           </fieldset>
-          <label>
-            Departure · India Standard Time
-            <input
-              type="datetime-local"
-              required
-              value={date}
-              onChange={(e) => {
-                invalidate();
-                setDate(e.target.value);
-              }}
-            />
-          </label>
+          <small className="mode-hint-text">
+            {mode === "walk"
+              ? "Walk weighting prioritizes open shops, medical/help points & minimal dark gaps."
+              : "Ride/drive weighting balances open businesses with main-road share & fewer turns."}
+          </small>
+          <DeparturePicker
+            value={date}
+            zone={zone}
+            onChange={(nextDate) => {
+              invalidate(false);
+              setDate(nextDate);
+            }}
+          />
           <button
-            className="primary"
+            className="primary journey-primary-cta"
             disabled={busy || !apiKey || !from.coords || !to.coords}
           >
-            {busy ? "Comparing…" : "Compare routes"}
+            {busy ? "Comparing routes…" : "Compare routes"}
           </button>
         </form>
         <p role="status">
@@ -499,42 +954,55 @@ export default function Explorer({ user, login }) {
         </p>
         {routes.map((x, i) => {
           const m = metrics(x).values;
+          const isFastest = x.time === Math.min(...routes.map((y) => y.time));
+          const isTopActivity =
+            routes.length > 1 &&
+            (x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100)) ===
+              Math.max(
+                ...routes.map(
+                  (y) => y.score ?? Math.round((y.raw / (y.maxPoints || 90)) * 100),
+                ),
+              );
+          const scoreLabel =
+            x.score === null
+              ? `${Math.round((x.raw / 90) * 100)}–${Math.ceil(((x.raw + 90 - x.possible) / 90) * 100)}/100`
+              : `${x.score}/100`;
           return (
             <button
               className="route-card"
               aria-pressed={selected === x.id}
               key={x.id}
               onClick={() => {
+                stopNavigation();
                 setSegment(null);
                 select(x.id);
                 pick("");
               }}
             >
-              <strong>
-                Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)}{" "}
-                min
-              </strong>
-              <span>
-                {(x.distance / 1000).toFixed(2)} km · {x.id.replace("_", " ")}
-                {x.time === Math.min(...routes.map((y) => y.time))
-                  ? " · Fastest"
-                  : ""}
-                {routes.length > 1 &&
-                (x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100)) ===
-                  Math.max(
-                    ...routes.map(
-                      (y) => y.score ?? Math.round((y.raw / (y.maxPoints || 90)) * 100),
-                    ),
-                  )
-                  ? " · Higher activity"
-                  : ""}
-              </span>
-              <span>
-                {x.score === null
-                  ? `Partial · ${Math.round((x.raw / 90) * 100)}–${Math.ceil(((x.raw + 90 - x.possible) / 90) * 100)}/100`
-                  : x.score + "/100 activity"}{" "}
-                · {x.known.length}/{x.places.length} known hours
-              </span>
+              <div className="route-card-top">
+                <strong>
+                  Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)}{" "}
+                  min
+                </strong>
+                <span className="route-score-pill">
+                  {x.score === null ? `Partial ${scoreLabel}` : scoreLabel}
+                </span>
+              </div>
+              <div className="route-badges">
+                <span className="route-badge">
+                  {(x.distance / 1000).toFixed(2)} km
+                </span>
+                <span
+                  className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
+                >
+                  {x.id.replace("_", " ")}
+                </span>
+                {isFastest && <span className="route-badge fastest">Fastest</span>}
+                {isTopActivity && (
+                  <span className="route-badge active">Higher activity</span>
+                )}
+              </div>
+              <span>{x.known.length}/{x.places.length} known hours</span>
               <span className="route-comparison">
                 {m[0]} open shops · {m[1]} major roads
                 <br />
@@ -551,6 +1019,14 @@ export default function Explorer({ user, login }) {
         })}
         {r && (
           <>
+            <button
+              type="button"
+              className="start-nav-cta"
+              onClick={() => (navActive ? stopNavigation() : startNavigation(r))}
+            >
+              <Navigation size={16} />
+              {navActive ? "Stop live directions" : "Start live directions"}
+            </button>
             <div className="insights-trigger-grid">
               <button
                 type="button"
@@ -695,8 +1171,9 @@ export default function Explorer({ user, login }) {
             select(id);
             pick("");
           }}
-          onPlace={(id) => {
+          onPlace={(id, rawPoi) => {
             community.select(null);
+            setSelectedMapPoi(rawPoi || null);
             pick(id);
           }}
           origin={from.coords}
@@ -731,6 +1208,37 @@ export default function Explorer({ user, login }) {
               return next;
             });
           }}
+          navActive={navActive}
+          navProgress={navProgress}
+          followCamera={navFollow}
+          onBreakFollow={() => setNavFollow(false)}
+          navChildren={
+            <LiveNavHUD
+              route={r}
+              steps={navSteps}
+              progress={navProgress}
+              followCamera={navFollow}
+              onRecenter={() => setNavFollow(true)}
+              voiceOn={navVoice}
+              onToggleVoice={() => setNavVoice((v) => !v)}
+              simActive={simActive}
+              simPlaying={simPlaying}
+              onToggleSim={() => {
+                if (!simActive) {
+                  setSimActive(true);
+                  setSimPlaying(true);
+                  setSimDistanceKm(0);
+                  setNavFollow(true);
+                } else {
+                  setSimPlaying((p) => !p);
+                }
+              }}
+              rerouting={navRerouting}
+              gpsError={navGpsError}
+              accuracy={activeNavSample?.accuracy}
+              onExit={stopNavigation}
+            />
+          }
         />
         {community.selected && (
           <ReportInfo
@@ -738,11 +1246,14 @@ export default function Explorer({ user, login }) {
             close={() => community.select(null)}
           />
         )}
-        {poi && !community.selected && (
+        {(poi || (selectedMapPoi?.id === place && selectedMapPoi)) && !community.selected && (
           <PlaceInfo
-            findBusiness={() => openDiscovery({ routeId: r.id, poi })}
-            p={poi}
-            close={() => pick("")}
+            findBusiness={r ? () => openDiscovery({ routeId: r.id, poi: poi || selectedMapPoi }) : undefined}
+            p={poi || selectedMapPoi}
+            close={() => {
+              pick("");
+              setSelectedMapPoi(null);
+            }}
           />
         )}
       </div>

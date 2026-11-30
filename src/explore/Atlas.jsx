@@ -8,6 +8,7 @@ import {
   lookupSingleGooglePlace,
   mountPopupGoogleHours,
 } from "./googlePlaces";
+import { lookupBusSchedule } from "./busSchedule";
 import { measure } from "./requests";
 import React, { useRef, useEffect, useState } from "react";
 import * as maplibregl from "maplibre-gl";
@@ -49,6 +50,11 @@ export default function Atlas({
   onTogglePickVia,
   onPickVia,
   onClearVias,
+  navActive = false,
+  navProgress = null,
+  followCamera = true,
+  onBreakFollow,
+  navChildren = null,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
@@ -68,12 +74,15 @@ export default function Atlas({
     mapPlaces,
     pickingVia,
     onPickVia,
+    navActive,
+    onBreakFollow,
   };
   const popup = useRef(null),
     livePopup = useRef(null);
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
-    [attempt, retry] = useState(0);
+    [attempt, retry] = useState(0),
+    [viewBox, setViewBox] = useState(null);
   useEffect(() => {
     const abort = new AbortController();
     let map, resize;
@@ -96,6 +105,14 @@ export default function Atlas({
           attributionControl: false,
         });
         mapRef.current = map;
+        const breakFollow = (ev) => {
+          if (latest.current.navActive && ev?.originalEvent) {
+            latest.current.onBreakFollow?.();
+          }
+        };
+        map.on("dragstart", breakFollow);
+        map.on("wheel", breakFollow);
+        map.on("touchstart", breakFollow);
         map.on("click", (event) => {
           const c = latest.current.community;
           if (c.picking) {
@@ -135,6 +152,7 @@ export default function Atlas({
           for (const id of [
             "map-places",
             "other",
+            "nav-completed",
             "chosen",
             "places",
             "footprints",
@@ -179,6 +197,7 @@ export default function Atlas({
           });
           for (const [id, source, color, width, opacity] of [
             ["alternate", "other", "#ed938a", 5, 0.8],
+            ["nav-completed-line", "nav-completed", "#64748b", 6, 0.55],
             ["casing", "chosen", "#20352a", 11, 0.95],
             ["active", "chosen", "#c5f36a", 5, 1],
           ])
@@ -336,28 +355,97 @@ export default function Atlas({
                 p.p.opening_hours ||
                 p.p.datasource?.raw?.opening_hours ||
                 (p.p?.name ? "Checking Google Maps hours…" : "Opening hours not listed");
+            const busHost = document.createElement("div");
+            busHost.className = "popup-bus-schedule";
+            busHost.hidden = true;
             const kitHost = document.createElement("div");
             kitHost.className = "popup-google-hours";
+            const footerRow = document.createElement("div");
+            footerRow.className = "popup-footer-row";
             button.textContent = "View full details";
             button.className = "secondary";
             button.onclick = () => {
-              if (isRoutePoi) latest.current.onPlace(p.id);
+              latest.current.onPlace(p.id, p);
               popup.current?.remove();
             };
+            const busInfoTip = document.createElement("span");
+            busInfoTip.className = "popup-bus-info";
+            busInfoTip.tabIndex = 0;
+            busInfoTip.textContent = "i";
+            busInfoTip.title = "Scheduled timetable · not live GPS";
+            busInfoTip.setAttribute("aria-label", "Scheduled timetable · not live GPS");
+            busInfoTip.setAttribute("data-tip", "Scheduled timetable · not live GPS");
+            busInfoTip.hidden = true;
+            footerRow.append(button, busInfoTip);
             content.append(
               title,
               info,
               hours,
+              busHost,
               kitHost,
-              ...(isRoutePoi ? [button] : []),
+              footerRow,
             );
             popup.current = new maplibregl.Popup({ maxWidth: "300px" })
               .setLngLat(p.coords)
               .setDOMContent(content)
               .addTo(map);
-            if (!g && p.p?.name) {
-              const gAbort = new AbortController();
-              popup.current.on("close", () => gAbort.abort());
+
+            const isBusStop =
+              p.group === "transport" ||
+              p.displayGroup === "transport" ||
+              /\bbus\b|bmtc|stand|stop|ttmc|depot/i.test(p.p?.name || "");
+            const gAbort = new AbortController();
+            popup.current.on("close", () => gAbort.abort());
+
+            if (isBusStop) {
+              lookupBusSchedule(p.coords, p.p?.name, p.pass, gAbort.signal)
+                .then((busInfo) => {
+                  if (gAbort.signal.aborted || !busInfo) return;
+                  busHost.hidden = false;
+                  busInfoTip.hidden = false;
+                  const bTitle = document.createElement("strong");
+                  bTitle.textContent = `BMTC · ${busInfo.stopName} (${busInfo.totalRoutes} routes)`;
+                  busHost.append(bTitle);
+                  if (busInfo.activeWindow) {
+                    const bWin = document.createElement("small");
+                    bWin.textContent = `Service window: ${busInfo.activeWindow} IST`;
+                    busHost.append(bWin);
+                  }
+                  if (busInfo.upcoming.length) {
+                    const ul = document.createElement("ul");
+                    for (const u of busInfo.upcoming.slice(0, 4)) {
+                      const li = document.createElement("li");
+                      li.innerHTML = "";
+                      const bNo = document.createElement("b");
+                      bNo.textContent = u.routeNo;
+                      const destTxt = document.createTextNode(` → ${u.headsign} · `);
+                      const tSpan = document.createElement("span");
+                      tSpan.textContent = u.timeStr;
+                      li.append(bNo, destTxt, tSpan);
+                      ul.append(li);
+                    }
+                    busHost.append(ul);
+                  } else {
+                    const bNone = document.createElement("small");
+                    bNone.textContent = "No buses scheduled within 90 min of passing time.";
+                    busHost.append(bNone);
+                  }
+                  if (!g && p.group === "transport") {
+                    hours.textContent = busInfo.activeAtPass
+                      ? "Active BMTC bus service at passing time"
+                      : "Outside scheduled bus hours at passing time";
+                  } else if (isBusStop && hours.textContent === "Checking Google Maps hours…") {
+                    hours.textContent = p.schedule || "BMTC transit stop";
+                  }
+                })
+                .catch(() => {
+                  if (isBusStop && hours.textContent === "Checking Google Maps hours…") {
+                    hours.textContent = p.schedule || "Opening hours not listed";
+                  }
+                });
+            }
+
+            if (!g && p.p?.name && !isBusStop) {
               lookupSingleGooglePlace(p, gAbort.signal).then(async (found) => {
                 if (gAbort.signal.aborted) return;
                 if (found) {
@@ -568,6 +656,24 @@ export default function Atlas({
           });
           setReady(true);
           fail("");
+          const syncView = () => {
+            const b = map.getBounds();
+            const padLng = Math.max(0.002, (b.getEast() - b.getWest()) * 0.15);
+            const padLat = Math.max(0.002, (b.getNorth() - b.getSouth()) * 0.15);
+            setViewBox({
+              zoom: map.getZoom(),
+              west: b.getWest() - padLng,
+              east: b.getEast() + padLng,
+              south: b.getSouth() - padLat,
+              north: b.getNorth() + padLat,
+            });
+          };
+          syncView();
+          let viewTimer;
+          map.on("moveend", () => {
+            clearTimeout(viewTimer);
+            viewTimer = setTimeout(syncView, 140);
+          });
         });
       } catch (e) {
         if (!abort.signal.aborted) {
@@ -660,13 +766,16 @@ export default function Atlas({
   useEffect(() => {
     const m = mapRef.current;
     if (!ready || !m || !position) return;
-    const el = document.createElement("button");
-    el.className = "you-here";
-    el.textContent = "● You are here";
-    el.onclick = () => m.easeTo({ center: position.coords, zoom: 16 });
-    const marker = new maplibregl.Marker({ element: el })
-      .setLngLat(position.coords)
-      .addTo(m);
+    let marker = null;
+    if (!navActive) {
+      const el = document.createElement("button");
+      el.className = "you-here";
+      el.textContent = "● You are here";
+      el.onclick = () => m.easeTo({ center: position.coords, zoom: 16 });
+      marker = new maplibregl.Marker({ element: el })
+        .setLngLat(position.coords)
+        .addTo(m);
+    }
     const [x, y] = position.coords,
       radius = Math.min(position.accuracy, 2000) / 111195;
     if (radius > 0) {
@@ -688,12 +797,12 @@ export default function Atlas({
         ]),
       );
     }
-    if (!r) m.easeTo({ center: position.coords });
+    if (!r && !navActive) m.easeTo({ center: position.coords });
     return () => {
-      marker.remove();
+      marker?.remove();
       m.getSource("accuracy")?.setData(fc([]));
     };
-  }, [ready, position]);
+  }, [ready, position, navActive]);
   useEffect(() => {
     const m = mapRef.current;
     if (!ready || !m) return;
@@ -749,24 +858,88 @@ export default function Atlas({
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     const m = mapRef.current;
-    for (const [id, list] of [
-      ["chosen", r ? [r] : []],
-      ["other", alternatives ? routes.filter((x) => x !== r) : []],
-    ])
-      m.getSource(id)?.setData(
-        fc(
-          list.map((x) => ({
-            type: "Feature",
-            geometry: x.line,
-            properties: { id: x.id },
-          })),
-        ),
-      );
-  }, [ready, r, routes, alternatives]);
+    const activeGeom =
+      navActive && navProgress?.remainingLine ? navProgress.remainingLine : r?.line;
+    m.getSource("chosen")?.setData(
+      fc(
+        r && activeGeom
+          ? [{ type: "Feature", geometry: activeGeom, properties: { id: r.id } }]
+          : [],
+      ),
+    );
+    m.getSource("nav-completed")?.setData(
+      fc(
+        navActive && navProgress?.completedLine
+          ? [{ type: "Feature", geometry: navProgress.completedLine, properties: {} }]
+          : [],
+      ),
+    );
+    m.getSource("other")?.setData(
+      fc(
+        alternatives && !navActive
+          ? routes
+              .filter((x) => x !== r)
+              .map((x) => ({
+                type: "Feature",
+                geometry: x.line,
+                properties: { id: x.id },
+              }))
+          : [],
+      ),
+    );
+  }, [ready, r, routes, alternatives, navActive, navProgress]);
+  const navPuckRef = useRef(null);
+  const wasNavigating = useRef(false);
+  useEffect(() => {
+    const m = mapRef.current;
+    if (!ready || !m) return;
+    if (!navActive) {
+      navPuckRef.current?.marker?.remove();
+      navPuckRef.current = null;
+      if (wasNavigating.current) {
+        wasNavigating.current = false;
+        m.easeTo({ bearing: 0, pitch: 0, duration: 380 });
+        if (r) fit(m, r);
+      }
+      return;
+    }
+    wasNavigating.current = true;
+    const coords = navProgress?.snappedCoords || navProgress?.rawCoords;
+    if (!coords) return;
+    if (!navPuckRef.current) {
+      const wrap = document.createElement("div");
+      wrap.className = "nav-puck";
+      const cone = document.createElement("div");
+      cone.className = "nav-puck-cone";
+      const arrow = document.createElement("div");
+      arrow.className = "nav-puck-arrow";
+      cone.append(arrow);
+      wrap.append(cone);
+      const marker = new maplibregl.Marker({ element: wrap })
+        .setLngLat(coords)
+        .addTo(m);
+      navPuckRef.current = { marker, cone };
+    } else {
+      navPuckRef.current.marker.setLngLat(coords);
+    }
+    const relBearing = (navProgress?.bearing || 0) - m.getBearing();
+    navPuckRef.current.cone.style.transform = `rotate(${Math.round(relBearing)}deg)`;
+    if (followCamera) {
+      m.easeTo({
+        center: coords,
+        bearing: navProgress?.bearing || 0,
+        pitch: 46,
+        zoom: Math.max(m.getZoom(), 16.8),
+        duration: 420,
+        easing: (t) => t,
+      });
+    }
+  }, [ready, navActive, navProgress, followCamera, r]);
+  useEffect(() => () => navPuckRef.current?.marker?.remove(), []);
   useEffect(() => {
     if (!ready || !r || !mapRef.current) return;
     const m = mapRef.current;
-    fit(m, r);
+    if (!navActive) fit(m, r);
     const coords = r.line.coordinates;
     const markers = [coords[0], coords.at(-1)].map((p, i) => {
       const element = document.createElement("b");
@@ -799,20 +972,65 @@ export default function Atlas({
               (p) => filters.includes(p.displayGroup) && p.metres <= corridorWidth,
             );
       measure("visible POIs", strictRoutePlaces.length);
-      const footprints = strictRoutePlaces
-        .filter((p) => ["Polygon", "MultiPolygon"].includes(p.geometry?.type))
-        .map((p) => ({
-          type: "Feature",
-          properties: {
-            id: p.id,
-            color: placeGroups.find((g) => g[0] === p.displayGroup)?.[2],
-          },
-          geometry: p.geometry,
-        }));
+
+      // Progressive zoom-driven map element filtering:
+      // - Zoomed out (< 13.8): keep <= 300 key landmarks along route for zero lag
+      // - Zoomed in (>= 13.8): show detailed POIs & footprints only inside visible viewport
+      let mapVisiblePlaces = strictRoutePlaces;
+      if (viewBox) {
+        if (viewBox.zoom >= 13.8) {
+          mapVisiblePlaces = strictRoutePlaces.filter(
+            (p) =>
+              p.coords[0] >= viewBox.west &&
+              p.coords[0] <= viewBox.east &&
+              p.coords[1] >= viewBox.south &&
+              p.coords[1] <= viewBox.north,
+          );
+          if (mapVisiblePlaces.length > 1500) {
+            const step = Math.ceil(mapVisiblePlaces.length / 1500);
+            mapVisiblePlaces = mapVisiblePlaces.filter((_, i) => i % step === 0);
+          }
+        } else if (strictRoutePlaces.length > 320) {
+          const priority = [];
+          const regular = [];
+          for (const p of strictRoutePlaces) {
+            if (["support", "hospital", "transport", "clinic", "fuel"].includes(p.group)) {
+              priority.push(p);
+            } else {
+              regular.push(p);
+            }
+          }
+          const slots = Math.max(80, 320 - Math.min(200, priority.length));
+          const pSubset =
+            priority.length > 200
+              ? priority.filter((_, i) => i % Math.ceil(priority.length / 200) === 0)
+              : priority;
+          const rStep = Math.max(1, Math.ceil(regular.length / slots));
+          mapVisiblePlaces = [
+            ...pSubset,
+            ...regular.filter((_, i) => i % rStep === 0).slice(0, slots),
+          ];
+        }
+      }
+
+      const footprints =
+        viewBox && viewBox.zoom < 14.5
+          ? []
+          : mapVisiblePlaces
+              .filter((p) => ["Polygon", "MultiPolygon"].includes(p.geometry?.type))
+              .slice(0, 400)
+              .map((p) => ({
+                type: "Feature",
+                properties: {
+                  id: p.id,
+                  color: placeGroups.find((g) => g[0] === p.displayGroup)?.[2],
+                },
+                geometry: p.geometry,
+              }));
       mapRef.current?.getSource("footprints")?.setData(fc(footprints));
       mapRef.current?.getSource("places")?.setData(
         fc(
-          strictRoutePlaces.map((p) => ({
+          mapVisiblePlaces.map((p) => ({
             type: "Feature",
             geometry: { type: "Point", coordinates: p.coords },
             properties: {
@@ -825,7 +1043,7 @@ export default function Atlas({
       );
     });
     return () => cancelAnimationFrame(frame);
-  }, [r, filters, ready, poiScope, corridorWidth]);
+  }, [r, filters, ready, poiScope, corridorWidth, viewBox]);
   useEffect(() => {
     if (!ready) return;
     mapRef.current?.getSource("route-cameras")?.setData(
@@ -944,115 +1162,120 @@ export default function Atlas({
           if (e.key === "Escape") popup.current?.remove();
         }}
       />
-      {community.picking && (
+      {community.picking && !navActive && (
         <div className="pick-hint" role="status">
           Click the street condition on the map.
         </div>
       )}
-      {pickingVia && (
+      {pickingVia && !navActive && (
         <div className="pick-hint" role="status">
           Click any preferred street or junction on the map to route through it.
         </div>
       )}
-      <details className="map-filters">
-        <summary>Map layers & legend</summary>
-        <div>
-          <button onClick={() => filter(placeGroups.map((g) => g[0]))}>
-            All places · {legendPlaces.length}
-          </button>
-          {placeGroups.map(([id, label, color, icon]) => (
-            <label key={id}>
-              <input
-                type="checkbox"
-                checked={filters.includes(id)}
-                onChange={() =>
-                  filter(
-                    filters.includes(id)
-                      ? filters.filter((k) => k !== id)
-                      : [...filters, id],
-                  )
-                }
-              />
-              <span style={{ color }}>{icon}</span> {label} ·{" "}
-              {legendPlaces.filter((p) => p.displayGroup === id).length}
-            </label>
-          ))}
-          <label>
-            <input
-              type="checkbox"
-              checked={community.visible}
-              onChange={(e) => community.toggle(e.target.checked)}
-            />{" "}
-            Community reports · {community.reports.length}
-          </label>
-          <small>Selected route · lime</small>
-        </div>
-      </details>
-      <div
-        className="poi-scope-bar"
-        role="group"
-        aria-label="Map elements visibility"
-      >
-        {[
-          ["all", "All on map"],
-          ["route", `Route · ${corridorWidth} m`],
-          ["none", "Hide all"],
-        ].map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={poiScope === value}
-            onClick={() => setPoiScope(value)}
+      {!navActive && (
+        <>
+          <details className="map-filters">
+            <summary>Map layers & legend</summary>
+            <div>
+              <button onClick={() => filter(placeGroups.map((g) => g[0]))}>
+                All places · {legendPlaces.length}
+              </button>
+              {placeGroups.map(([id, label, color, icon]) => (
+                <label key={id}>
+                  <input
+                    type="checkbox"
+                    checked={filters.includes(id)}
+                    onChange={() =>
+                      filter(
+                        filters.includes(id)
+                          ? filters.filter((k) => k !== id)
+                          : [...filters, id],
+                      )
+                    }
+                  />
+                  <span style={{ color }}>{icon}</span> {label} ·{" "}
+                  {legendPlaces.filter((p) => p.displayGroup === id).length}
+                </label>
+              ))}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={community.visible}
+                  onChange={(e) => community.toggle(e.target.checked)}
+                />{" "}
+                Community reports · {community.reports.length}
+              </label>
+              <small>Selected route · lime</small>
+            </div>
+          </details>
+          <div
+            className="poi-scope-bar"
+            role="group"
+            aria-label="Map elements visibility"
           >
-            {label}
-          </button>
-        ))}
-      </div>
-      <StreetActivity
-        mode={activityMode}
-        setMode={setActivityMode}
-        section={activitySection}
-        pulse={pulse}
-        hasRoute={!!r}
-        user={user}
-        login={login}
-      />
-      <div className="maptools">
-        <button
-          disabled={!ready}
-          onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
-        >
-          Use map centre as start
-        </button>
-        <button
-          disabled={!ready || !origin}
-          onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
-        >
-          Center on start
-        </button>
-        <button disabled={!ready || !r} onClick={() => fit(mapRef.current, r)}>
-          Fit route
-        </button>
-        {onOpenCctv && (
-          <button disabled={!ready || !r} onClick={onOpenCctv}>
-            CCTV spots
-          </button>
-        )}
-        {onTogglePickVia && (
-          <button
-            disabled={!ready || !r}
-            aria-pressed={pickingVia}
-            onClick={onTogglePickVia}
-          >
-            {pickingVia ? "Cancel road pick" : "Prefer road"}
-          </button>
-        )}
-        {customVias.length > 0 && onClearVias && (
-          <button disabled={!ready} onClick={onClearVias}>
-            Clear via ({customVias.length})
-          </button>
-        )}
-      </div>
+            {[
+              ["all", "All on map"],
+              ["route", `Route · ${corridorWidth} m`],
+              ["none", "Hide all"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={poiScope === value}
+                onClick={() => setPoiScope(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <StreetActivity
+            mode={activityMode}
+            setMode={setActivityMode}
+            section={activitySection}
+            pulse={pulse}
+            hasRoute={!!r}
+            user={user}
+            login={login}
+          />
+          <div className="maptools">
+            <button
+              disabled={!ready}
+              onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
+            >
+              Use map centre as start
+            </button>
+            <button
+              disabled={!ready || !origin}
+              onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
+            >
+              Center on start
+            </button>
+            <button disabled={!ready || !r} onClick={() => fit(mapRef.current, r)}>
+              Fit route
+            </button>
+            {onOpenCctv && (
+              <button disabled={!ready || !r} onClick={onOpenCctv}>
+                CCTV spots
+              </button>
+            )}
+            {onTogglePickVia && (
+              <button
+                disabled={!ready || !r}
+                aria-pressed={pickingVia}
+                onClick={onTogglePickVia}
+              >
+                {pickingVia ? "Cancel road pick" : "Prefer road"}
+              </button>
+            )}
+            {customVias.length > 0 && onClearVias && (
+              <button disabled={!ready} onClick={onClearVias}>
+                Clear via ({customVias.length})
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {navActive && navChildren}
       {error && (
         <div className="mapnotice" role="alert">
           {error} <button onClick={() => retry((n) => n + 1)}>Retry map</button>
