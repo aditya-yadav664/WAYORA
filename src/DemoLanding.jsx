@@ -49,6 +49,15 @@ const ROUTES = {
       { d: "M212 252 L248 206 L310 206", color: "#f59e0b" },
       { d: "M310 206 L346 164 L414 164 L468 102 L506 72", color: "#38bdf8" },
     ],
+    transitSegments: [
+      { d: "M96 294 L152 252", kind: "walk", color: "#38bdf8", dashed: true },
+      { d: "M152 252 L212 252 L248 206 L310 206 L346 164 L414 164 L468 102", kind: "bus", color: "#f59e0b" },
+      { d: "M468 102 L506 72", kind: "walk", color: "#38bdf8", dashed: true },
+    ],
+    transitStops: [
+      { x: 152, y: 252, kind: "bus", label: "BUS 314-FA" },
+      { x: 468, y: 102, kind: "bus", label: "ALIGHT" },
+    ],
     via: null,
     badgePos: { x: 256, y: 178 },
   },
@@ -75,6 +84,19 @@ const ROUTES = {
       { d: "M178 164 L258 134 L348 118", color: "#c5f36a" },
       { d: "M348 118 L428 118 L506 72", color: "#84cc16" },
     ],
+    transitSegments: [
+      { d: "M96 294 L118 228", kind: "walk", color: "#38bdf8", dashed: true },
+      { d: "M118 228 L178 164", kind: "bus", color: "#f59e0b" },
+      { d: "M178 164 L258 134 L348 118", kind: "metro", color: "#a855f7" },
+      { d: "M348 118 L428 118", kind: "bus", color: "#f59e0b" },
+      { d: "M428 118 L506 72", kind: "walk", color: "#38bdf8", dashed: true },
+    ],
+    transitStops: [
+      { x: 118, y: 228, kind: "bus", label: "NEAR STOP" },
+      { x: 178, y: 164, kind: "metro", label: "METRO IN" },
+      { x: 348, y: 118, kind: "metro", label: "HUB EXIT" },
+      { x: 428, y: 118, kind: "bus", label: "BUS DROP" },
+    ],
     via: null,
     badgePos: { x: 235, y: 98 },
   },
@@ -100,6 +122,17 @@ const ROUTES = {
       { d: "M96 294 L172 294 L276 280", color: "#c5f36a" },
       { d: "M276 280 L388 236", color: "#84cc16" },
       { d: "M388 236 L448 170 L506 72", color: "#c5f36a" },
+    ],
+    transitSegments: [
+      { d: "M96 294 L172 294", kind: "walk", color: "#38bdf8", dashed: true },
+      { d: "M172 294 L276 280 L388 236", kind: "bus", color: "#f59e0b" },
+      { d: "M388 236 L448 170", kind: "metro", color: "#a855f7" },
+      { d: "M448 170 L506 72", kind: "walk", color: "#38bdf8", dashed: true },
+    ],
+    transitStops: [
+      { x: 172, y: 294, kind: "bus", label: "BUS STOP" },
+      { x: 388, y: 236, kind: "metro", label: "METRO" },
+      { x: 448, y: 170, kind: "metro", label: "EXIT" },
     ],
     via: { x: 388, y: 236 },
     badgePos: { x: 318, y: 244 },
@@ -229,26 +262,63 @@ function DemoRoutePreview() {
               />
             ))}
 
-          {/* Active route colored by street activity */}
-          {active.segments.map((seg, idx) => (
+          {/* Active route: distinct dotted Walk + BMTC Bus + Namma Metro lines in Bus/Metro mode */}
+          {(mode === "bus" ? active.transitSegments : active.segments).map((seg, idx) => (
             <path
               key={idx}
               d={seg.d}
               fill="none"
               stroke={seg.color}
-              strokeWidth="6.5"
+              strokeWidth={seg.dashed ? "5" : seg.kind === "metro" ? "7.5" : "6.5"}
+              strokeDasharray={seg.dashed ? "2 9" : undefined}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
           ))}
-          <path
-            d={active.path}
-            fill="none"
-            stroke="#f7ffe0"
-            strokeWidth="2"
-            strokeDasharray="5 26"
-            className="dl-flow"
-          />
+          {mode !== "bus" && (
+            <path
+              d={active.path}
+              fill="none"
+              stroke="#f7ffe0"
+              strokeWidth="2"
+              strokeDasharray="5 26"
+              className="dl-flow"
+            />
+          )}
+
+          {/* Multimodal Transit Transfer Pins (Bus stops & Metro hubs) */}
+          {mode === "bus" &&
+            (active.transitStops || []).map((st, idx) => (
+              <g key={idx} transform={`translate(${st.x} ${st.y})`}>
+                <circle
+                  r="8"
+                  fill={st.kind === "metro" ? "#a855f7" : "#f59e0b"}
+                  stroke="#0b1011"
+                  strokeWidth="2"
+                />
+                <rect
+                  x="-26"
+                  y="11"
+                  width="52"
+                  height="14"
+                  rx="4"
+                  fill="rgba(11,16,17,0.88)"
+                  stroke={st.kind === "metro" ? "#a855f7" : "#f59e0b"}
+                  strokeWidth="0.8"
+                />
+                <text
+                  x="0"
+                  y="21"
+                  textAnchor="middle"
+                  fill="#f8fafc"
+                  fontSize="7.5"
+                  fontWeight="700"
+                  fontFamily="Consolas, monospace"
+                >
+                  {st.label}
+                </text>
+              </g>
+            ))}
 
           {/* Open / closed shop pins along corridors */}
           {SHOPS.map((s, i) => (
@@ -320,15 +390,34 @@ function DemoRoutePreview() {
         </svg>
 
         <div className="dl-map-legend">
-          <span>
-            <i style={{ background: "#c5f36a" }} /> Open shop at passing time
-          </span>
-          <span>
-            <i style={{ background: "#38bdf8" }} /> CCTV spot
-          </span>
-          <span>
-            <i style={{ background: "#f59e0b" }} /> Quiet gap
-          </span>
+          {mode === "bus" ? (
+            <>
+              <span>
+                <i style={{ background: "#38bdf8" }} /> Dotted walk
+              </span>
+              <span>
+                <i style={{ background: "#f59e0b" }} /> BMTC Bus
+              </span>
+              <span>
+                <i style={{ background: "#a855f7" }} /> Namma Metro
+              </span>
+              <span>
+                <i style={{ background: "#c5f36a" }} /> Open shops
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <i style={{ background: "#c5f36a" }} /> Open shop at passing time
+              </span>
+              <span>
+                <i style={{ background: "#38bdf8" }} /> CCTV spot
+              </span>
+              <span>
+                <i style={{ background: "#f59e0b" }} /> Quiet gap
+              </span>
+            </>
+          )}
         </div>
         <span className="dl-north">
           <Compass size={14} /> N
