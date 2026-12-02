@@ -13,20 +13,21 @@ export const DEFAULT_SAFETY_CONFIG = {
   cooldownMinutes: 5,
   includeLiveLocation: true,
   customNote: "If I stray off route without answering, please check my live location pin.",
-  channels: {
-    email: true,
-    sms: false,
-    whatsapp: false,
-  },
-  brevoApiKey: "",
 };
 
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function loadSafetyConfig() {
+function scopedKey(base, userId = "") {
+  const clean = String(userId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean ? `${base}_${clean}` : base;
+}
+
+export function loadSafetyConfig(userId = "") {
   if (typeof localStorage === "undefined") return { ...DEFAULT_SAFETY_CONFIG };
   try {
-    const raw = JSON.parse(localStorage.getItem(SAFETY_STORAGE_KEY) || "null");
+    const raw = JSON.parse(
+      localStorage.getItem(scopedKey(SAFETY_STORAGE_KEY, userId)) || "null",
+    );
     if (!raw || typeof raw !== "object") return { ...DEFAULT_SAFETY_CONFIG };
     return {
       ...DEFAULT_SAFETY_CONFIG,
@@ -39,17 +40,13 @@ export function loadSafetyConfig() {
         1,
         Math.min(120, Number(raw.cooldownMinutes) || DEFAULT_SAFETY_CONFIG.cooldownMinutes),
       ),
-      channels: {
-        ...DEFAULT_SAFETY_CONFIG.channels,
-        ...(raw.channels || {}),
-      },
     };
   } catch {
     return { ...DEFAULT_SAFETY_CONFIG };
   }
 }
 
-export function saveSafetyConfig(config) {
+export function saveSafetyConfig(config, userId = "") {
   const clean = {
     ...DEFAULT_SAFETY_CONFIG,
     ...config,
@@ -64,7 +61,7 @@ export function saveSafetyConfig(config) {
   };
   if (typeof localStorage !== "undefined") {
     try {
-      localStorage.setItem(SAFETY_STORAGE_KEY, JSON.stringify(clean));
+      localStorage.setItem(scopedKey(SAFETY_STORAGE_KEY, userId), JSON.stringify(clean));
     } catch {
       /* ignore */
     }
@@ -72,24 +69,26 @@ export function saveSafetyConfig(config) {
   return clean;
 }
 
-export function loadAlertLogs() {
+export function loadAlertLogs(userId = "") {
   if (typeof localStorage === "undefined") return [];
   try {
-    const rows = JSON.parse(localStorage.getItem(SAFETY_LOG_KEY) || "[]");
+    const rows = JSON.parse(
+      localStorage.getItem(scopedKey(SAFETY_LOG_KEY, userId)) || "[]",
+    );
     return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
   }
 }
 
-export function appendAlertLog(entry) {
-  const next = [{ ...entry, id: entry.id || `alert-${Date.now()}` }, ...loadAlertLogs()].slice(
-    0,
-    30,
-  );
+export function appendAlertLog(entry, userId = "") {
+  const next = [
+    { ...entry, id: entry.id || `alert-${Date.now()}` },
+    ...loadAlertLogs(userId),
+  ].slice(0, 30);
   if (typeof localStorage !== "undefined") {
     try {
-      localStorage.setItem(SAFETY_LOG_KEY, JSON.stringify(next));
+      localStorage.setItem(scopedKey(SAFETY_LOG_KEY, userId), JSON.stringify(next));
     } catch {
       /* ignore */
     }
@@ -137,6 +136,7 @@ export function shouldTriggerDeviationAlert(
  */
 export async function sendBrevoDeviationAlert({
   config,
+  userId = "",
   travelerName = "Wayora Commuter",
   destinationLabel = "Planned destination",
   plannedRouteLabel = "Active Wayora Route",
@@ -155,9 +155,9 @@ export async function sendBrevoDeviationAlert({
 
   const envKey =
     typeof import.meta !== "undefined" ? import.meta.env?.VITE_BREVO_API_KEY : "";
-  const apiKey = String(apiKeyOverride || cleanCfg.brevoApiKey || envKey || "").trim();
+  const apiKey = String(apiKeyOverride || envKey || "").trim();
   if (!apiKey) {
-    throw new Error("Brevo API key is missing.");
+    throw new Error("Alert email service is unavailable right now.");
   }
 
   const traveler = String(cleanCfg.senderName || travelerName || "Wayora Commuter").trim();
@@ -172,7 +172,7 @@ export async function sendBrevoDeviationAlert({
     Number.isFinite(coords[1]);
   const latStr = hasCoords ? coords[1].toFixed(6) : null;
   const lngStr = hasCoords ? coords[0].toFixed(6) : null;
-  const sid = sessionId || getOrCreateSafetySessionId();
+  const sid = sessionId || getOrCreateSafetySessionId(userId);
   const wayoraLiveUrl = buildLiveTrackUrl({
     sessionId: sid,
     travelerName: traveler,
@@ -187,7 +187,7 @@ export async function sendBrevoDeviationAlert({
 
   const subject = isTest
     ? `[Wayora Live Track Test] Guardian Shield Check for ${traveler}`
-    : `[WAYORA LIVE ALERT] ${traveler} deviated ${Math.round(offRouteMetres)}m off route`;
+    : `[WAYORA ALERT] ${traveler} deviated ${Math.round(offRouteMetres)}m from planned route`;
 
   const htmlContent = `
   <div style="font-family:Inter,Segoe UI,Arial,sans-serif;background:#0a0f12;color:#f1f5f9;padding:24px;border-radius:12px;max-width:560px;margin:auto;border:1px solid #1e293b;">
@@ -200,15 +200,19 @@ export async function sendBrevoDeviationAlert({
     <p style="margin:0 0 16px;color:#94a3b8;font-size:14px;line-height:1.5;">
       Hi ${guardian}, ${
         isTest
-          ? `this test links directly to your real-time updating map stream on Wayora.`
-          : `Wayora detected that <strong>${traveler}</strong> moved <strong>${Math.round(offRouteMetres)} m</strong> off their planned route (exceeding their <strong>${cleanCfg.deviationMeters} m</strong> guideline).`
+          ? `this test shares ${traveler}'s real-time live location stream on Wayora.`
+          : `Wayora detected that <strong>${traveler}</strong> moved <strong>${Math.round(offRouteMetres)} m</strong> off their original planned route (exceeding their <strong>${cleanCfg.deviationMeters} m</strong> guideline).`
       }
     </p>
     <div style="background:#111827;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:16px;font-size:13px;">
       <div style="margin-bottom:6px;"><strong style="color:#cbd5e1;">Time:</strong> ${timeIst}</div>
       <div style="margin-bottom:6px;"><strong style="color:#cbd5e1;">Destination:</strong> ${destinationLabel}</div>
       <div style="margin-bottom:6px;"><strong style="color:#cbd5e1;">Route:</strong> ${plannedRouteLabel}</div>
-      <div><strong style="color:#cbd5e1;">Deviation:</strong> ${Math.round(offRouteMetres)} m (Threshold: ${cleanCfg.deviationMeters} m)</div>
+      ${
+        isTest
+          ? `<div><strong style="color:#cbd5e1;">Threshold Guideline:</strong> ${cleanCfg.deviationMeters} m</div>`
+          : `<div><strong style="color:#cbd5e1;">Drift from Original Route:</strong> ${Math.round(offRouteMetres)} m (Threshold: ${cleanCfg.deviationMeters} m)</div>`
+      }
       ${cleanCfg.customNote ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;color:#e2e8f0;"><em>"${cleanCfg.customNote}"</em></div>` : ""}
     </div>
     <div style="background:#0f1f18;border:1px solid #22c55e55;border-radius:10px;padding:16px;margin-bottom:16px;">
@@ -221,7 +225,7 @@ export async function sendBrevoDeviationAlert({
       <a href="${wayoraLiveUrl}" style="display:inline-block;background:#c5f36a;color:#111c0d;font-weight:800;text-decoration:none;padding:11px 16px;border-radius:9px;font-size:13.5px;margin-right:10px;">Watch Live Moving Map on WAYORA →</a>
       ${
         googleMapsUrl
-          ? `<a href="${googleMapsUrl}" style="display:inline-block;color:#7dd3fc;text-decoration:underline;font-size:12px;margin-top:8px;">Open Static Snapshot in Google Maps</a>`
+          ? `<a href="${googleMapsUrl}" style="display:inline-block;color:#7dd3fc;text-decoration:underline;font-size:12px;margin-top:8px;">Open Snapshot in Google Maps</a>`
           : ""
       }
     </div>
@@ -243,7 +247,7 @@ export async function sendBrevoDeviationAlert({
       to: [{ email: recipientEmail, name: guardian }],
       subject,
       htmlContent,
-      textContent: `${subject}\nTime: ${timeIst}\nDestination: ${destinationLabel}\nDeviation: ${Math.round(offRouteMetres)}m (Guideline: ${cleanCfg.deviationMeters}m)\nWatch Live Moving Map on WAYORA: ${wayoraLiveUrl}${
+      textContent: `${subject}\nTime: ${timeIst}\nDestination: ${destinationLabel}\nWatch Live Moving Map on WAYORA: ${wayoraLiveUrl}${
         googleMapsUrl ? `\nGoogle Maps Snapshot: ${googleMapsUrl}` : ""
       }`,
     }),
@@ -251,29 +255,35 @@ export async function sendBrevoDeviationAlert({
 
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const errMsg = payload?.message || `Brevo HTTP ${res.status}`;
-    appendAlertLog({
+    const errMsg = payload?.message || `Email delivery failed (${res.status})`;
+    appendAlertLog(
+      {
+        type: isTest ? "Test Alert" : "Route Deviation",
+        status: "failed",
+        recipientEmail,
+        offRouteMetres: Math.round(offRouteMetres),
+        thresholdMeters: cleanCfg.deviationMeters,
+        coords: hasCoords ? [Number(lngStr), Number(latStr)] : null,
+        detail: errMsg,
+        createdAt: Date.now(),
+      },
+      userId,
+    );
+    throw new Error(errMsg);
+  }
+
+  appendAlertLog(
+    {
       type: isTest ? "Test Alert" : "Route Deviation",
-      status: "failed",
+      status: "sent",
       recipientEmail,
       offRouteMetres: Math.round(offRouteMetres),
       thresholdMeters: cleanCfg.deviationMeters,
       coords: hasCoords ? [Number(lngStr), Number(latStr)] : null,
-      detail: errMsg,
+      messageId: payload?.messageId || "",
       createdAt: Date.now(),
-    });
-    throw new Error(errMsg);
-  }
-
-  appendAlertLog({
-    type: isTest ? "Test Alert" : "Route Deviation",
-    status: "sent",
-    recipientEmail,
-    offRouteMetres: Math.round(offRouteMetres),
-    thresholdMeters: cleanCfg.deviationMeters,
-    coords: hasCoords ? [Number(lngStr), Number(latStr)] : null,
-    messageId: payload?.messageId || "",
-    createdAt: Date.now(),
-  });
+    },
+    userId,
+  );
   return payload;
 }

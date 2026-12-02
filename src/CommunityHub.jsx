@@ -977,12 +977,21 @@ export function CommunityHub({
   const areaDensity = useMemo(() => {
     const counts = {};
     for (const p of presenceList) {
-      counts[p.areaName] = (counts[p.areaName] || 0) + (p.intensity || 1);
+      if (String(p.id).startsWith("seed-")) continue;
+      const key = String(p.areaName || "").trim();
+      if (!key) continue;
+      counts[key] = (counts[key] || 0) + (p.intensity || 1);
+    }
+    for (const post of posts) {
+      if (["post-1", "post-2", "post-3"].includes(post.id)) continue;
+      const key = String(post.areaName || "").trim();
+      if (!key) continue;
+      counts[key] = (counts[key] || 0) + 1;
     }
     return Object.entries(counts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4);
-  }, [presenceList]);
+  }, [presenceList, posts]);
 
   return (
     <main className="ch-shell">
@@ -1096,8 +1105,8 @@ export function CommunityHub({
                   <LocateFixed size={18} /> Live Location Street Activity
                 </span>
                 <small className="ch-hero-sub">
-                  Broadcasts your real device GPS (~120 m fuzzed cell, never custom) on your
-                  approval so nearby commuters see live street presence.
+                  Broadcasts your real device GPS (~120 m fuzzed cell, never custom) so
+                  nearby commuters see live street presence.
                 </small>
               </div>
               <span className={`ch-live-badge ${liveGpsActive ? "on" : ""}`}>
@@ -1106,7 +1115,7 @@ export function CommunityHub({
                     <Clock size={12} /> Live · {liveTimeText}
                   </>
                 ) : (
-                  "GPS-only · Approval required"
+                  "GPS-only"
                 )}
               </span>
             </div>
@@ -1240,12 +1249,12 @@ export function CommunityHub({
                   <Radio size={17} /> Live Street Pulse &amp; Intensity
                 </span>
                 <span className={`ch-live-badge ${reportPulseShared ? "on" : ""}`}>
-                  {reportPulseShared ? "● Reported · No limit" : "Report · No time limit"}
+                  {reportPulseShared ? "● Reported" : "Street Pulse"}
                 </span>
               </div>
               <p className="ch-muted">
-                Report street intensity for any place (permanent report sharing with no time
-                limit). Crowd &amp; dark-stretch posts carry a 2-hour cooldown per spot.
+                Share street intensity observations for any place. Crowd &amp;
+                dark-stretch posts carry a 2-hour cooldown per spot.
               </p>
 
               <div className="ch-share-controls">
@@ -1344,24 +1353,29 @@ export function CommunityHub({
               </div>
 
               <div className="ch-density-strip">
-                {areaDensity.map(([area, score]) => (
-                  <div key={area}>
-                    <strong>{area}</strong>
-                    <small>Intensity {score}</small>
+                {areaDensity.length > 0 ? (
+                  areaDensity.map(([area, score]) => (
+                    <div key={area}>
+                      <strong>{area}</strong>
+                      <small>Intensity {score}</small>
+                    </div>
+                  ))
+                ) : (
+                  <div style={{ gridColumn: "1 / -1", justifyContent: "center", color: "#93a8a2" }}>
+                    No live reports yet — reported areas will appear here.
                   </div>
-                ))}
+                )}
               </div>
             </div>
           </div>
 
-          {/* RIGHT: PERMANENT STREET FEED, SEARCH & QUICK SAFETY PINGS */}
+          {/* RIGHT: STREET FEED, SEARCH & QUICK SAFETY PINGS */}
           <div className="ch-right-col">
             <form className="ch-card ch-composer" onSubmit={submitPost}>
               <div className="ch-card-head">
                 <span>
-                  <MessageSquare size={17} /> Post Permanent Street Update
+                  <MessageSquare size={17} /> Post Street Update
                 </span>
-                <small className="ch-perm-badge">Saved permanently · no expiry</small>
               </div>
 
               <div className="ch-quick-pings">
@@ -1416,7 +1430,7 @@ export function CommunityHub({
               />
 
               <button type="submit" className="primary" disabled={!newPostText.trim()}>
-                <Send size={14} /> Publish permanently
+                <Send size={14} /> Publish update
               </button>
               {cooldownError && (
                 <div className="ch-expired-notice">{cooldownError}</div>

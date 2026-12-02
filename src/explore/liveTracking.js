@@ -3,17 +3,21 @@ import { supabase } from "../supabase.js";
 const TRACK_STORAGE_PREFIX = "wayora_live_track_";
 const SESSION_ID_KEY = "wayora_safety_session_id";
 
-export function getOrCreateSafetySessionId() {
-  if (typeof localStorage === "undefined") return `ws-${Date.now().toString(36)}`;
+export function getOrCreateSafetySessionId(userId = "") {
+  const cleanUid = String(userId || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8);
+  const storageKey = cleanUid ? `${SESSION_ID_KEY}_${cleanUid}` : SESSION_ID_KEY;
+  if (typeof localStorage === "undefined") {
+    return `ws-${cleanUid || "guest"}-${Date.now().toString(36)}`;
+  }
   try {
-    let sid = localStorage.getItem(SESSION_ID_KEY);
+    let sid = localStorage.getItem(storageKey);
     if (!sid || sid.length < 6) {
-      sid = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-      localStorage.setItem(SESSION_ID_KEY, sid);
+      sid = `ws-${cleanUid ? `${cleanUid}-` : ""}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      localStorage.setItem(storageKey, sid);
     }
     return sid;
   } catch {
-    return `ws-${Date.now().toString(36)}`;
+    return `ws-${cleanUid || "guest"}-${Date.now().toString(36)}`;
   }
 }
 

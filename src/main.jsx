@@ -310,7 +310,11 @@ function App() {
         </React.Suspense>
       ) : isSafety ? (
         <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
-          <SafetyGuard user={user} sharedProfile={profile} />
+          <SafetyGuard
+            user={user}
+            sharedProfile={profile}
+            onSignIn={() => signWithGoogle("/safety")}
+          />
         </React.Suspense>
       ) : isTrack ? (
         <React.Suspense fallback={<p>Connecting live map tracker…</p>}>

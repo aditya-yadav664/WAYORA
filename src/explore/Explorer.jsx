@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import along from "@turf/along";
+import nearest from "@turf/nearest-point-on-line";
 import RouteInsightsModal from "./RouteInsightsModal";
 import { DeparturePicker } from "./DeparturePicker";
 import { LiveNavHUD } from "./LiveNavHUD";
@@ -221,6 +222,7 @@ export default function Explorer({ user, login }) {
   function stopNavigation() {
     rerouteAbortRef.current?.abort();
     navSpeakerRef.current?.destroy();
+    originalNavRouteRef.current = null;
     setNavActive(false);
     setSimActive(false);
     setSimPlaying(false);
@@ -839,10 +841,14 @@ export default function Explorer({ user, login }) {
   const guardianLastAlertRef = useRef(0);
   const guardianSendingRef = useRef(false);
   const liveBroadcasterRef = useRef(null);
-  const safetySessionId = useMemo(() => getOrCreateSafetySessionId(), []);
+  const originalNavRouteRef = useRef(null);
+  const safetySessionId = useMemo(
+    () => (user?.id ? getOrCreateSafetySessionId(user.id) : ""),
+    [user?.id],
+  );
 
   useEffect(() => {
-    if (!navActive || !r) {
+    if (!navActive || !r || !user?.id || !safetySessionId) {
       liveBroadcasterRef.current?.stop();
       liveBroadcasterRef.current = null;
       return;
@@ -853,23 +859,39 @@ export default function Explorer({ user, login }) {
       broadcaster.stop();
       liveBroadcasterRef.current = null;
     };
-  }, [navActive, r, safetySessionId]);
+  }, [navActive, r, user?.id, safetySessionId]);
 
   useEffect(() => {
-    if (!navActive || !r || !navProgress || simActive) {
+    if (!user?.id || !navActive || !r || !navProgress || simActive) {
       guardianDriftTicksRef.current = 0;
       return;
     }
-    const cfg = loadSafetyConfig();
+    const cfg = loadSafetyConfig(user.id);
     const liveCoords = activeNavSample?.coords || position?.coords;
+    const origRoute = originalNavRouteRef.current || r;
+    // Measure drift strictly from the original planned route, even if the map rerouted
+    let originalDriftM = navProgress.offRouteMetres;
+    if (origRoute?.line && Array.isArray(liveCoords) && liveCoords.length >= 2) {
+      try {
+        originalDriftM = Math.round(
+          nearest(origRoute.line, {
+            type: "Point",
+            coordinates: liveCoords,
+          }).properties.dist * 1000,
+        );
+      } catch {
+        originalDriftM = navProgress.offRouteMetres;
+      }
+    }
+
     if (cfg.enabled && cfg.includeLiveLocation && liveCoords) {
       liveBroadcasterRef.current?.push({
         travelerName:
           user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter",
         destinationLabel: to.label || "Planned destination",
         coords: liveCoords,
-        routeCoords: r.line?.coordinates,
-        offRouteMetres: navProgress.offRouteMetres,
+        routeCoords: origRoute.line?.coordinates,
+        offRouteMetres: originalDriftM,
         thresholdMeters: cfg.deviationMeters,
         speedMs: activeNavSample?.speed,
         accuracyM: activeNavSample?.accuracy,
@@ -877,7 +899,7 @@ export default function Explorer({ user, login }) {
     }
 
     const verdict = shouldTriggerDeviationAlert(
-      navProgress.offRouteMetres,
+      originalDriftM,
       cfg,
       guardianLastAlertRef.current,
     );
@@ -896,17 +918,18 @@ export default function Explorer({ user, login }) {
       user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter";
     sendBrevoDeviationAlert({
       config: cfg,
+      userId: user.id,
       travelerName,
       destinationLabel: to.label || "Planned destination",
-      plannedRouteLabel: `Route ${String.fromCharCode(65 + Math.max(0, routes.findIndex((x) => x.id === r.id)))} (${mode})`,
+      plannedRouteLabel: origRoute.label || `Original Route (${mode})`,
       coords: liveCoords,
-      offRouteMetres: navProgress.offRouteMetres,
+      offRouteMetres: originalDriftM,
       accuracyM: activeNavSample?.accuracy,
       sessionId: safetySessionId,
     })
       .then(() => {
         setGeo(
-          `Guardian Shield alerted ${cfg.guardianName || cfg.guardianEmail} (${navProgress.offRouteMetres} m off route)`,
+          `Guardian alerted ${cfg.guardianName || cfg.guardianEmail} (${originalDriftM} m from original route)`,
         );
       })
       .catch(() => {})
@@ -924,6 +947,7 @@ export default function Explorer({ user, login }) {
     routes,
     mode,
     user,
+    safetySessionId,
   ]);
 
   async function resolveLiveGps({ forceRefresh = false } = {}) {
@@ -1524,6 +1548,11 @@ export default function Explorer({ user, login }) {
 
   function startNavigation(targetRoute = r) {
     if (!targetRoute) return;
+    originalNavRouteRef.current = {
+      id: targetRoute.id,
+      line: targetRoute.line,
+      label: `Route ${String.fromCharCode(65 + Math.max(0, routes.findIndex((x) => x.id === targetRoute.id)))} (${mode})`,
+    };
     if (targetRoute.id !== selected) select(targetRoute.id);
     setSegment(null);
     openDiscovery(null);
