@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Bike,
+  Bus,
   Car,
   Cctv,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   Route,
   ShieldCheck,
   Store,
+  TrainFront,
   Users,
 } from "lucide-react";
 import "./demo-landing.css";
@@ -28,11 +30,16 @@ const ROUTES = {
     id: "a",
     label: "Route A · Fastest Exit",
     tag: "Shorter ETA · Quiet stretch",
-    eta: { walk: 21, bike: 9, drive: 8 },
+    eta: { walk: 21, bike: 9, drive: 8, bus: 18 },
     km: "1.7 km",
-    score: { walk: "42–55", bike: "54–66", drive: "54–66" },
+    score: { walk: "42–55", bike: "54–66", drive: "54–66", bus: "58–69" },
     confidence: "Partial",
-    openPlaces: { walk: "14 open / 62 known", bike: "14 open / 62 known", drive: "14 open / 62 known" },
+    openPlaces: {
+      walk: "14 open / 62 known",
+      bike: "14 open / 62 known",
+      drive: "14 open / 62 known",
+      bus: "14 open · BMTC 314-FA",
+    },
     maxGap: "540 m quiet gap",
     cameras: "2 cameras · 1 of 4 sections",
     activity: "Moderate -> Quiet after 9 PM",
@@ -49,11 +56,16 @@ const ROUTES = {
     id: "b",
     label: "Route B · Active Main Corridor",
     tag: "Recommended · More open shops",
-    eta: { walk: 24, bike: 10, drive: 9 },
+    eta: { walk: 24, bike: 10, drive: 9, bus: 14 },
     km: "1.9 km",
-    score: { walk: "76–84", bike: "80–88", drive: "80–88" },
+    score: { walk: "76–84", bike: "80–88", drive: "80–88", bus: "81–89" },
     confidence: "Known",
-    openPlaces: { walk: "46 open / 58 known", bike: "46 open / 58 known", drive: "46 open / 58 known" },
+    openPlaces: {
+      walk: "46 open / 58 known",
+      bike: "46 open / 58 known",
+      drive: "46 open / 58 known",
+      bus: "46 open · Bus + Metro",
+    },
     maxGap: "165 m max gap",
     cameras: "9 cameras · 4 of 4 sections",
     activity: "High Activity along 100 Ft Rd",
@@ -70,11 +82,16 @@ const ROUTES = {
     id: "custom",
     label: "Custom · Prefer Road (V1)",
     tag: "Picked on map · Scored live",
-    eta: { walk: 25, bike: 11, drive: 10 },
+    eta: { walk: 25, bike: 11, drive: 10, bus: 16 },
     km: "2.0 km",
-    score: { walk: "79–87", bike: "77–85", drive: "77–85" },
+    score: { walk: "79–87", bike: "77–85", drive: "77–85", bus: "78–86" },
     confidence: "Known",
-    openPlaces: { walk: "51 open / 60 known", bike: "51 open / 60 known", drive: "51 open / 60 known" },
+    openPlaces: {
+      walk: "51 open / 60 known",
+      bike: "51 open / 60 known",
+      drive: "51 open / 60 known",
+      bus: "51 open · Nearest Stop",
+    },
     maxGap: "140 m max gap",
     cameras: "8 cameras · 3 of 4 sections",
     activity: "Very Active · Commercial market",
@@ -93,6 +110,7 @@ const MODES = [
   { id: "walk", label: "Walking", Icon: Footprints },
   { id: "bike", label: "2-Wheeler", Icon: Bike },
   { id: "drive", label: "Car", Icon: Car },
+  { id: "bus", label: "Bus / Metro", Icon: Bus },
 ];
 
 const SHOPS = [
@@ -355,6 +373,248 @@ function DemoRoutePreview() {
   );
 }
 
+const TRANSIT_DEMOS = {
+  combo: {
+    id: "combo",
+    title: "Metro + BMTC Bus Combo",
+    badge: "Highest bus frequency interchange · 44 min",
+    corridor: "GM Palya → Indiranagar Metro → Mysore Road Metro → PES University",
+    waitSummary: "Next BMTC 314-FA / 314-D / 201 in 3 min",
+    lateNightNote:
+      "Detects BMRCL & BMTC closing windows after 11:05 PM IST and suggests 2-Wheeler / Car alternatives.",
+    steps: [
+      {
+        kind: "walk",
+        title: "Dotted Walk · 290 m to Nearest Stop",
+        detail: "Takes nearest BMTC boarding point (Malleshpalya), not distant feeder stops.",
+      },
+      {
+        kind: "bus",
+        title: "Feeder BMTC 314-FA / 314-D -> Indiranagar",
+        detail: "Combines parallel BMTC routes at the same stop for shortest wait time.",
+      },
+      {
+        kind: "metro",
+        title: "Namma Metro Purple Line (12 stops)",
+        detail: "Prioritizes Mysore Road exit based on 50+ connecting buses to destination.",
+      },
+      {
+        kind: "walk",
+        title: "Final Bus + Dotted Walk · 210 m",
+        detail: "Street activity scored outside metro tunnel segments for real road accuracy.",
+      },
+    ],
+  },
+  busOnly: {
+    id: "busOnly",
+    title: "Direct BMTC Bus Only",
+    badge: "Zero metro transfer · Nearest stop priority",
+    corridor: "Malleshpalya -> HAL Main Rd -> Domlur Flyover",
+    waitSummary: "Next bus in 4 min · 6 parallel BMTC lines",
+    lateNightNote:
+      "Scores 100% along surface main roads at your exact IST bus passing time.",
+    steps: [
+      {
+        kind: "walk",
+        title: "Dotted Walk · 240 m",
+        detail: "Shown on map as dotted walking path to differentiate from riding legs.",
+      },
+      {
+        kind: "bus",
+        title: "BMTC 314-FA / 314-P / 335E Corridor",
+        detail: "Groups all buses serving your corridor instead of locking onto one bus.",
+      },
+      {
+        kind: "walk",
+        title: "Dotted Walk · 180 m to Destination",
+        detail: "Evaluates open shops, clinics, and gap length on final approach.",
+      },
+    ],
+  },
+};
+
+function BusMetroDemoSection() {
+  const [tab, setTab] = useState("combo");
+  const active = TRANSIT_DEMOS[tab];
+
+  return (
+    <section id="transit-demo" className="wrap dl-section">
+      <div className="dl-transit-panel">
+        <div className="dl-transit-head">
+          <div>
+            <div className="kicker">Multimodal Transit Preview</div>
+            <h2>BMTC Bus &amp; Namma Metro — built into one live planner.</h2>
+            <p className="dl-sub">
+              Compare <strong>Metro + Bus</strong> and <strong>Bus Only</strong> sections,
+              spot <strong>dotted walking segments</strong> to your nearest bus stand, check
+              pooled waiting times across all corridor buses, and get{" "}
+              <strong>late-night closing warnings</strong> automatically.
+            </p>
+          </div>
+          <div className="dl-transit-tabs" role="tablist" aria-label="Transit mode preview">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "combo"}
+              onClick={() => setTab("combo")}
+            >
+              <TrainFront size={15} /> Metro + Bus
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "busOnly"}
+              onClick={() => setTab("busOnly")}
+            >
+              <Bus size={15} /> Bus Only
+            </button>
+          </div>
+        </div>
+
+        <div className="dl-transit-layout">
+          <div className="dl-transit-svg-card">
+            <div className="dl-transit-card-bar">
+              <strong>{active.corridor}</strong>
+              <span>{active.badge}</span>
+            </div>
+
+            <svg
+              viewBox="0 0 580 185"
+              className="dl-transit-svg"
+              role="img"
+              aria-label={`Multimodal schematic showing ${active.title}`}
+            >
+              <rect width="580" height="185" rx="12" fill="#0b1215" />
+              {/* Walk leg 1 (dotted) */}
+              <path
+                d="M42 125 L112 125"
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeDasharray="2 9"
+              />
+              {tab === "combo" ? (
+                <>
+                  {/* Feeder BMTC leg */}
+                  <path
+                    d="M112 125 C155 125, 175 82, 225 82"
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth="6"
+                    strokeLinecap="round"
+                  />
+                  {/* Metro leg */}
+                  <path
+                    d="M225 82 L385 82"
+                    fill="none"
+                    stroke="#a855f7"
+                    strokeWidth="7"
+                    strokeLinecap="round"
+                  />
+                  {/* Final bus */}
+                  <path
+                    d="M385 82 C430 82, 445 125, 480 125"
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth="6"
+                    strokeLinecap="round"
+                  />
+                </>
+              ) : (
+                <path
+                  d="M112 125 C210 65, 370 65, 480 125"
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="6.5"
+                  strokeLinecap="round"
+                />
+              )}
+              {/* Final dotted walk */}
+              <path
+                d="M480 125 L542 125"
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeDasharray="2 9"
+              />
+
+              {/* Nodes */}
+              <circle cx="42" cy="125" r="8" fill="#60d6ca" stroke="#0b1215" strokeWidth="2.5" />
+              <text x="26" y="152" fill="#a7f3d0" fontSize="10" fontFamily="Consolas, monospace">
+                START
+              </text>
+
+              <circle cx="112" cy="125" r="7.5" fill="#f59e0b" stroke="#0b1215" strokeWidth="2" />
+              <text x="82" y="152" fill="#fde68a" fontSize="10" fontFamily="Consolas, monospace">
+                NEAR STOP
+              </text>
+
+              {tab === "combo" && (
+                <>
+                  <circle cx="225" cy="82" r="8" fill="#a855f7" stroke="#0b1215" strokeWidth="2.5" />
+                  <text x="195" y="64" fill="#e9d5ff" fontSize="10" fontFamily="Consolas, monospace">
+                    METRO IN
+                  </text>
+                  <circle cx="385" cy="82" r="8" fill="#a855f7" stroke="#0b1215" strokeWidth="2.5" />
+                  <text x="352" y="64" fill="#e9d5ff" fontSize="10" fontFamily="Consolas, monospace">
+                    HUB EXIT
+                  </text>
+                </>
+              )}
+
+              <circle cx="480" cy="125" r="7.5" fill="#f59e0b" stroke="#0b1215" strokeWidth="2" />
+              <text x="458" y="152" fill="#fde68a" fontSize="10" fontFamily="Consolas, monospace">
+                ALIGHT
+              </text>
+
+              <circle cx="542" cy="125" r="8" fill="#c5f36a" stroke="#0b1215" strokeWidth="2.5" />
+              <text x="526" y="152" fill="#ecfccb" fontSize="10" fontFamily="Consolas, monospace">
+                DEST
+              </text>
+            </svg>
+
+            <div className="dl-transit-foot">
+              <div className="dl-transit-legend">
+                <span>
+                  <i style={{ background: "#38bdf8" }} /> Dotted Walk
+                </span>
+                <span>
+                  <i style={{ background: "#f59e0b" }} /> BMTC Bus
+                </span>
+                {tab === "combo" && (
+                  <span>
+                    <i style={{ background: "#a855f7" }} /> Namma Metro
+                  </span>
+                )}
+              </div>
+              <small className="dl-transit-freq">{active.waitSummary}</small>
+            </div>
+          </div>
+
+          <div className="dl-transit-right">
+            <div className="dl-transit-legs">
+              {active.steps.map((s) => (
+                <div key={s.title} className={`dl-transit-step ${s.kind}`}>
+                  <strong>{s.title}</strong>
+                  <p>{s.detail}</p>
+                </div>
+              ))}
+            </div>
+            <div className="dl-transit-cta-row">
+              <small>{active.lateNightNote}</small>
+              <a className="primary compact" href="/explore">
+                Try Bus &amp; Metro Live <ArrowRight />
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
   const [formulaMode, setFormulaMode] = useState("walk");
   const formulaRows = FORMULA_BY_MODE[formulaMode];
@@ -599,6 +859,8 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
           </div>
         </div>
       </section>
+
+      <BusMetroDemoSection />
 
       {/* HONESTY + COMMUNITY REPORTS */}
       <section id="community" className="dl-band">

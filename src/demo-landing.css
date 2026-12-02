@@ -602,8 +602,187 @@
   line-height: 1.4;
 }
 
+/* BMTC Bus & Namma Metro Demo Section */
+.dl-transit-panel {
+  border-radius: 20px;
+  border: 1px solid #304742;
+  background: linear-gradient(145deg, rgba(16, 26, 29, 0.96), rgba(11, 17, 19, 0.96));
+  padding: 28px;
+  display: grid;
+  gap: 22px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+.dl-transit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.dl-transit-tabs {
+  display: inline-flex;
+  gap: 8px;
+  background: #0c1417;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid #2b3e3a;
+}
+
+.dl-transit-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 15px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.dl-transit-tabs button[aria-selected="true"] {
+  background: #c5f36a;
+  color: #13200f;
+}
+
+.dl-transit-layout {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 22px;
+  align-items: start;
+}
+
+.dl-transit-svg-card {
+  background: #0e1619;
+  border: 1px solid #273835;
+  border-radius: 16px;
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.dl-transit-card-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dl-transit-card-bar strong {
+  font-size: 13.5px;
+  color: #f1f5f9;
+}
+
+.dl-transit-card-bar span {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(197, 243, 106, 0.14);
+  color: #c5f36a;
+  font-weight: 700;
+}
+
+.dl-transit-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.dl-transit-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.dl-transit-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  color: #cbd5e1;
+}
+
+.dl-transit-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dl-transit-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.dl-transit-freq {
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.dl-transit-right {
+  display: grid;
+  gap: 14px;
+}
+
+.dl-transit-legs {
+  display: grid;
+  gap: 9px;
+}
+
+.dl-transit-step {
+  background: #10191d;
+  border: 1px solid #26363a;
+  border-left: 3px solid #38bdf8;
+  border-radius: 10px;
+  padding: 10px 13px;
+}
+
+.dl-transit-step.bus {
+  border-left-color: #f59e0b;
+}
+
+.dl-transit-step.metro {
+  border-left-color: #a855f7;
+}
+
+.dl-transit-step strong {
+  display: block;
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.dl-transit-step p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #9cb0ab;
+  line-height: 1.4;
+}
+
+.dl-transit-cta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+
+.dl-transit-cta-row small {
+  flex: 1;
+  min-width: 200px;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.45;
+}
+
 @media (max-width: 920px) {
-  .comm-showcase {
+  .comm-showcase,
+  .dl-transit-layout {
     grid-template-columns: 1fr;
   }
   .comm-showcase-cards {
