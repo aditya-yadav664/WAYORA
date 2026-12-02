@@ -40,6 +40,7 @@ export default function Atlas({
   login,
   filter,
   position,
+  recenterSeq = 0,
   changeOrigin,
   segment,
   closeSegment,
@@ -70,6 +71,7 @@ export default function Atlas({
   const el = useRef(null),
     mapRef = useRef(null),
     latest = useRef(null),
+    lastRecenterSeqRef = useRef(-1),
     destRef = useRef(destination);
   destRef.current = destination;
   const [activityMode, setActivityMode] = useState("typical"),
@@ -1003,12 +1005,22 @@ export default function Atlas({
         ]),
       );
     }
-    if (!r && !navActive) m.easeTo({ center: position.coords });
+    const shouldRecenter = lastRecenterSeqRef.current !== recenterSeq;
+    if (shouldRecenter) {
+      lastRecenterSeqRef.current = recenterSeq;
+      m.easeTo({
+        center: position.coords,
+        zoom: Math.max(m.getZoom(), 15),
+        duration: 500,
+      });
+    } else if (!r && !navActive) {
+      m.easeTo({ center: position.coords });
+    }
     return () => {
       marker?.remove();
       m.getSource("accuracy")?.setData(fc([]));
     };
-  }, [ready, position, navActive]);
+  }, [ready, position, recenterSeq, navActive]);
   useEffect(() => {
     const m = mapRef.current;
     if (!ready || !m) return;

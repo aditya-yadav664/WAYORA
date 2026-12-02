@@ -106,17 +106,43 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
       : `${(r.turns / (r.distance / 1000)).toFixed(1)} meaningful turns per km.`,
     `${r.transport} retrieved transport facilities listed open at estimated passing time.`,
   ];
+  // Group fine-grained sections into 5 clean 20%-stretch buckets (zero horizontal scroll)
+  const stretchBuckets = useMemo(() => {
+    if (!sections?.length) return [];
+    const buckets = Array.from({ length: 5 }, (_, idx) => ({
+      idx,
+      start: idx * 0.2,
+      end: (idx + 1) * 0.2,
+      open: 0,
+      help: 0,
+      places: [],
+      coords: [],
+      firstSection: null,
+    }));
+    for (const s of sections) {
+      const bIdx = Math.min(4, Math.floor(((s.start + s.end) / 2) * 5));
+      const b = buckets[bIdx];
+      if (!b.firstSection) b.firstSection = s;
+      b.open += s.open || 0;
+      b.help += (s.places || []).filter((p) =>
+        ["clinic", "hospital", "support"].includes(p.group),
+      ).length;
+      b.places.push(...(s.places || []));
+      if (s.coords?.length) b.coords.push(...s.coords);
+    }
+    return buckets.filter((b) => b.firstSection);
+  }, [sections]);
+
   return (
     <section className="route-overview">
-      <div className="kicker">Your route overview</div>
+      <div className="kicker">Chosen route summary</div>
       <div className="overview-head">
         <div>
           <h3>
             {Math.ceil(r.time / 60)} min <span>· {km(r.distance)}</span>
           </h3>
-          <p>Arrival {clock(r.start + r.time * 1000)} IST</p>
           <p>
-            {r.places.length} places · {r.known.length} evaluable schedules
+            Arrives {clock(r.start + r.time * 1000)} IST · {r.known.length}/{r.places.length} schedules
           </p>
         </div>
         <div
@@ -152,7 +178,8 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
       </div>
       {r.scoreBand && (
         <div className="overview-tier-pill" data-band={displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low"}>
-          {r.scoreBand} · {r.raw.toFixed(1)} / {r.possible || 0} assessed pts ({r.maxPoints || 90} max)
+          {r.scoreBand} · {r.raw.toFixed(1)} / {r.possible || 0} pts ({r.maxPoints || 90} max)
+          {r.metroExcludedKm > 0 ? ` · Excl. ${r.metroExcludedKm} km Metro rail` : ""}
         </div>
       )}
       {Array.isArray(r.components) && r.components.some((c) => c.max > 0) && (
@@ -183,86 +210,50 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
             })}
         </div>
       )}
-      <small>
-        Route Activity Estimate. An estimate based on available street-level
-        activity indicators. It is not a personal-safety rating or a guarantee.
-      </small>
-      <div className="metric-grid">
-        {factors.map(([name, icon], i) => (
-          <div key={name}>
-            <span aria-hidden="true">{icon}</span>
-            <strong>{values[i]}</strong>
-            <small>{name}</small>
-          </div>
-        ))}
-      </div>
-      <div className="kicker">In plain words</div>
-      <p>
-        {r.failed
-          ? "Place discovery failed for this route."
-          : r.places.length
-            ? `${r.open.length} retrieved places are listed open at the estimated passing time. ${missing} have no published schedule.`
-            : "The source returned no places for this corridor."}{" "}
-        {r.issues.length ? "Some categories are incomplete." : ""}{" "}
-        {comparesRoads
-          ? "This option has more major-road coverage than the next listed alternative."
-          : ""}
-      </p>
-      <div className="kicker">Route activity profile</div>
-      <div className="profile-strip">
-        {sections.map((section, i) => {
-          const { start, end, places, coords, open } = section;
-          return (
-            <button
-              key={i}
-              onClick={() =>
-                onSegment({
-                  start,
-                  end,
-                  places,
-                  open,
-                  reports: reports.filter((report) => {
-                    const snap = nearest(r.line, [
-                      report.longitude,
-                      report.latitude,
-                    ]).properties;
-                    return (
-                      snap.dist <= 0.12 &&
-                      Math.min(
-                        sections.length - 1,
-                        Math.floor((snap.location / r.km) * sections.length),
-                      ) === i
-                    );
-                  }),
-                  coords,
-                  geometry: section.geometry,
-                })
-              }
-            >
-              <strong>{r.failed ? "—" : open}</strong>
-              <span aria-hidden="true">
-                ✚{" "}
-                {
-                  places.filter((p) =>
-                    ["clinic", "hospital", "support"].includes(p.group),
-                  ).length
+      {stretchBuckets.length > 0 && (
+        <>
+          <div className="kicker" style={{ marginTop: 10 }}>Activity by stretch</div>
+          <div className="profile-strip clean-5">
+            {stretchBuckets.map((b) => (
+              <button
+                key={b.idx}
+                type="button"
+                title={`Inspect ${Math.round(b.start * 100)}–${Math.round(b.end * 100)}% stretch on map`}
+                onClick={() =>
+                  onSegment({
+                    start: b.start,
+                    end: b.end,
+                    places: b.places,
+                    open: b.open,
+                    reports: reports.filter((report) => {
+                      const snap = nearest(r.line, [
+                        report.longitude,
+                        report.latitude,
+                      ]).properties;
+                      return (
+                        snap.dist <= 0.12 &&
+                        snap.location / r.km >= b.start &&
+                        snap.location / r.km <= b.end
+                      );
+                    }),
+                    coords: b.coords.length >= 2 ? b.coords : b.firstSection.coords,
+                    geometry: b.firstSection.geometry,
+                  })
                 }
-              </span>
-              <small>
-                {Math.round(start * 100)}–{Math.round(end * 100)}%
-              </small>
-            </button>
-          );
-        })}
-      </div>
-      <small>Start → Destination · listed-open places by route section</small>
-      <details>
-        <summary>Explore the data · Why this score?</summary>
+              >
+                <strong>{r.failed ? "—" : b.open}</strong>
+                <span aria-hidden="true">✚ {b.help}</span>
+                <small>{Math.round(b.start * 100)}–{Math.round(b.end * 100)}%</small>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <details className="overview-details-accordion">
+        <summary>Data breakdown &amp; factor notes</summary>
         <p>
-          {r.raw.toFixed(1)} points across {r.possible} assessable points of 90.{" "}
-          {closed} listed closed · {missing} missing schedules ·{" "}
-          {r.places.length - r.known.length - missing} schedules could not be
-          evaluated.
+          {r.raw.toFixed(1)} / {r.possible} pts assessed · {closed} closed · {missing} missing hours.
+          {comparesRoads ? " Higher major-road share than next option." : ""}
         </p>
         {factors.map(([name, icon, description], i) => {
           const c = r.components[i];
@@ -270,7 +261,7 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
             <details key={name}>
               <summary>
                 <span title={description}>
-                  {icon} {name} ⓘ
+                  {icon} {name}
                 </span>{" "}
                 · {values[i]}
               </summary>
@@ -287,7 +278,6 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
                   </p>
                 </>
               )}
-              <small>OpenStreetMap / Geoapify</small>
             </details>
           );
         })}

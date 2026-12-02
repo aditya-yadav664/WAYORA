@@ -173,6 +173,7 @@ export default function Explorer({ user, login }) {
   const [suggesting, setSuggesting] = useState(false);
   const [width, setWidth] = useState(300),
     [position, setPosition] = useState(null),
+    [recenterSeq, setRecenterSeq] = useState(0),
     [geo, setGeo] = useState(""),
     [segment, setSegment] = useState(null),
     [pages, setPages] = useState(6);
@@ -327,33 +328,133 @@ export default function Explorer({ user, login }) {
     },
     [],
   );
-  async function scoreCandidate(r, nextWidth, nextPages, start, signal, onFastLocal) {
+  function analyseStreetAware(routeObj, dataObj, startMs) {
+    if (routeObj.streetDistance > 0 && Array.isArray(routeObj.streetSubRoutes) && routeObj.streetSubRoutes.length > 0) {
+      const analysed = analyse(
+        { ...routeObj, distance: routeObj.streetDistance, km: routeObj.streetDistance / 1000 },
+        dataObj,
+        startMs,
+      );
+      return {
+        ...analysed,
+        distance: routeObj.distance,
+        km: routeObj.km,
+        line: routeObj.line,
+        time: routeObj.time,
+        streetSubRoutes: routeObj.streetSubRoutes,
+        streetDistance: routeObj.streetDistance,
+        metroExcludedKm: routeObj.metroExcludedKm,
+      };
+    }
+    return analyse(routeObj, dataObj, startMs);
+  }
+
+  async function scoreSingleTarget(targetRoute, nextWidth, nextPages, signal, onQuickLocal) {
     const [catalogRows, localOvertureRows] = await Promise.all([
-      fetchCatalogAlongRoute(r, nextWidth, signal).catch(() => []),
-      fetchLocalOvertureAlongRoute(r, nextWidth, signal).catch(() => []),
+      fetchCatalogAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
+      fetchLocalOvertureAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
     ]);
     const catalogPlaces = mergeCatalogPlaces(catalogRows, localOvertureRows);
-
-    if (onFastLocal && catalogPlaces.length > 0 && !signal.aborted) {
-      const quick = analyse(
-        r,
-        { places: catalogPlaces, failed: false, unavailable: [], issues: [] },
-        start,
-      );
-      onFastLocal({ ...quick, scoringPending: true });
+    if (onQuickLocal && catalogPlaces.length > 0 && !signal.aborted) {
+      onQuickLocal(catalogPlaces);
     }
-
     const [osmData, googleRaw] = await Promise.all([
-      corridor(r, signal, nextWidth, nextPages),
-      discoverGooglePlacesAlongRoute(r, nextWidth, signal).catch(() => []),
+      corridor(targetRoute, signal, nextWidth, nextPages),
+      discoverGooglePlacesAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
     ]);
     const basePlaces = mergeCatalogPlaces(osmData.places, catalogPlaces);
     const allMerged = mergeGoogleIntoPlaces(
       basePlaces,
       googleRaw,
-      r,
+      targetRoute,
       nextWidth,
     ).filter((p) => p.metres <= nextWidth);
+    return { osmData, allMerged };
+  }
+
+  async function scoreCandidate(r, nextWidth, nextPages, start, signal, onFastLocal) {
+    // For Bus + Metro routes, evaluate street POIs, gaps, roads & turns ONLY along street legs
+    if (Array.isArray(r.streetSubRoutes) && r.streetSubRoutes.length > 0 && r.streetDistance > 0) {
+      const totalStreetDist = r.streetDistance;
+      let accDist = 0;
+      const legOffsets = r.streetSubRoutes.map((sub) => {
+        const startM = accDist;
+        accDist += sub.distance;
+        return { sub, startM };
+      });
+      const quickBucket = [];
+      const legResults = await Promise.all(
+        legOffsets.map(({ sub, startM }) =>
+          scoreSingleTarget(sub, nextWidth, Math.min(nextPages, 3), signal, (localList) => {
+            for (const p of localList) {
+              quickBucket.push({
+                ...p,
+                progress: (startM + (p.progress || 0) * sub.distance) / totalStreetDist,
+              });
+            }
+            if (onFastLocal && quickBucket.length > 0 && !signal.aborted) {
+              onFastLocal({
+                ...analyseStreetAware(
+                  r,
+                  { places: quickBucket, failed: false, unavailable: [], issues: [] },
+                  start,
+                ),
+                scoringPending: true,
+              });
+            }
+          }),
+        ),
+      );
+      const mergedPlaces = [];
+      const seenIds = new Set();
+      let failedAll = true;
+      const unavailSet = new Set();
+      for (let i = 0; i < legResults.length; i++) {
+        const { osmData, allMerged } = legResults[i];
+        const { sub, startM } = legOffsets[i];
+        if (!osmData.failed) failedAll = false;
+        (osmData.unavailable || []).forEach((u) => unavailSet.add(u));
+        for (const p of allMerged) {
+          if (seenIds.has(p.id)) continue;
+          seenIds.add(p.id);
+          mergedPlaces.push({
+            ...p,
+            progress: Math.max(0, Math.min(1, (startM + (p.progress || 0) * sub.distance) / totalStreetDist)),
+          });
+        }
+      }
+      return {
+        ...analyseStreetAware(
+          r,
+          {
+            places: mergedPlaces,
+            failed: failedAll,
+            unavailable: [...unavailSet],
+            issues: [],
+            coverage: legResults[0]?.osmData?.coverage || [],
+          },
+          start,
+        ),
+        scoringPending: false,
+      };
+    }
+
+    const { osmData, allMerged } = await scoreSingleTarget(
+      r,
+      nextWidth,
+      nextPages,
+      signal,
+      (catalogPlaces) => {
+        if (onFastLocal && catalogPlaces.length > 0 && !signal.aborted) {
+          const quick = analyseStreetAware(
+            r,
+            { places: catalogPlaces, failed: false, unavailable: [], issues: [] },
+            start,
+          );
+          onFastLocal({ ...quick, scoringPending: true });
+        }
+      },
+    );
     // Keep very long routes (20-45 km) responsive while preserving every critical/help/open indicator
     let mergedPlaces = allMerged;
     if (allMerged.length > 3000) {
@@ -374,7 +475,7 @@ export default function Explorer({ user, login }) {
       const step = Math.max(1, Math.ceil(extra.length / remSlots));
       mergedPlaces = [...keep, ...extra.filter((_, i) => i % step === 0).slice(0, remSlots)];
     }
-    return { ...analyse(r, { ...osmData, places: mergedPlaces }, start), scoringPending: false };
+    return { ...analyseStreetAware(r, { ...osmData, places: mergedPlaces }, start), scoringPending: false };
   }
 
   function startBackgroundEnrichment(routeList) {
@@ -393,7 +494,7 @@ export default function Explorer({ user, login }) {
           const updatedPlaces = r.places.map((p) =>
             updates.has(p.id) ? { ...p, googleData: updates.get(p.id) } : p,
           );
-          return analyse(
+          return analyseStreetAware(
             r,
             {
               places: updatedPlaces,
@@ -490,7 +591,7 @@ export default function Explorer({ user, login }) {
       const result = await candidates(a.coords, b.coords, nextMode, c.signal, (firstRaw) => {
         if (c.signal.aborted) return;
         const firstCard = {
-          ...analyse(firstRaw, { places: [], failed: false, unavailable: [], issues: [] }, start),
+          ...analyseStreetAware(firstRaw, { places: [], failed: false, unavailable: [], issues: [] }, start),
           scoringPending: true,
         };
         streamedFirstId = firstCard.id;
@@ -502,7 +603,7 @@ export default function Explorer({ user, login }) {
 
       // Phase 1: Show all route polylines & ETAs immediately before POI scoring starts
       const out = result.routes.map((r) => ({
-        ...analyse(r, { places: [], failed: false, unavailable: [], issues: [] }, start),
+        ...analyseStreetAware(r, { places: [], failed: false, unavailable: [], issues: [] }, start),
         scoringPending: true,
       }));
       setRoutes(out);
@@ -559,7 +660,7 @@ export default function Explorer({ user, login }) {
       if (!c.signal.aborted) work(false);
     }
   }
-  function locate() {
+  function locate(explicitUserAction = false) {
     reverseRequest.current?.abort();
     if (locateWatchRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(locateWatchRef.current);
@@ -567,12 +668,18 @@ export default function Explorer({ user, login }) {
     }
     clearTimeout(locateTimerRef.current);
     const id = ++locateId.current;
-    setGeo("Locking high-precision GPS…");
-    const failed = () => {
-      if (id === locateId.current)
+    setGeo("Detecting your location…");
+    const failed = (err) => {
+      if (id !== locateId.current) return;
+      if (err?.code === 1) {
+        setGeo(
+          "Location permission blocked in browser. Allow location access or enter your starting point.",
+        );
+      } else {
         setGeo(
           "We couldn't access your current location. Enter your starting point instead.",
         );
+      }
     };
     if (!window.isSecureContext || !navigator.geolocation) {
       failed();
@@ -598,8 +705,8 @@ export default function Explorer({ user, login }) {
         if (!bestFix) failed();
         return;
       }
-      const acc = result.coords.accuracy || 50;
-      if (bestFix && acc > bestFix.accuracy * 1.4 && acc > 25) return;
+      const acc = result.coords.accuracy || 60;
+      if (bestFix && acc > bestFix.accuracy * 1.4 && acc > 30) return;
       bestFix = {
         coords,
         accuracy: acc,
@@ -607,54 +714,85 @@ export default function Explorer({ user, login }) {
       };
       if (!appliedInitial) {
         appliedInitial = true;
-        controller.current?.abort();
-        setRoutes([]);
-        work(false);
-        pick("");
+        if (explicitUserAction) {
+          controller.current?.abort();
+          setRoutes([]);
+          work(false);
+          pick("");
+        }
+        setRecenterSeq((n) => n + 1);
       }
       setPosition(bestFix);
       setFrom((curr) => ({
-        label: curr.coords ? curr.label : "Your current location",
-        coords,
+        label: explicitUserAction || !curr.coords ? "Your current location" : curr.label,
+        coords: explicitUserAction || !curr.coords ? coords : curr.coords,
       }));
       setGeo(
-        acc <= 20
+        acc <= 25
           ? `GPS locked (±${Math.round(acc)} m)`
-          : `Refining GPS (±${Math.round(acc)} m)…`,
+          : `Refining location (±${Math.round(acc)} m)…`,
       );
-      if (acc <= 18) {
+      if (acc <= 22) {
         finishBurst();
         setGeo("");
       }
-      if (!reverseDone || acc <= 20) {
+      if (!reverseDone || acc <= 22) {
         reverseDone = true;
         try {
           reverseRequest.current?.abort();
           const request = new AbortController();
           reverseRequest.current = request;
           const label = await reverse(coords, request.signal);
-          if (id === locateId.current && label) setFrom({ label, coords });
+          if (id === locateId.current && label) {
+            setFrom((curr) =>
+              explicitUserAction || !curr.coords || curr.label === "Your current location"
+                ? { label, coords }
+                : curr,
+            );
+          }
         } catch {
           /* Coordinate remains usable. */
         }
       }
     };
 
+    // Immediate coarse/cached network position fix (works fast indoors & on desktops)
+    navigator.geolocation.getCurrentPosition(
+      applyFix,
+      () => {},
+      { enableHighAccuracy: false, maximumAge: 180000, timeout: 6000 },
+    );
+
     locateWatchRef.current = navigator.geolocation.watchPosition(
       applyFix,
-      () => {
-        if (!bestFix) failed();
-        finishBurst();
+      (watchErr) => {
+        if (bestFix) {
+          finishBurst();
+          setGeo("");
+          return;
+        }
+        // Fallback to relaxed Wi-Fi/OS positioning if high-accuracy GPS unavailable
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            applyFix(pos);
+            finishBurst();
+          },
+          (fbErr) => {
+            if (!bestFix) failed(fbErr || watchErr);
+            finishBurst();
+          },
+          { enableHighAccuracy: false, maximumAge: 600000, timeout: 8000 },
+        );
       },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 12000 },
     );
     locateTimerRef.current = setTimeout(() => {
       finishBurst();
       if (id === locateId.current && bestFix) setGeo("");
-    }, 4500);
+    }, 9000);
   }
   useEffect(() => {
-    locate();
+    locate(false);
   }, []);
   const r = routes.find((x) => x.id === selected),
     poi = r?.places.find((p) => p.id === place);
@@ -1631,7 +1769,7 @@ export default function Explorer({ user, login }) {
             </button>
           </div>
           <div className="journey-quick-actions">
-            <button type="button" className="journey-chip-btn" onClick={locate}>
+            <button type="button" className="journey-chip-btn" onClick={() => locate(true)}>
               <LocateFixed size={12} /> Use my location
             </button>
             <button
@@ -1689,11 +1827,11 @@ export default function Explorer({ user, login }) {
           {geo && (
             <p role="status">
               {geo}{" "}
-              {geo.startsWith("We") && (
-                <button type="button" className="locate" onClick={locate}>
+              {geo.startsWith("We") || geo.startsWith("Location permission") ? (
+                <button type="button" className="locate" onClick={() => locate(true)}>
                   Try again
                 </button>
-              )}
+              ) : null}
             </p>
           )}
           <fieldset className="travel-modes">
@@ -1772,10 +1910,12 @@ export default function Explorer({ user, login }) {
               );
           const scoreBandAttr =
             displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
+          const shortBand =
+            displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
           const scoreLabel =
             x.score === null
               ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
-              : `${x.score}/100 · ${x.scoreBand || "Score"}`;
+              : `${x.score}/100 · ${shortBand}`;
           return (
             <button
               className="route-card"
@@ -1789,9 +1929,8 @@ export default function Explorer({ user, login }) {
               }}
             >
               <div className="route-card-top">
-                <strong>
-                  Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)}{" "}
-                  min
+                <strong className="route-card-title">
+                  Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
                 </strong>
                 <span className="route-score-pill" data-band={scoreBandAttr}>
                   {x.scoringPending
@@ -1806,9 +1945,8 @@ export default function Explorer({ user, login }) {
                   {(x.distance / 1000).toFixed(2)} km
                 </span>
                 {x.busMeta ? (
-                  <span className="route-badge active">
-                    {x.busMeta.isMetroCombo ? "Bus + Metro " : "BMTC "}
-                    {x.busMeta.routeNos.join(" → ")}
+                  <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
+                    {x.busMeta.isMetroCombo ? "Metro + Bus" : `BMTC ${x.busMeta.routeNos.join(" → ")}`}
                   </span>
                 ) : (
                   <span
@@ -1818,52 +1956,84 @@ export default function Explorer({ user, login }) {
                   </span>
                 )}
                 {isFastest && <span className="route-badge fastest">Fastest</span>}
-                {isTopActivity && !x.busMeta && (
-                  <span className="route-badge active">Higher activity</span>
+                {isTopActivity && (
+                  <span className="route-badge active">Best activity</span>
                 )}
               </div>
               {x.busMeta && (
-                <small style={{ display: "block", color: "#cde8b5", marginBottom: 4 }}>
+                <div className="route-leg-chips">
                   {x.busMeta.isMetroCombo ? (
                     <>
-                      <strong>{x.busMeta.boardStop?.name}</strong> → Metro:{" "}
-                      <strong>{x.busMeta.metroSummary}</strong> →{" "}
-                      <strong>{x.busMeta.alightStop?.name}</strong>
-                      {x.busMeta.totalWalkM ? ` · Walk ${x.busMeta.totalWalkM} m` : ""}
+                      <span className="leg-chip walk">
+                        <i /> {x.busMeta.boardStop?.name}
+                      </span>
+                      <span className="leg-arrow">→</span>
+                      <span className="leg-chip metro">
+                        <i /> {x.busMeta.metroSummary}
+                      </span>
+                      <span className="leg-arrow">→</span>
+                      <span className="leg-chip bus">
+                        <i /> {x.busMeta.alightStop?.name}
+                      </span>
+                      {x.busMeta.totalWalkM > 0 && (
+                        <span className="leg-chip muted">Walk {x.busMeta.totalWalkM} m</span>
+                      )}
                     </>
                   ) : (
                     <>
-                      Board <strong>{x.busMeta.boardStop?.name}</strong>
-                      {x.busMeta.departureIst ? ` (${x.busMeta.departureIst})` : ""}
-                      {x.busMeta.transferStop ? ` → ${x.busMeta.transferStop.name}` : ""}
-                      {" → "}Alight <strong>{x.busMeta.alightStop?.name}</strong>
-                      {x.busMeta.walkToBoardM || x.busMeta.walkFromAlightM
-                        ? ` · Walk ${x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m`
-                        : ""}
+                      <span className="leg-chip bus">
+                        <i /> Board {x.busMeta.boardStop?.name}
+                        {x.busMeta.departureIst ? ` · ${x.busMeta.departureIst}` : ""}
+                      </span>
+                      {x.busMeta.transferStop && (
+                        <>
+                          <span className="leg-arrow">→</span>
+                          <span className="leg-chip xfer">{x.busMeta.transferStop.name}</span>
+                        </>
+                      )}
+                      <span className="leg-arrow">→</span>
+                      <span className="leg-chip walk">
+                        <i /> {x.busMeta.alightStop?.name}
+                      </span>
+                      {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM > 0 && (
+                        <span className="leg-chip muted">
+                          Walk {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m
+                        </span>
+                      )}
                     </>
                   )}
-                </small>
+                </div>
               )}
-              <span>{x.known.length}/{x.places.length} known hours</span>
-              <span className="route-comparison">
-                {x.busMeta ? (
-                  <>
-                    Wait {x.busMeta.waitMin ?? 0}m · Ride {x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m · {m[0]} open shops
-                  </>
-                ) : (
-                  <>
-                    {m[0]} open shops · {m[1]} major roads
-                  </>
-                )}
-                <br />
-                {m[3]} gap · {m[4] === "Unknown" && x.busMeta ? `${x.places.length} places nearby` : `${m[4]} turns`}
-              </span>
-              <meter
-                aria-label="Travel time relative to longest option"
-                min={0}
-                max={Math.max(1, ...routes.map((y) => y.time))}
-                value={x.time}
-              />
+              <div className="route-stat-grid">
+                <div>
+                  <strong>{m[0]}</strong>
+                  <small>open shops</small>
+                </div>
+                <div>
+                  <strong>{m[1]}</strong>
+                  <small>main roads</small>
+                </div>
+                <div>
+                  <strong>{m[3]}</strong>
+                  <small>{x.metroExcludedKm > 0 ? "street gap" : "max gap"}</small>
+                </div>
+                <div>
+                  <strong>{m[4]}</strong>
+                  <small>{x.metroExcludedKm > 0 ? "street turns" : "turns"}</small>
+                </div>
+              </div>
+              <div className="route-card-foot">
+                <small>
+                  {x.known.length}/{x.places.length} known schedules
+                  {x.busMeta ? ` · Wait ${x.busMeta.waitMin ?? 0}m · Ride ${x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m` : ""}
+                </small>
+              </div>
+              <div className="route-score-meter" aria-hidden="true">
+                <span
+                  data-band={scoreBandAttr}
+                  style={{ width: `${Math.max(8, Math.min(100, displayScore || 0))}%` }}
+                />
+              </div>
             </button>
           );
         })}
@@ -1921,27 +2091,15 @@ export default function Explorer({ user, login }) {
                 <ArrowUpRight size={17} aria-hidden="true" />
               </button>
             </div>
-            <details>
-              <summary>Nearby places</summary>
-              <p>
-                Google Maps information near selected sections of your journey.
-              </p>
-              <button
-                className="secondary"
-                onClick={() => openDiscovery({ routeId: r.id })}
-              >
-                Explore places around route
-              </button>
-            </details>
             <Overview
               r={r}
               reports={community.reports}
               sections={sections}
               comparison={routes.find((route) => route.id !== r.id)}
               onSegment={setSegment}
-            />{" "}
+            />
             {pages < 6 && r.coverage?.some((g) => g.state === "limited") && (
-              <p>
+              <p className="expand-discovery-row">
                 More places may be available.{" "}
                 <button
                   className="secondary"
@@ -1964,41 +2122,51 @@ export default function Explorer({ user, login }) {
               pick(id);
             }}
           />
-        )}{" "}
-        <label>
-          <input
-            type="checkbox"
-            checked={alternatives}
-            onChange={(e) => toggle(e.target.checked)}
+        )}
+        <div className="sidebar-footer-tools">
+          <label className="alt-toggle-pill">
+            <input
+              type="checkbox"
+              checked={alternatives}
+              onChange={(e) => toggle(e.target.checked)}
+            />
+            <span>Show alternative routes (coral)</span>
+          </label>
+          {r && (
+            <button
+              type="button"
+              className="secondary sidebar-google-btn"
+              onClick={() => openDiscovery({ routeId: r.id })}
+            >
+              Google Places around route ↗
+            </button>
+          )}
+          <PlaceSuggestion
+            user={user}
+            login={login}
+            map={community}
+            active={suggesting && !!user}
+            start={() => {
+              setSuggesting(true);
+              community.mark(null);
+              community.pick(true);
+            }}
+            finish={() => {
+              setSuggesting(false);
+              community.mark(null);
+              community.pick(false);
+            }}
           />
-          Alternative routes · coral
-        </label>
-        <PlaceSuggestion
-          user={user}
-          login={login}
-          map={community}
-          active={suggesting && !!user}
-          start={() => {
-            setSuggesting(true);
-            community.mark(null);
-            community.pick(true);
-          }}
-          finish={() => {
-            setSuggesting(false);
-            community.mark(null);
-            community.pick(false);
-          }}
-        />{" "}
-        <Community
-          key={user?.id || "guest"}
-          map={community}
-          route={r}
-          user={user}
-          login={login}
-        />
+          <Community
+            key={user?.id || "guest"}
+            map={community}
+            route={r}
+            user={user}
+            login={login}
+          />
+        </div>
         <p className="fine">
-          Fewer listed indicators can reflect missing data. The estimate does
-          not measure personal safety.
+          Activity estimates reflect open map schedules and do not guarantee personal safety.
         </p>
       </aside>
       <div className="mapspace">
@@ -2008,6 +2176,7 @@ export default function Explorer({ user, login }) {
           user={user}
           login={login}
           position={position}
+          recenterSeq={recenterSeq}
           segment={segment}
           closeSegment={() => setSegment(null)}
           changeOrigin={(coords) => {

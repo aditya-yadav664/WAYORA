@@ -392,10 +392,14 @@ export async function findMetroCorridors(from, to, passMillis = Date.now(), limi
     .map((s) => ({ s, distM: approxMetres(from, s.coords) }))
     .sort((a, b) => a.distM - b.distM)
     .slice(0, 5);
-  const nearestTo = [...stations]
+  const nearestToAll = [...stations]
     .map((s) => ({ s, distM: approxMetres(to, s.coords) }))
-    .sort((a, b) => a.distM - b.distM)
-    .slice(0, 3);
+    .sort((a, b) => a.distM - b.distM);
+  const minDestM = nearestToAll[0]?.distM ?? Infinity;
+  // Strictly anchor ending Metro station to the station(s) closest to destination
+  const nearestTo = nearestToAll
+    .filter((b, idx) => idx === 0 || b.distM <= minDestM + 450)
+    .slice(0, 2);
 
   const byOriginStation = new Map();
   for (const a of nearestFrom) {
@@ -403,7 +407,12 @@ export async function findMetroCorridors(from, to, passMillis = Date.now(), limi
       if (a.s.name === b.s.name) continue;
       const path = traceMetroPath(stations, a.s, b.s);
       if (!path || path.distanceM < 850) continue;
-      const score = a.distM + b.distM + path.distanceM * 0.45;
+      // Strongly prioritize Metro exit closest to destination & avoid extra interchanges
+      const score =
+        b.distM * 3.0 +
+        a.distM * 0.7 +
+        (path.interchange ? 850 : 0) +
+        path.distanceM * 0.25;
       const prev = byOriginStation.get(a.s.name);
       if (!prev || score < prev.score) {
         byOriginStation.set(a.s.name, {

@@ -441,8 +441,9 @@ async function buildBusCandidate(plan, from, to, signal) {
   };
 }
 
-async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, signal) {
-  if (directDistM <= 850) {
+async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, signal, isEgress = false) {
+  const walkCutoff = isEgress ? 750 : 850;
+  if (directDistM <= walkCutoff) {
     const leg = await safeSegmentLeg(startPt, endPt, "walk", signal);
     return {
       kind: "walk",
@@ -457,7 +458,7 @@ async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, si
     from: startPt,
     to: endPt,
     passMillis,
-    maxWalkM: 1000,
+    maxWalkM: isEgress ? 800 : 1000,
     limit: 1,
     signal,
   }).catch(() => []);
@@ -474,7 +475,7 @@ async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, si
       };
     }
   }
-  if (directDistM <= 2400) {
+  if (directDistM <= (isEgress ? 1850 : 2400)) {
     const leg = await safeSegmentLeg(startPt, endPt, "walk", signal);
     return {
       kind: "walk",
@@ -495,6 +496,7 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
     corridor.walkFromOriginM,
     passMillis,
     signal,
+    false,
   );
   if (!access) return null;
 
@@ -505,6 +507,7 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
     corridor.walkToDestM,
     metroArrMs,
     signal,
+    true,
   );
   if (!egress) return null;
 
@@ -520,14 +523,27 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
   const { line, km, distance } = stitchSegments(transitSegments);
   if (km <= 0) return null;
 
+  // Build street-only sub-routes (excluding Metro rail track) for gap, turn & POI scoring
+  const streetSubRoutes = [...access.segments, ...egress.segments]
+    .filter((s) => s.coordinates?.length >= 2)
+    .map((s, idx) => {
+      const subLine = { type: "LineString", coordinates: s.coordinates };
+      const subKm = length(subLine);
+      return {
+        id: `street-leg-${idx}`,
+        kind: s.kind,
+        line: subLine,
+        sourceGeometry: subLine,
+        km: subKm,
+        distance: Math.round(subKm * 1000),
+      };
+    })
+    .filter((s) => s.distance > 0);
+  const streetDistance = streetSubRoutes.reduce((acc, s) => acc + s.distance, 0);
+
+  // Only walk & bus road steps count toward main-road coverage and turn count (never Metro tracks)
   const roadSteps = [
     ...(access.roadSteps || []),
-    {
-      distance: corridor.path.distanceM,
-      time: corridor.path.rideMin * 60,
-      road_class: "primary",
-      instruction: { type: "Continue" },
-    },
     ...(egress.roadSteps || []),
   ];
 
@@ -577,7 +593,12 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
 
   const totalMin = access.totalMin + 3 + corridor.path.rideMin + egress.totalMin;
   const totalWalkM = access.walkM + egress.walkM;
-  const walkScorePenalty = totalWalkM / 38 + Math.max(0, totalWalkM - 900) / 16;
+  // Heavily penalize destination-end walking so exit Metro station + last mile are tight
+  const walkScorePenalty =
+    access.walkM / 42 +
+    egress.walkM / 20 +
+    corridor.walkToDestM / 220 +
+    Math.max(0, totalWalkM - 850) / 14;
   const rankScore = totalMin + walkScorePenalty;
 
   return {
@@ -592,6 +613,9 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
       time: Math.max(180, totalMin * 60),
       steps,
       roadSteps,
+      streetSubRoutes,
+      streetDistance,
+      metroExcludedKm: Number((corridor.path.distanceM / 1000).toFixed(2)),
       transitSegments,
       busMeta: {
         kind: "metro-combo",
@@ -669,6 +693,12 @@ async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
   }
 
   const out = [];
+  if (metroCombo) {
+    out.push(metroCombo);
+    if (onFirstRoute && !signal?.aborted) {
+      onFirstRoute(metroCombo);
+    }
+  }
   if (plans.length) {
     const settled = await Promise.allSettled(
       plans.map((plan) =>
@@ -685,12 +715,6 @@ async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
         out.push(r.value);
       }
     }
-  }
-  if (metroCombo) {
-    if (out.length === 0 && onFirstRoute && !signal?.aborted) {
-      onFirstRoute(metroCombo);
-    }
-    out.push(metroCombo);
   }
 
   if (!out.length && !isGoogleQuotaBlocked()) {

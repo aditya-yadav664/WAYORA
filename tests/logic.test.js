@@ -1050,6 +1050,19 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
       feeders[0].walkToBoardM <= 550,
       `Expected nearest boarding stop <=550m, got ${feeders[0].boardStop.name} at ${feeders[0].walkToBoardM}m`,
     );
+
+    const { findMetroCorridors } = await import("../src/explore/metroSearch.js");
+    const metroCorrs = await findMetroCorridors(
+      [77.672132, 12.976735],
+      [77.5655, 12.9410], // BMSCE
+      passAt7Pm,
+      4,
+    );
+    assert.ok(metroCorrs.length >= 1);
+    assert.ok(
+      metroCorrs.every((c) => ["National College", "Lalbagh"].includes(c.stationB.name)),
+      `Expected Metro exit strictly closest to destination (National College / Lalbagh), got ${metroCorrs.map((c) => c.stationB.name)}`,
+    );
   } finally {
     if (origWindow === undefined) delete globalThis.window;
     else globalThis.window = origWindow;
