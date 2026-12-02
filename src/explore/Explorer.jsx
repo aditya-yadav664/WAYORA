@@ -63,6 +63,11 @@ import { findBusStopsAlongRoute, findNearbyBusSchedules } from "./busSchedule";
 import { findNearbyMetroSchedules, loadMetroStations } from "./metroSearch";
 import { findNearbyCameras, loadCameraEvidence } from "./cameraEvidence";
 import { createNavVoiceSpeaker, formatSpokenDirection } from "./navVoice";
+import {
+  loadSafetyConfig,
+  sendBrevoDeviationAlert,
+  shouldTriggerDeviationAlert,
+} from "./safetyAlerts";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
@@ -825,6 +830,65 @@ export default function Explorer({ user, login }) {
       speedMs: activeNavSample.speed,
     });
   }, [navActive, r, navSteps, activeNavSample]);
+
+  const guardianDriftTicksRef = useRef(0);
+  const guardianLastAlertRef = useRef(0);
+  const guardianSendingRef = useRef(false);
+
+  useEffect(() => {
+    if (!navActive || !r || !navProgress || simActive) {
+      guardianDriftTicksRef.current = 0;
+      return;
+    }
+    const cfg = loadSafetyConfig();
+    const verdict = shouldTriggerDeviationAlert(
+      navProgress.offRouteMetres,
+      cfg,
+      guardianLastAlertRef.current,
+    );
+    if (!verdict.trigger) {
+      if (verdict.reason === "within_route") guardianDriftTicksRef.current = 0;
+      return;
+    }
+    guardianDriftTicksRef.current += 1;
+    // Require 2 consecutive off-route ticks past threshold to avoid brief GPS bounce
+    if (guardianDriftTicksRef.current < 2 || guardianSendingRef.current) return;
+
+    guardianSendingRef.current = true;
+    guardianLastAlertRef.current = Date.now();
+    guardianDriftTicksRef.current = 0;
+    const travelerName =
+      user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter";
+    sendBrevoDeviationAlert({
+      config: cfg,
+      travelerName,
+      destinationLabel: to.label || "Planned destination",
+      plannedRouteLabel: `Route ${String.fromCharCode(65 + Math.max(0, routes.findIndex((x) => x.id === r.id)))} (${mode})`,
+      coords: activeNavSample?.coords || position?.coords,
+      offRouteMetres: navProgress.offRouteMetres,
+      accuracyM: activeNavSample?.accuracy,
+    })
+      .then(() => {
+        setGeo(
+          `Guardian Shield alerted ${cfg.guardianName || cfg.guardianEmail} (${navProgress.offRouteMetres} m off route)`,
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        guardianSendingRef.current = false;
+      });
+  }, [
+    navActive,
+    simActive,
+    r,
+    navProgress,
+    activeNavSample,
+    position,
+    to.label,
+    routes,
+    mode,
+    user,
+  ]);
 
   async function resolveLiveGps({ forceRefresh = false } = {}) {
     const activeSample = !forceRefresh && (navGps?.coords ? navGps : position);

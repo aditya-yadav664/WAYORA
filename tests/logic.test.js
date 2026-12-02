@@ -1199,3 +1199,22 @@ test("community post auto-tagging classifies advisories, dark stretches, transit
     false,
   );
 });
+
+test("Guardian Shield route deviation alert evaluates threshold and cooldown cleanly", async () => {
+  const { shouldTriggerDeviationAlert } = await import("../src/explore/safetyAlerts.js");
+  const cfg = {
+    enabled: true,
+    guardianEmail: "guardian@example.com",
+    deviationMeters: 500,
+    cooldownMinutes: 5,
+  };
+  const now = 1_700_000_000_000;
+  assert.equal(shouldTriggerDeviationAlert(350, cfg, 0, now).trigger, false);
+  assert.equal(shouldTriggerDeviationAlert(520, cfg, 0, now).trigger, true);
+  assert.equal(shouldTriggerDeviationAlert(520, cfg, now - 60_000, now).reason, "cooldown");
+  assert.equal(shouldTriggerDeviationAlert(520, cfg, now - 6 * 60_000, now).trigger, true);
+  assert.equal(
+    shouldTriggerDeviationAlert(800, { ...cfg, guardianEmail: "" }, 0, now).reason,
+    "missing_guardian_email",
+  );
+});

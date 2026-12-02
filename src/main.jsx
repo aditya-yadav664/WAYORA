@@ -8,6 +8,9 @@ const TrafficDemo = React.lazy(() =>
 const CommunityHub = React.lazy(() =>
   import("./CommunityHub").then((m) => ({ default: m.CommunityHub })),
 );
+const SafetyGuard = React.lazy(() =>
+  import("./SafetyGuard").then((m) => ({ default: m.SafetyGuard })),
+);
 import { DemoLanding } from "./DemoLanding";
 import { supabase } from "./supabase";
 import "./styles.css";
@@ -39,6 +42,7 @@ function NavLinks() {
         </a>
       ))}
       <a href="/community" style={{ whiteSpace: "nowrap" }}>Community</a>
+      <a href="/safety" style={{ whiteSpace: "nowrap" }}>Safety</a>
     </>
   );
 }
@@ -176,6 +180,7 @@ function App() {
   const isExplore = path === "/explore";
   const isTrafficDemo = path === "/traffic-demo";
   const isCommunity = path === "/community";
+  const isSafety = path === "/safety";
   return (
     <>
       <header>
@@ -298,6 +303,10 @@ function App() {
             onSharedProfileChange={setProfile}
             onSignIn={() => signWithGoogle("/community")}
           />
+        </React.Suspense>
+      ) : isSafety ? (
+        <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
+          <SafetyGuard user={user} sharedProfile={profile} />
         </React.Suspense>
       ) : (
         <DemoLanding
