@@ -1081,7 +1081,7 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
     const mysoreHub = await getHubFrequencyMetrics(mysoreStation.coords, passAt7Pm, 350);
     assert.ok(mysoreHub.departuresNext60m >= 50, `Expected high bus frequency at Mysore Road Metro, got ${mysoreHub.departuresNext60m}`);
 
-    // Parallel BMTC route enrichment + late-night cutoff detection (11:45 PM IST)
+    // Parallel BMTC route enrichment + soonest wait across all buses + late-night cutoff (11:45 PM IST)
     const indiFeeders = await planBmtcBusRoutes({
       from: [77.672132, 12.976735],
       to: [77.638661, 12.978333],
@@ -1090,6 +1090,7 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
       limit: 3,
     });
     assert.ok(indiFeeders[0].altRouteNos?.length >= 2, "Expected parallel BMTC routes in altRouteNos");
+    assert.ok(indiFeeders[0].waitMin <= 25, `Expected soonest bus wait <= 25m across corridor, got ${indiFeeders[0].waitMin}m`);
 
     const lateNightMs = Date.parse("2026-12-02T23:45:00+05:30");
     assert.equal(evaluateMetroSchedule(mysoreStation, lateNightMs).activeAtPass, false);

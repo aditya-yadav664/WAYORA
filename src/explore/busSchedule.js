@@ -621,29 +621,66 @@ export async function planBmtcBusRoutes({
     }
   }
 
-  // Enrich each candidate with parallel BMTC routes serving the same stop pair / corridor
+  // Group parallel BMTC routes serving the same stop corridor and pick the soonest departure across ALL of them
   const allDirect = [...bestByRouteNo.values()];
-  for (const c of allDirect) {
+  const corridorGroups = [];
+  const usedInCorridor = new Set();
+
+  allDirect.sort(
+    (a, b) =>
+      (a.activeNow === b.activeNow ? a.waitMin - b.waitMin : a.activeNow ? -1 : 1) ||
+      a._score - b._score,
+  );
+
+  for (const seed of allDirect) {
+    if (usedInCorridor.has(seed.id)) continue;
     const siblings = allDirect.filter(
       (other) =>
-        approxMetres(other.boardStop.coords, c.boardStop.coords) <= 220 &&
-        approxMetres(other.alightStop.coords, c.alightStop.coords) <= 260,
+        approxMetres(other.boardStop.coords, seed.boardStop.coords) <= 220 &&
+        approxMetres(other.alightStop.coords, seed.alightStop.coords) <= 260,
     );
-    const altRouteNos = [...new Set(siblings.flatMap((s) => s.routeNos))];
+    siblings.forEach((s) => usedInCorridor.add(s.id));
+
+    const activeSibs = siblings
+      .filter((s) => s.activeNow)
+      .sort(
+        (a, b) =>
+          a.waitMin - b.waitMin ||
+          a.walkToBoardM - b.walkToBoardM ||
+          a.rideMin - b.rideMin,
+      );
+    const earliest =
+      activeSibs[0] ||
+      [...siblings].sort((a, b) => a.departureMin - b.departureMin)[0];
+
+    const orderedRoutes = [
+      ...new Set([
+        ...activeSibs.flatMap((s) => s.routeNos),
+        ...siblings.flatMap((s) => s.routeNos),
+      ]),
+    ];
     const corridorFreq60m = siblings.reduce((acc, s) => acc + (s.freqIn60m || 0), 0);
     const corridorDailyTrips = siblings.reduce((acc, s) => acc + (s.dailyTrips || 0), 0);
-    if (!c.activeNow && siblings.length > 0) {
-      const earliestMin = Math.min(...siblings.map((s) => s.departureMin));
-      c.departureMin = earliestMin;
-      c.departureIst = formatMinutesIst(earliestMin);
-    }
-    c.altRouteNos = altRouteNos;
-    c.corridorFreq60m = corridorFreq60m;
-    c.corridorDailyTrips = corridorDailyTrips;
-    // Favor corridors backed by high bus frequency around departure time
-    c._score -= Math.min(18, corridorFreq60m * 2.8) + Math.min(6, corridorDailyTrips / 80);
-    candidates.push(c);
+    const walkMin = Math.round(
+      (earliest.walkToBoardM + earliest.walkFromAlightM) / (1.35 * 60),
+    );
+
+    corridorGroups.push({
+      ...earliest,
+      routeNos: orderedRoutes.slice(0, 4),
+      altRouteNos: orderedRoutes,
+      corridorFreq60m,
+      corridorDailyTrips,
+      estTotalMin: earliest.activeNow
+        ? Math.max(4, walkMin + earliest.waitMin + earliest.rideMin)
+        : Math.max(4, walkMin + 8 + earliest.rideMin),
+      _score:
+        earliest._score -
+        Math.min(18, corridorFreq60m * 2.8) -
+        Math.min(6, corridorDailyTrips / 80),
+    });
   }
+  for (const grp of corridorGroups) candidates.push(grp);
   candidates.sort((a, b) => a._score - b._score);
 
   // 1-transfer hub fallback if fewer than 2 direct BMTC options were found
