@@ -7,11 +7,13 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   Bike,
+  Bus,
   Camera,
   CarFront,
   Footprints,
   GitCompareArrows,
   LocateFixed,
+  MapPin,
   Navigation,
   ShieldCheck,
 } from "lucide-react";
@@ -27,6 +29,8 @@ import {
   smoothGpsSample,
 } from "./navigation";
 import { Community, ReportInfo, useReports } from "./Community";
+import { fetchGoogleTrafficRoute } from "./googleTraffic";
+import { GeminiVoiceAssistant } from "./GeminiVoiceAssistant";
 import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DateTime } from "luxon";
@@ -38,7 +42,11 @@ import {
   corridor,
   customCandidate,
   detail,
+  fastReroute,
+  request,
   reverse,
+  search as geocodePlace,
+  viewportPlaces,
 } from "./api";
 import { analyse, zone } from "./analysis";
 import {
@@ -50,10 +58,16 @@ import {
   fetchCatalogAlongRoute,
   mergeCatalogPlaces,
 } from "./supabaseCatalog";
-import { fetchLocalOvertureAlongRoute } from "./overtureTiles";
+import { fetchLocalOvertureAlongRoute, fetchLocalOvertureInBbox } from "./overtureTiles";
+import { inferPlaceSearchCategories, rankNearbyPlaces } from "./geminiLive";
+import { findBusStopsAlongRoute, findNearbyBusSchedules } from "./busSchedule";
+import { findNearbyMetroSchedules, loadMetroStations } from "./metroSearch";
+import { findNearbyCameras, loadCameraEvidence } from "./cameraEvidence";
+import { createNavVoiceSpeaker, formatSpokenDirection } from "./navVoice";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
+const DEFAULT_BLR_CENTER = [77.5946, 12.9716];
 const DEFAULT_POPULAR_DESTINATIONS = [
   {
     label: "Indiranagar Metro Station, Bengaluru, KA, India",
@@ -169,6 +183,8 @@ export default function Explorer({ user, login }) {
   const [routeCameras, setRouteCameras] = useState([]);
   const [customVias, setCustomVias] = useState([]);
   const [pickingVia, setPickingVia] = useState(false);
+  const [mapPickMode, setMapPickMode] = useState(null);
+  const [liveNowSync, setLiveNowSync] = useState(true);
   const [navActive, setNavActive] = useState(false),
     [navFollow, setNavFollow] = useState(true),
     [navGps, setNavGps] = useState(null),
@@ -186,12 +202,15 @@ export default function Explorer({ user, login }) {
     rerouteAbortRef = useRef(null),
     offRouteStreakRef = useRef(0),
     rerouteCooldownRef = useRef(0),
-    lastSpokenStepRef = useRef("");
+    lastSpokenStepRef = useRef(""),
+    navSpeakerRef = useRef(null);
+  function getNavSpeaker() {
+    if (!navSpeakerRef.current) navSpeakerRef.current = createNavVoiceSpeaker();
+    return navSpeakerRef.current;
+  }
   function stopNavigation() {
     rerouteAbortRef.current?.abort();
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
+    navSpeakerRef.current?.destroy();
     setNavActive(false);
     setSimActive(false);
     setSimPlaying(false);
@@ -199,6 +218,7 @@ export default function Explorer({ user, login }) {
     setNavFollow(true);
     offRouteStreakRef.current = 0;
   }
+  useEffect(() => () => navSpeakerRef.current?.destroy(), []);
   function invalidate(cancelLocation = true) {
     stopNavigation();
     setSegment(null);
@@ -207,6 +227,7 @@ export default function Explorer({ user, login }) {
     setRouteCameras([]);
     setCustomVias([]);
     setPickingVia(false);
+    setMapPickMode(null);
     controller.current?.abort();
     googleEnricher.current?.abort();
     if (cancelLocation) {
@@ -224,6 +245,74 @@ export default function Explorer({ user, login }) {
     pick("");
     note("");
   }
+  const [showTraffic, setShowTraffic] = useState(false);
+  const [trafficData, setTrafficData] = useState(null);
+  const [trafficLoading, setTrafficLoading] = useState(false);
+  const [trafficError, setTrafficError] = useState("");
+
+  const activeTrafficRoute = routes.find((r) => r.id === selected) || routes[0] || null;
+  const activeTrafficCoords = activeTrafficRoute?.line?.coordinates || null;
+
+  useEffect(() => {
+    if (!showTraffic || (!activeTrafficCoords && (!from.coords || !to.coords))) {
+      if (!showTraffic) {
+        setTrafficData(null);
+        setTrafficError("");
+      }
+      return;
+    }
+    let alive = true;
+    let timer = null;
+    const ac = new AbortController();
+    const travelMode = mode === "motorcycle" ? "TWO_WHEELER" : "DRIVE";
+
+    const pull = async () => {
+      setTrafficLoading(true);
+      setTrafficError("");
+      try {
+        const res = await fetchGoogleTrafficRoute({
+          origin: from.coords,
+          dest: to.coords,
+          routeCoords: activeTrafficCoords,
+          routeKey: activeTrafficRoute?.id || "",
+          travelMode,
+          signal: ac.signal,
+        });
+        if (alive) setTrafficData(res);
+      } catch (err) {
+        if (!alive || ac.signal.aborted) return;
+        const msg = err?.message || "Traffic unavailable";
+        const isQuota = /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+        setTrafficError(
+          isQuota
+            ? "Google Routes daily quota (100/day) reached — try again later or enable billing."
+            : msg,
+        );
+        if (isQuota && timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+      } finally {
+        if (alive) setTrafficLoading(false);
+      }
+    };
+
+    pull();
+    timer = setInterval(pull, 90000);
+    return () => {
+      alive = false;
+      ac.abort();
+      if (timer) clearInterval(timer);
+    };
+  }, [
+    showTraffic,
+    from.coords,
+    to.coords,
+    mode,
+    activeTrafficRoute?.id,
+    activeTrafficCoords?.length,
+  ]);
+
   useEffect(
     () => () => {
       controller.current?.abort();
@@ -238,12 +327,21 @@ export default function Explorer({ user, login }) {
     },
     [],
   );
-  async function scoreCandidate(r, nextWidth, nextPages, start, signal) {
+  async function scoreCandidate(r, nextWidth, nextPages, start, signal, onFastLocal) {
     const [catalogRows, localOvertureRows] = await Promise.all([
       fetchCatalogAlongRoute(r, nextWidth, signal).catch(() => []),
       fetchLocalOvertureAlongRoute(r, nextWidth, signal).catch(() => []),
     ]);
     const catalogPlaces = mergeCatalogPlaces(catalogRows, localOvertureRows);
+
+    if (onFastLocal && catalogPlaces.length > 0 && !signal.aborted) {
+      const quick = analyse(
+        r,
+        { places: catalogPlaces, failed: false, unavailable: [], issues: [] },
+        start,
+      );
+      onFastLocal({ ...quick, scoringPending: true });
+    }
 
     const [osmData, googleRaw] = await Promise.all([
       corridor(r, signal, nextWidth, nextPages),
@@ -276,7 +374,7 @@ export default function Explorer({ user, login }) {
       const step = Math.max(1, Math.ceil(extra.length / remSlots));
       mergedPlaces = [...keep, ...extra.filter((_, i) => i % step === 0).slice(0, remSlots)];
     }
-    return analyse(r, { ...osmData, places: mergedPlaces }, start);
+    return { ...analyse(r, { ...osmData, places: mergedPlaces }, start), scoringPending: false };
   }
 
   function startBackgroundEnrichment(routeList) {
@@ -332,15 +430,25 @@ export default function Explorer({ user, login }) {
         mode,
         c.signal,
       );
-      const analysed = await scoreCandidate(raw, width, pages, start, c.signal);
+      c.signal.throwIfAborted();
+      const instantCustom = {
+        ...analyse(raw, { places: [], failed: false, unavailable: [], issues: [] }, start),
+        scoringPending: true,
+      };
+      setRoutes((current) => [...current.filter((x) => x.id !== "custom_path"), instantCustom]);
+      select("custom_path");
+      work(false);
+      note("Custom road added — scoring nearby places…");
+
+      const analysed = await scoreCandidate(raw, width, pages, start, c.signal, (quick) => {
+        setRoutes((current) => current.map((x) => (x.id === quick.id ? quick : x)));
+      });
       c.signal.throwIfAborted();
       setRoutes((current) => {
-        const withoutOld = current.filter((x) => x.id !== "custom_path");
-        const next = [...withoutOld, analysed];
+        const next = [...current.filter((x) => x.id !== "custom_path"), analysed];
         startBackgroundEnrichment([analysed]);
         return next;
       });
-      select("custom_path");
       note("Custom road route added and scored.");
     } catch (e) {
       if (!c.signal.aborted) note(e.message || "Could not route through that road.");
@@ -354,12 +462,15 @@ export default function Explorer({ user, login }) {
     nextMode = mode,
     nextWidth = width,
     nextPages = pages,
+    overrideFrom = null,
+    overrideTo = null,
   ) {
     e?.preventDefault();
     setSegment(null);
     openDiscovery(null);
     setCustomVias([]);
     setPickingVia(false);
+    setMapPickMode(null);
     controller.current?.abort();
     googleEnricher.current?.abort();
     const c = new AbortController();
@@ -367,47 +478,71 @@ export default function Explorer({ user, login }) {
     work(true);
     pick("");
     setRoutes([]);
-    note("Finding distinct routes…");
+    note("Finding fastest & safest routes…");
     try {
       const start = DateTime.fromISO(date, { zone }).toMillis();
       if (!Number.isFinite(start))
         throw Error("Choose a valid departure time.");
-      const a = from,
-        b = to;
+      const a = overrideFrom || from,
+        b = overrideTo || to;
       if (!a.coords || !b.coords) throw Error("Select both addresses first.");
-      const result = await candidates(a.coords, b.coords, nextMode, c.signal);
-      const out = new Array(result.routes.length);
-      let completedCount = 0;
+      let streamedFirstId = null;
+      const result = await candidates(a.coords, b.coords, nextMode, c.signal, (firstRaw) => {
+        if (c.signal.aborted) return;
+        const firstCard = {
+          ...analyse(firstRaw, { places: [], failed: false, unavailable: [], issues: [] }, start),
+          scoringPending: true,
+        };
+        streamedFirstId = firstCard.id;
+        setRoutes([firstCard]);
+        select(firstCard.id);
+        note("First route shown — checking alternate streets…");
+      }, start);
+      c.signal.throwIfAborted();
 
-      // Score routes in bounded parallel pairs so Route A displays immediately and overall wait drops ~2x
-      for (let i = 0; i < result.routes.length; i += 2) {
-        const pair = result.routes.slice(i, i + 2);
-        note(
-          "Checking OSM & Google Maps places along routes " +
-            (i + 1) +
-            (pair.length > 1 ? "–" + (i + pair.length) : "") +
-            " of " +
-            result.routes.length +
-            "…",
-        );
-        await Promise.all(
-          pair.map(async (r, offset) => {
-            const idx = i + offset;
-            const analysed = await scoreCandidate(
-              r,
-              nextWidth,
-              nextPages,
-              start,
-              c.signal,
-            );
-            c.signal.throwIfAborted();
-            out[idx] = analysed;
-            completedCount += 1;
-            setRoutes(out.filter(Boolean));
-            if (completedCount === 1 || idx === 0) select(analysed.id);
-          }),
-        );
+      // Phase 1: Show all route polylines & ETAs immediately before POI scoring starts
+      const out = result.routes.map((r) => ({
+        ...analyse(r, { places: [], failed: false, unavailable: [], issues: [] }, start),
+        scoringPending: true,
+      }));
+      setRoutes(out);
+      if (!streamedFirstId || !out.some((r) => r.id === streamedFirstId)) {
+        if (out[0]) select(out[0].id);
       }
+      work(false);
+      // Let browser paint Phase 1 cards & map lines before firing corridor scoring
+      await new Promise((res) => setTimeout(res, 16));
+      c.signal.throwIfAborted();
+
+      let completedCount = 0;
+      note(`Routes ready — scoring safety & shops in background (0/${result.routes.length})…`);
+
+      // Phase 2: Score all candidates concurrently with instant local Overture first-pass
+      await Promise.allSettled(
+        result.routes.map(async (r, idx) => {
+          const analysed = await scoreCandidate(
+            r,
+            nextWidth,
+            nextPages,
+            start,
+            c.signal,
+            (quick) => {
+              if (c.signal.aborted || !out[idx]?.scoringPending) return;
+              out[idx] = quick;
+              setRoutes([...out]);
+            },
+          );
+          if (c.signal.aborted) return;
+          out[idx] = analysed;
+          completedCount += 1;
+          setRoutes([...out]);
+          if (completedCount < result.routes.length) {
+            note(
+              `Routes ready — scored ${completedCount}/${result.routes.length} corridors…`,
+            );
+          }
+        }),
+      );
       c.signal.throwIfAborted();
 
       note(
@@ -537,7 +672,7 @@ export default function Explorer({ user, login }) {
   }, [simActive, simDistanceKm, r]);
 
   const activeNavSample = simActive && simCoords
-    ? { coords: simCoords, accuracy: 6, heading: null, speed: mode === "walk" ? 1.4 : mode === "bicycle" ? 4.8 : 9.2 }
+    ? { coords: simCoords, accuracy: 6, heading: null, speed: mode === "walk" ? 1.4 : mode === "motorcycle" ? 7.2 : mode === "bus" ? 5.5 : 9.2 }
     : navGps;
 
   const navProgress = useMemo(() => {
@@ -551,6 +686,602 @@ export default function Explorer({ user, login }) {
       speedMs: activeNavSample.speed,
     });
   }, [navActive, r, navSteps, activeNavSample]);
+
+  async function resolveLiveGps({ forceRefresh = false } = {}) {
+    const activeSample = !forceRefresh && (navGps?.coords ? navGps : position);
+    if (activeSample?.coords) {
+      let address = from?.coords ? from.label : null;
+      if (!address) {
+        address = await reverse(activeSample.coords).catch(() => null);
+        if (address) {
+          setFrom((curr) => ({ label: address, coords: curr.coords || activeSample.coords }));
+        }
+      }
+      return {
+        ok: true,
+        coords: activeSample.coords,
+        lat: Number(activeSample.coords[1].toFixed(6)),
+        lng: Number(activeSample.coords[0].toFixed(6)),
+        accuracyM: Math.round(activeSample.accuracy || 25),
+        address: address || "Current GPS coordinates",
+        source: navGps?.coords ? "active_navigation_gps" : "live_gps_state",
+      };
+    }
+
+    if (!window.isSecureContext || !navigator.geolocation) {
+      return {
+        error: "unavailable",
+        message: "Browser geolocation is not supported or page is not in a secure context.",
+      };
+    }
+
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const coords = browserCoordinate(pos.coords);
+          if (!coords) {
+            resolve({ error: "position_unavailable", message: "Received invalid GPS coordinates." });
+            return;
+          }
+          const fix = { coords, accuracy: pos.coords.accuracy || 25, timestamp: pos.timestamp };
+          setPosition(fix);
+          const label = await reverse(coords).catch(() => null);
+          setFrom((curr) => ({
+            label: label || (curr.coords ? curr.label : "Your current location"),
+            coords,
+          }));
+          setGeo("");
+          resolve({
+            ok: true,
+            coords,
+            lat: Number(coords[1].toFixed(6)),
+            lng: Number(coords[0].toFixed(6)),
+            accuracyM: Math.round(fix.accuracy),
+            address: label || "Current GPS coordinates",
+            source: "browser_geolocation",
+          });
+        },
+        (err) => {
+          const code =
+            err?.code === 1
+              ? "permission_denied"
+              : err?.code === 3
+                ? "timeout"
+                : "position_unavailable";
+          resolve({
+            error: code,
+            message:
+              code === "permission_denied"
+                ? "Browser location permission was denied. Ask the user to allow Location access in the address bar."
+                : err?.message || "Unable to acquire live GPS location right now.",
+          });
+        },
+        { enableHighAccuracy: true, maximumAge: forceRefresh ? 0 : 15000, timeout: 8000 },
+      );
+    });
+  }
+
+  function getVoiceContext() {
+    const activeCoords = navGps?.coords || position?.coords || null;
+    return {
+      gpsLocation: activeCoords
+        ? {
+            coords: activeCoords,
+            lat: Number(activeCoords[1].toFixed(6)),
+            lng: Number(activeCoords[0].toFixed(6)),
+            accuracyM: Math.round((navGps?.accuracy ?? position?.accuracy) || 0),
+            address: from.label || null,
+          }
+        : null,
+      from: {
+        label: from.label || (from.coords ? "Current GPS" : null),
+        coords: from.coords || null,
+      },
+      to: {
+        label: to.label || null,
+        coords: to.coords || null,
+      },
+      travelMode: mode,
+      departureIst: date,
+      selectedRouteId: selected || null,
+      communityReportsCount: community.reports?.length || 0,
+      routeCamerasCount: routeCameras?.length || 0,
+      selectedRouteSummary: r
+        ? {
+            id: r.id,
+            score: r.score,
+            components: r.components || null,
+            placesCount: r.places?.length || 0,
+            openShops: r.activity,
+            longestDarkGapM: r.longest ? Math.round(r.longest) : null,
+            helpPointsCount: r.help?.length || 0,
+          }
+        : null,
+      liveTrafficOverlay: showTraffic
+        ? trafficData
+          ? {
+              provider: trafficData.provider,
+              liveMin: trafficData.liveMin,
+              delayMin: trafficData.delayMin,
+              jamPct: trafficData.jamPct,
+            }
+          : { status: trafficLoading ? "loading" : trafficError || "active" }
+        : "off",
+      navigation: navActive
+        ? {
+            active: true,
+            offRoute: Boolean(navProgress?.isOffRoute),
+            nextInstruction:
+              navProgress?.upcomingTurnStep?.instruction ||
+              navProgress?.nextStep?.instruction ||
+              navProgress?.activeStep?.instruction,
+            distanceToNextTurnM: navProgress?.distanceToNextTurnM,
+          }
+        : { active: false },
+      routes: routes.map((rt, idx) => ({
+        letter: `Route ${String.fromCharCode(65 + idx)}`,
+        id: rt.id,
+        minutes: Math.ceil(rt.time / 60),
+        km: Number((rt.distance / 1000).toFixed(2)),
+        score: rt.score,
+        components: rt.components || null,
+        scoringPending: Boolean(rt.scoringPending),
+        openShops: rt.activity,
+        helpPoints: rt.help?.length || 0,
+        majorRoadPct: rt.road !== null ? Math.round(rt.road * 100) : null,
+        longestDarkGapM: rt.longest ? Math.round(rt.longest) : null,
+        turns: rt.turns,
+      })),
+    };
+  }
+
+  async function resolveVoiceCenter() {
+    let center = navGps?.coords || position?.coords || from.coords || null;
+    let centerSource = navGps?.coords || position?.coords ? "live_gps" : from.coords ? "origin" : "";
+    if (!center) {
+      const gpsRes = await resolveLiveGps();
+      if (gpsRes?.coords) {
+        center = gpsRes.coords;
+        centerSource = gpsRes.source;
+      }
+    }
+    if (!center) {
+      center = [77.5946, 12.9716];
+      centerSource = "bengaluru_center_fallback";
+    }
+    const passMillis = liveNowSync
+      ? Date.now()
+      : DateTime.fromISO(date, { zone }).toMillis() || Date.now();
+    return { center, centerSource, passMillis };
+  }
+
+  function compactBusStop(stop) {
+    return {
+      stopName: stop.stopName,
+      distanceM: stop.distanceMetres,
+      activeAtPass: stop.activeAtPass,
+      activeWindow: stop.activeWindow,
+      totalRoutes: stop.totalRoutes,
+      upcoming: (stop.upcoming || []).slice(0, 4).map((u) => ({
+        routeNo: u.routeNo,
+        headsign: u.headsign,
+        timeStr: u.timeStr,
+        inMin: u.inMin,
+      })),
+      firstMorning: (stop.firstMorning || []).slice(0, 3).map((m) => ({
+        routeNo: m.routeNo,
+        headsign: m.headsign,
+        timeStr: m.timeStr,
+      })),
+      topRoutes: (stop.routes || []).slice(0, 6).map((rt) => `${rt.routeNo} -> ${rt.headsign} (${rt.firstStr}-${rt.lastStr})`),
+    };
+  }
+
+  async function handleVoiceToolCall(name, args = {}) {
+    if (name === "get_live_location") {
+      return resolveLiveGps({ forceRefresh: Boolean(args.forceRefresh) });
+    }
+    if (name === "get_trip_context") {
+      return getVoiceContext();
+    }
+    if (name === "get_bus_schedule") {
+      const { center, centerSource, passMillis } = await resolveVoiceCenter();
+      const radiusM = Math.min(4000, Math.max(250, Number(args.radiusM) || 1500));
+      const [nearbyStops, corridorSummary] = await Promise.all([
+        findNearbyBusSchedules({
+          coords: center,
+          stopName: args.stopName || "",
+          destinationQuery: args.destinationQuery || "",
+          routeNo: args.routeNo || "",
+          radiusM,
+          passMillis,
+          limit: 3,
+        }).catch(() => []),
+        r?.line?.coordinates
+          ? findBusStopsAlongRoute(r.line.coordinates, passMillis, 220).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (nearbyStops[0]?.coords) {
+        const top = nearbyStops[0];
+        const poiObj = {
+          id: `bmtc:${top.stopId}`,
+          coords: top.coords,
+          group: "transport",
+          displayGroup: "BMTC Bus Stop",
+          distanceM: top.distanceMetres,
+          metres: top.distanceMetres,
+          status: top.activeAtPass ? "Listed open" : "Schedule available",
+          schedule: top.activeWindow ? `BMTC service ${top.activeWindow}` : "BMTC GTFS timetable",
+          p: {
+            name: top.stopName,
+            formatted: `BMTC Stop ${top.stopId} · ${top.totalRoutes} route(s)`,
+            categories: ["public_transport.bus"],
+          },
+        };
+        setSelectedMapPoi(poiObj);
+        pick(poiObj.id);
+      }
+
+      return {
+        scheduleType: "BMTC GTFS timetable (scheduled IST departures)",
+        currentTimeIst: DateTime.fromMillis(passMillis, { zone }).toFormat("h:mm a"),
+        centerSource,
+        stopCount: nearbyStops.length,
+        stops: nearbyStops.map(compactBusStop),
+        routeCorridorBusSummary: corridorSummary
+          ? {
+              totalStopsOnRoute: corridorSummary.stops?.length || 0,
+              activeStopsAtPassTime: corridorSummary.activeCount,
+              totalUniqueRoutesServed: corridorSummary.totalRoutesServed,
+            }
+          : null,
+      };
+    }
+    if (name === "get_map_safety_insights") {
+      const { center, centerSource } = await resolveVoiceCenter();
+      const [nearbyCameras, routeCctv, liveTrafficRes] = await Promise.all([
+        findNearbyCameras(center, 600).catch(() => []),
+        r && !routeCameras?.length
+          ? loadCameraEvidence(r).catch(() => null)
+          : Promise.resolve(null),
+        r && !trafficData
+          ? fetchGoogleTrafficRoute(r).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const routeCamsList = routeCameras?.length
+        ? routeCameras
+        : routeCctv?.mapped?.cameras || [];
+      if (routeCctv?.mapped?.cameras?.length && !routeCameras?.length) {
+        setRouteCameras(routeCctv.mapped.cameras);
+      }
+      const sections = r ? streetSections(r) : [];
+      const quietDarkStretches = sections
+        .filter((s) => s.level.includes("Quiet") || s.level.includes("Fewer"))
+        .slice(0, 6)
+        .map((s) => ({
+          sectionIndex: s.index + 1,
+          level: s.level,
+          openShops: s.open,
+          totalBusinesses: s.businesses,
+        }));
+
+      return {
+        centerCoords: center,
+        centerSource,
+        nearbyCctvCountWithin600m: nearbyCameras.length,
+        nearbyCctvSample: nearbyCameras.slice(0, 6),
+        selectedRouteId: r?.id || null,
+        score: r?.score ?? null,
+        components: r?.components || null,
+        openPlacesCount: r?.open?.length || 0,
+        knownHoursCount: r?.known?.length || 0,
+        totalPlacesCount: r?.places?.length || 0,
+        longestDarkGapM: r?.longest ? Math.round(r.longest) : null,
+        quietDarkStretches,
+        routeCctvCamerasCount: routeCamsList.length,
+        communityReportsCount: community.reports?.length || 0,
+        recentCommunityReports: (community.reports || []).slice(0, 8).map((rep) => ({
+          kind: rep.kind || rep.type || "report",
+          note: rep.note || rep.description || "",
+          coords: rep.coords || null,
+          createdAt: rep.created_at || null,
+        })),
+        liveTraffic: trafficData || liveTrafficRes || (showTraffic ? { status: "active" } : "unavailable"),
+      };
+    }
+    if (name === "find_nearby_places") {
+      const query = String(args.query || "").trim();
+      if (!query) return { error: "Provide a search query like 'bus stand', 'metro', or 'pharmacy'." };
+
+      const { center, centerSource, passMillis } = await resolveVoiceCenter();
+      const { categories } = inferPlaceSearchCategories(query);
+      const isBusQuery = categories?.includes("public_transport.bus") || /\b(bus|bmtc|transit)\b/i.test(query);
+      const isMetroQuery = categories?.includes("public_transport.subway") || /\b(metro|subway|namma)\b/i.test(query);
+      const radiusM = Math.min(6000, Math.max(250, Number(args.radiusM) || (isMetroQuery ? 5000 : 1800)));
+      const dLat = radiusM / 111320;
+      const dLng = radiusM / (111320 * Math.max(0.2, Math.cos((center[1] * Math.PI) / 180)));
+      const bbox = {
+        west: center[0] - dLng,
+        south: center[1] - dLat,
+        east: center[0] + dLng,
+        north: center[1] + dLat,
+      };
+
+      const [ovItems, geoHits, catRes, bmtcStops, metroStations, metroSchedules] = await Promise.all([
+        fetchLocalOvertureInBbox(bbox, AbortSignal.timeout(1800)).catch(() => []),
+        geocodePlace(query, AbortSignal.timeout(2200), false, center).catch(() => []),
+        categories
+          ? request(
+              "v2/places",
+              {
+                categories,
+                filter: `circle:${center[0]},${center[1]},${radiusM}`,
+                bias: `proximity:${center[0]},${center[1]}`,
+                limit: 10,
+              },
+              AbortSignal.timeout(2500),
+            ).catch(() => ({ features: [] }))
+          : Promise.resolve({ features: [] }),
+        isBusQuery
+          ? findNearbyBusSchedules({
+              coords: center,
+              stopName: query,
+              radiusM,
+              passMillis,
+              limit: 2,
+            }).catch(() => [])
+          : Promise.resolve([]),
+        isMetroQuery ? loadMetroStations().catch(() => []) : Promise.resolve([]),
+        isMetroQuery
+          ? findNearbyMetroSchedules({
+              coords: center,
+              radiusM: Math.max(radiusM, 5000),
+              passMillis,
+              limit: 4,
+            }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      const circleItems = (catRes?.features || [])
+        .map((f) => {
+          const coords = f?.geometry?.coordinates;
+          const p = f?.properties;
+          if (!p || !Array.isArray(coords) || coords.length < 2) return null;
+          const catStr = (p.categories || []).join(",");
+          const group = catStr.includes("hospital")
+            ? "hospital"
+            : catStr.includes("healthcare") || catStr.includes("pharmacy")
+              ? "clinic"
+              : catStr.includes("police")
+                ? "support"
+                : catStr.includes("public_transport")
+                  ? "transport"
+                  : catStr.includes("fuel") || catStr.includes("parking")
+                    ? "fuel"
+                    : "activity";
+          return {
+            id: p.place_id || `circle:${p.name || ""}|${coords.join(",")}`,
+            p,
+            coords,
+            group,
+            displayGroup: p.categories?.[0] || group,
+            status: "Listed nearby",
+          };
+        })
+        .filter(Boolean);
+      const searchHits = (geoHits || []).map((g) => ({
+        id: g.id || `geo:${g.label}`,
+        label: g.label,
+        coords: g.coords,
+        group: categories?.includes("public_transport") ? "transport" : "activity",
+        displayGroup: "Nearby match",
+        status: "Listed nearby",
+        p: { name: g.label, formatted: g.label, categories: [] },
+      }));
+
+      const metroHits = (metroStations || []).map((s) => ({
+        id: `metro:${s.name}`,
+        label: s.name,
+        coords: s.coords,
+        group: "transport",
+        displayGroup: "Namma Metro",
+        status: "Metro Station",
+        p: {
+          name: `${s.name} Metro Station`,
+          formatted: s.formatted,
+          categories: ["public_transport.subway", "public_transport"],
+        },
+      }));
+
+      const combined = [...(r?.places || []), ...metroHits, ...(circleItems || []), ...(ovItems || []), ...searchHits];
+      const ranked = rankNearbyPlaces({
+        items: combined,
+        centerCoords: center,
+        query,
+        radiusM,
+        onlyOpen: Boolean(args.onlyOpen),
+        distanceFn: haversineMetres,
+        limit: 4,
+      });
+
+      if (!isBusQuery && ranked[0]?.item?.p?.place_id && !ranked[0].item.p.opening_hours) {
+        const pid = ranked[0].item.p.place_id;
+        if (typeof pid === "string" && !pid.includes(":")) {
+          const extra = await detail(pid, AbortSignal.timeout(1500)).catch(() => null);
+          if (extra?.opening_hours) {
+            ranked[0].openingHours = extra.opening_hours;
+            ranked[0].item.p = { ...ranked[0].item.p, ...extra };
+          }
+        }
+      }
+
+      if (ranked[0]?.item) {
+        setSelectedMapPoi({ ...ranked[0].item, distanceM: ranked[0].distanceM });
+        if (ranked[0].item.id) pick(ranked[0].item.id);
+      }
+
+      return {
+        query,
+        centerSource,
+        count: ranked.length,
+        places: ranked.map(({ item: _omit, name, distanceM, status, openingHours }) => ({
+          name,
+          distanceM,
+          status,
+          ...(openingHours ? { openingHours } : {}),
+        })),
+        ...(isBusQuery && bmtcStops.length ? { bmtcBusSchedules: bmtcStops.map(compactBusStop) } : {}),
+        ...(isMetroQuery && metroSchedules?.length
+          ? {
+              metroSchedules: metroSchedules.map((m) => ({
+                stationName: m.stationName,
+                distanceM: m.distanceM,
+                lines: m.lines,
+                todayDay: m.todayDay,
+                todayFirst: m.todayFirst,
+                todayLast: m.todayLast,
+                activeNow: m.activeAtPass,
+                dailyTimings: m.dailyTimings,
+                frequency: m.frequency,
+                terminiNote: m.lineDetails?.[0]?.terminiNote || "",
+              })),
+            }
+          : {}),
+      };
+    }
+    if (name === "update_trip_settings") {
+      const nextMode = ["walk", "motorcycle", "drive", "bus"].includes(args.mode) ? args.mode : mode;
+      if (nextMode !== mode) setMode(nextMode);
+      let nextDate = date;
+      if (args.departure === "now") {
+        setLiveNowSync(true);
+        nextDate = DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm");
+        setDate(nextDate);
+      } else if (typeof args.departure === "string" && args.departure.length >= 10) {
+        setLiveNowSync(false);
+        nextDate = args.departure;
+        setDate(nextDate);
+      }
+      if (from?.coords && to?.coords) {
+        void compare(null, nextMode, width, pages, from, to);
+      }
+      return { travelMode: nextMode, departureIst: nextDate, refreshedRoutes: Boolean(from?.coords && to?.coords) };
+    }
+    if (name === "toggle_live_traffic") {
+      const enabled = Boolean(args.enabled);
+      setShowTraffic(enabled);
+      return { liveTrafficEnabled: enabled };
+    }
+    if (name === "select_route") {
+      if (!routes.length) return { error: "No routes calculated yet." };
+      const q = String(args.target || "").toLowerCase();
+      let match = null;
+      if (q.includes("fast")) {
+        match = [...routes].sort((a, b) => a.time - b.time)[0];
+      } else if (q.includes("safe") || q.includes("best") || q.includes("high")) {
+        match = [...routes].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+      } else {
+        const letterMatch = q.match(/\b([a-d])\b/);
+        if (letterMatch) {
+          const idx = letterMatch[1].charCodeAt(0) - 97;
+          match = routes[idx] || null;
+        }
+        if (!match) {
+          match = routes.find((rt) => rt.id.toLowerCase().includes(q));
+        }
+      }
+      if (!match) return { error: `Could not match route '${args.target}'.` };
+      stopNavigation();
+      setSegment(null);
+      select(match.id);
+      pick("");
+      return {
+        selected: match.id,
+        minutes: Math.ceil(match.time / 60),
+        km: Number((match.distance / 1000).toFixed(2)),
+        score: match.score,
+      };
+    }
+    if (name === "plan_route") {
+      const targetMode = ["walk", "motorcycle", "drive", "bus"].includes(args.mode) ? args.mode : mode;
+      if (targetMode !== mode) setMode(targetMode);
+      const bias = position?.coords || from.coords || [77.5946, 12.9716];
+      let nextFrom = from;
+      if (args.fromQuery) {
+        const hits = await geocodePlace(args.fromQuery, undefined, true, bias).catch(() => []);
+        if (!hits.length) return { error: `Could not find origin '${args.fromQuery}'.` };
+        nextFrom = hits[0];
+        setFrom(nextFrom);
+      }
+      if (!nextFrom?.coords) {
+        const gpsRes = await resolveLiveGps();
+        if (gpsRes?.coords) {
+          nextFrom = { label: gpsRes.address || "Current GPS", coords: gpsRes.coords };
+          setFrom(nextFrom);
+        }
+      }
+      if (!nextFrom?.coords) return { error: "Origin GPS/address is not set yet. Allow location permission or name a starting place." };
+      const toHits = await geocodePlace(args.toQuery, undefined, true, nextFrom.coords).catch(
+        () => [],
+      );
+      if (!toHits.length) return { error: `Could not find destination '${args.toQuery}'.` };
+      const nextTo = toHits[0];
+      setTo(nextTo);
+      recordDestination(nextTo);
+      void compare(null, targetMode, width, pages, nextFrom, nextTo);
+      return { status: "started", from: nextFrom.label, to: nextTo.label, mode: targetMode };
+    }
+    if (name === "find_places_along_route") {
+      if (!r?.places?.length) {
+        return handleVoiceToolCall("find_nearby_places", {
+          query: args.query,
+          onlyOpen: Boolean(args.onlyOpen),
+        });
+      }
+      const q = String(args.query || "").toLowerCase();
+      const onlyOpen = args.onlyOpen !== false;
+      const hits = r.places
+        .filter((p) => {
+          const nameTxt = (p.p?.name || "").toLowerCase();
+          const catTxt = (p.p?.categories || []).join(" ").toLowerCase();
+          const grpTxt = `${p.group || ""} ${p.displayGroup || ""}`.toLowerCase();
+          const matchesQuery =
+            nameTxt.includes(q) ||
+            catTxt.includes(q) ||
+            grpTxt.includes(q) ||
+            (q.includes("pharm") && (catTxt.includes("pharmacy") || grpTxt.includes("clinic")));
+          if (!matchesQuery) return false;
+          if (!onlyOpen) return true;
+          return p.status === "Listed open" || p.status === "Listed open (Google)";
+        })
+        .slice(0, 6);
+      if (hits[0]) {
+        setSelectedMapPoi(hits[0]);
+        pick(hits[0].id);
+      }
+      return {
+        count: hits.length,
+        places: hits.map((p) => ({
+          name: p.p?.name || p.group,
+          status: p.status,
+          distanceFromRouteM: Math.round(p.metres),
+          address: p.p?.formatted || "",
+        })),
+      };
+    }
+    if (name === "start_or_stop_navigation") {
+      if (args.action === "stop") {
+        stopNavigation();
+        return { navActive: false };
+      }
+      if (!r) return { error: "Select a route first before starting navigation." };
+      startNavigation(r);
+      return { navActive: true, routeId: r.id };
+    }
+    return { error: `Unknown tool: ${name}` };
+  }
 
   function startNavigation(targetRoute = r) {
     if (!targetRoute) return;
@@ -582,6 +1313,7 @@ export default function Explorer({ user, login }) {
       remotePreview: !useLiveSeed,
     });
     setNavActive(true);
+    if (navVoice) getNavSpeaker().warmUp();
     if (typeof window !== "undefined" && window.innerWidth <= 760) {
       expand(false);
     }
@@ -649,7 +1381,7 @@ export default function Explorer({ user, login }) {
   useEffect(() => {
     if (!navActive || !simActive || !simPlaying || !r) return;
     const stepKmPerTick =
-      mode === "walk" ? 0.006 : mode === "bicycle" ? 0.015 : 0.024;
+      mode === "walk" ? 0.006 : mode === "bus" ? 0.016 : mode === "motorcycle" ? 0.021 : 0.024;
     const totalKm = r.km || 0.1;
     const timer = setInterval(() => {
       setSimDistanceKm((curr) => {
@@ -664,7 +1396,45 @@ export default function Explorer({ user, login }) {
     return () => clearInterval(timer);
   }, [navActive, simActive, simPlaying, r, mode]);
 
-  // Automatic off-route rerouting cleanly using customCandidate from current GPS point
+  // Keep Departure · IST automatically synced to current time when in Live "Now" mode
+  useEffect(() => {
+    if (!liveNowSync) return;
+    const syncClock = () => {
+      const nowStr = DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm");
+      setDate((prev) => (prev === nowStr ? prev : nowStr));
+    };
+    syncClock();
+    const t = setInterval(syncClock, 10000);
+    return () => clearInterval(t);
+  }, [liveNowSync]);
+
+  async function handleMapPickEndpoint(target, coords) {
+    if (!coords) return;
+    if (target === "from") {
+      invalidate();
+      setFrom({ label: "Map-selected starting point", coords });
+      if (!to.coords) {
+        setMapPickMode("to");
+      } else {
+        setMapPickMode(null);
+      }
+    } else {
+      invalidate(false);
+      setTo({ label: "Map-selected destination", coords });
+      setMapPickMode(null);
+    }
+    try {
+      const label = await reverse(coords, new AbortController().signal);
+      if (label) {
+        if (target === "from") setFrom({ label, coords });
+        else setTo({ label, coords });
+      }
+    } catch {
+      // coordinate remains usable immediately
+    }
+  }
+
+  // Automatic off-route rerouting cleanly using fastReroute (< 1s) first, then background scoring
   useEffect(() => {
     if (!navActive || simActive || !navProgress || !r || !to.coords) return;
     if (!navProgress.isOffRoute) {
@@ -676,7 +1446,7 @@ export default function Explorer({ user, login }) {
     if (
       offRouteStreakRef.current < 2 ||
       navRerouting ||
-      now - rerouteCooldownRef.current < 8000
+      now - rerouteCooldownRef.current < 4000
     )
       return;
     if (haversineMetres(navProgress.rawCoords, to.coords) > 60000) return;
@@ -689,25 +1459,37 @@ export default function Explorer({ user, login }) {
     setNavRerouting(true);
     (async () => {
       try {
-        const startMs = DateTime.fromISO(date, { zone }).toMillis();
-        const raw = await customCandidate(
+        const raw = await fastReroute(
           navProgress.rawCoords,
-          [],
           to.coords,
           mode,
           c.signal,
         );
-        const rerouted = await scoreCandidate(
+        c.signal.throwIfAborted();
+        const immediateRoute = {
+          ...r,
+          ...raw,
+          id: r.id,
+        };
+        setRoutes((curr) =>
+          curr.map((item) => (item.id === r.id ? immediateRoute : item)),
+        );
+        if (!c.signal.aborted) setNavRerouting(false);
+
+        // Refresh places & score silently in background without stalling live directions
+        const startMs = DateTime.fromISO(date, { zone }).toMillis();
+        const scored = await scoreCandidate(
           { ...raw, id: r.id },
           width,
           pages,
           Number.isFinite(startMs) ? startMs : Date.now(),
           c.signal,
-        );
-        c.signal.throwIfAborted();
-        setRoutes((curr) =>
-          curr.map((item) => (item.id === r.id ? rerouted : item)),
-        );
+        ).catch(() => null);
+        if (scored && !c.signal.aborted) {
+          setRoutes((curr) =>
+            curr.map((item) => (item.id === r.id ? scored : item)),
+          );
+        }
       } catch {
         // Keep current route cleanly on transient failure
       } finally {
@@ -716,49 +1498,46 @@ export default function Explorer({ user, login }) {
     })();
   }, [navActive, simActive, navProgress, r, to.coords, mode, width, pages, date, navRerouting]);
 
-  // Voice maneuver announcements (once per maneuver threshold, never spamming)
+  // Voice maneuver announcements (~135 m advance notice + turn execution cue via Gemini Aoede voice)
   useEffect(() => {
-    if (
-      !navActive ||
-      !navVoice ||
-      !navProgress ||
-      typeof window === "undefined" ||
-      !window.speechSynthesis
-    )
+    if (!navActive || !navVoice) {
+      navSpeakerRef.current?.cancel();
       return;
+    }
+    if (!navProgress) return;
     const bannerStep = navProgress.arrived
       ? navProgress.nextStep || navProgress.activeStep
-      : navProgress.nextStep &&
-          navProgress.nextStep.index !== navProgress.activeStep?.index
+      : navProgress.turnApproaching ||
+          (navProgress.nextStep &&
+            navProgress.nextStep.index !== navProgress.activeStep?.index)
         ? navProgress.nextStep
         : navProgress.activeStep;
     if (!bannerStep) return;
+
+    const speaker = getNavSpeaker();
+    speaker.warmUp();
 
     let cueKey = "";
     let spoken = "";
     if (navProgress.arrived) {
       cueKey = "arrived";
-      spoken = "You have arrived at your destination.";
-    } else if (navProgress.distanceToNextTurnM <= 45) {
+      spoken = formatSpokenDirection({ arrived: true });
+    } else if (navProgress.distanceToNextTurnM <= 30) {
       cueKey = `${bannerStep.index}:now`;
-      spoken = bannerStep.instruction;
+      spoken = formatSpokenDirection({ instruction: bannerStep.instruction, isNow: true });
     } else if (
-      navProgress.distanceToNextTurnM <= 180 &&
-      navProgress.distanceToNextTurnM >= 90
+      navProgress.distanceToNextTurnM <= 135 &&
+      bannerStep.maneuver !== "straight"
     ) {
       cueKey = `${bannerStep.index}:approaching`;
-      spoken = `In ${formatNavDistance(navProgress.distanceToNextTurnM)}, ${bannerStep.instruction}`;
+      spoken = formatSpokenDirection({
+        instruction: bannerStep.instruction,
+        distanceM: navProgress.distanceToNextTurnM,
+      });
     }
-    if (!cueKey || lastSpokenStepRef.current === cueKey) return;
+    if (!cueKey || lastSpokenStepRef.current === cueKey || !spoken) return;
     lastSpokenStepRef.current = cueKey;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(spoken);
-      utter.rate = 1.02;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // ignore speech synthesis restrictions
-    }
+    speaker.speak(spoken);
   }, [navActive, navVoice, navProgress]);
   useEffect(() => {
     if (
@@ -820,6 +1599,7 @@ export default function Explorer({ user, login }) {
               <Search
                 label="From"
                 value={from}
+                bias={position?.coords || DEFAULT_BLR_CENTER}
                 change={(v) => {
                   invalidate();
                   setFrom(v);
@@ -831,7 +1611,7 @@ export default function Explorer({ user, login }) {
               <Search
                 label="To"
                 value={to}
-                bias={from.coords}
+                bias={from.coords || position?.coords || DEFAULT_BLR_CENTER}
                 popular={popularDestinations}
                 onChoosePopular={recordDestination}
                 change={(v) => {
@@ -853,6 +1633,18 @@ export default function Explorer({ user, login }) {
           <div className="journey-quick-actions">
             <button type="button" className="journey-chip-btn" onClick={locate}>
               <LocateFixed size={12} /> Use my location
+            </button>
+            <button
+              type="button"
+              className="journey-chip-btn"
+              aria-pressed={Boolean(mapPickMode)}
+              onClick={() => {
+                community.pick(false);
+                setPickingVia(false);
+                setMapPickMode((curr) => (curr ? null : "from"));
+              }}
+            >
+              <MapPin size={12} /> {mapPickMode ? "Cancel map pick" : "Select on map"}
             </button>
             {position && from.coords === position.coords && (
               <button
@@ -907,9 +1699,10 @@ export default function Explorer({ user, login }) {
           <fieldset className="travel-modes">
             <legend>Travel mode</legend>
             {[
-              ["bicycle", "Cycle", Bike],
+              ["motorcycle", "2 Wheeler", Bike],
               ["drive", "Car", CarFront],
               ["walk", "Walk", Footprints],
+              ["bus", "Bus", Bus],
             ].map(([value, label, Icon]) => (
               <button
                 key={value}
@@ -930,13 +1723,22 @@ export default function Explorer({ user, login }) {
           <small className="mode-hint-text">
             {mode === "walk"
               ? "Walk weighting prioritizes open shops, medical/help points & minimal dark gaps."
-              : "Ride/drive weighting balances open businesses with main-road share & fewer turns."}
+              : mode === "bus"
+                ? "Bus mode matches nearby BMTC GTFS stops & upcoming IST departures along safe walking links."
+                : "2 Wheeler / car weighting balances open businesses with main-road share & fewer turns."}
           </small>
           <DeparturePicker
             value={date}
             zone={zone}
+            liveNow={liveNowSync}
+            onResetNow={() => {
+              invalidate(false);
+              setLiveNowSync(true);
+              setDate(DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm"));
+            }}
             onChange={(nextDate) => {
               invalidate(false);
+              setLiveNowSync(false);
               setDate(nextDate);
             }}
           />
@@ -985,23 +1787,58 @@ export default function Explorer({ user, login }) {
                   min
                 </strong>
                 <span className="route-score-pill">
-                  {x.score === null ? `Partial ${scoreLabel}` : scoreLabel}
+                  {x.scoringPending
+                    ? x.places.length > 0
+                      ? `Scoring… (${scoreLabel})`
+                      : "Scoring…"
+                    : x.score === null
+                      ? `Partial ${scoreLabel}`
+                      : scoreLabel}
                 </span>
               </div>
               <div className="route-badges">
                 <span className="route-badge">
                   {(x.distance / 1000).toFixed(2)} km
                 </span>
-                <span
-                  className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
-                >
-                  {x.id.replace("_", " ")}
-                </span>
+                {x.busMeta ? (
+                  <span className="route-badge active">
+                    {x.busMeta.isMetroCombo ? "Bus + Metro " : "BMTC "}
+                    {x.busMeta.routeNos.join(" → ")}
+                  </span>
+                ) : (
+                  <span
+                    className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
+                  >
+                    {x.id.replace("_", " ")}
+                  </span>
+                )}
                 {isFastest && <span className="route-badge fastest">Fastest</span>}
-                {isTopActivity && (
+                {isTopActivity && !x.busMeta && (
                   <span className="route-badge active">Higher activity</span>
                 )}
               </div>
+              {x.busMeta && (
+                <small style={{ display: "block", color: "#cde8b5", marginBottom: 4 }}>
+                  {x.busMeta.isMetroCombo ? (
+                    <>
+                      <strong>{x.busMeta.boardStop?.name}</strong> → Metro:{" "}
+                      <strong>{x.busMeta.metroSummary}</strong> →{" "}
+                      <strong>{x.busMeta.alightStop?.name}</strong>
+                      {x.busMeta.totalWalkM ? ` · Walk ${x.busMeta.totalWalkM} m` : ""}
+                    </>
+                  ) : (
+                    <>
+                      Board <strong>{x.busMeta.boardStop?.name}</strong>
+                      {x.busMeta.departureIst ? ` (${x.busMeta.departureIst})` : ""}
+                      {x.busMeta.transferStop ? ` → ${x.busMeta.transferStop.name}` : ""}
+                      {" → "}Alight <strong>{x.busMeta.alightStop?.name}</strong>
+                      {x.busMeta.walkToBoardM || x.busMeta.walkFromAlightM
+                        ? ` · Walk ${x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m`
+                        : ""}
+                    </>
+                  )}
+                </small>
+              )}
               <span>{x.known.length}/{x.places.length} known hours</span>
               <span className="route-comparison">
                 {m[0]} open shops · {m[1]} major roads
@@ -1177,6 +2014,7 @@ export default function Explorer({ user, login }) {
             pick(id);
           }}
           origin={from.coords}
+          destination={to.coords}
           filters={filters}
           filter={filter}
           alternatives={alternatives}
@@ -1189,8 +2027,21 @@ export default function Explorer({ user, login }) {
           pickingVia={pickingVia}
           onTogglePickVia={() => {
             community.pick(false);
+            setMapPickMode(null);
             setPickingVia((v) => !v);
           }}
+          mapPickMode={mapPickMode}
+          onPickEndpoint={handleMapPickEndpoint}
+          onChangeMapPickMode={(m) => {
+            setPickingVia(false);
+            community.pick(false);
+            setMapPickMode(m);
+          }}
+          showTraffic={showTraffic}
+          onToggleTraffic={() => setShowTraffic((v) => !v)}
+          trafficData={trafficData}
+          trafficLoading={trafficLoading}
+          trafficError={trafficError}
           onPickVia={addCustomVia}
           onClearVias={() => {
             setCustomVias([]);
@@ -1240,6 +2091,13 @@ export default function Explorer({ user, login }) {
             />
           }
         />
+        <GeminiVoiceAssistant
+          getContext={getVoiceContext}
+          onToolCall={handleVoiceToolCall}
+          navActive={navActive}
+          gpsReady={Boolean(navGps?.coords || position?.coords)}
+          onRequestGps={resolveLiveGps}
+        />
         {community.selected && (
           <ReportInfo
             r={community.selected}
@@ -1250,6 +2108,7 @@ export default function Explorer({ user, login }) {
           <PlaceInfo
             findBusiness={r ? () => openDiscovery({ routeId: r.id, poi: poi || selectedMapPoi }) : undefined}
             p={poi || selectedMapPoi}
+            destCoords={to.coords}
             close={() => {
               pick("");
               setSelectedMapPoi(null);

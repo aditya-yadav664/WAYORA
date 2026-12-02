@@ -541,7 +541,74 @@
   color: #c5f36a;
 }
 
+.comm-showcase {
+  margin-top: 34px;
+  padding: 32px;
+  border-radius: 20px;
+  border: 1px solid #304742;
+  background: linear-gradient(135deg, rgba(19, 32, 36, 0.96), rgba(12, 20, 22, 0.96));
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 24px;
+  align-items: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+}
+
+.comm-showcase-copy h2 {
+  margin: 8px 0 10px;
+  font-size: clamp(26px, 3vw, 36px);
+}
+
+.comm-showcase-copy p {
+  margin: 0 0 18px;
+  color: #a8bbb6;
+  line-height: 1.55;
+}
+
+.comm-showcase-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #93a8a2;
+  font-size: 12.5px;
+}
+
+.comm-showcase-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.comm-mini-card {
+  background: rgba(11, 18, 21, 0.78);
+  border: 1px solid #2b403b;
+  border-radius: 14px;
+  padding: 15px;
+  display: grid;
+  gap: 5px;
+}
+
+.comm-mini-card svg {
+  color: #c5f36a;
+}
+
+.comm-mini-card strong {
+  font-size: 14px;
+}
+
+.comm-mini-card span {
+  font-size: 12px;
+  color: #9cb0ab;
+  line-height: 1.4;
+}
+
 @media (max-width: 920px) {
+  .comm-showcase {
+    grid-template-columns: 1fr;
+  }
+  .comm-showcase-cards {
+    grid-template-columns: 1fr;
+  }
   .dl-hero-grid,
   .dl-formula-grid,
   .dl-cards,

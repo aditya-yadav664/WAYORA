@@ -1,6 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { MapPin, X } from "lucide-react";
-import { search } from "./api";
+import { resolveSearchItem, search } from "./api";
+
+function formatDistTag(m) {
+  if (!Number.isFinite(m)) return "";
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+}
+
 export default function Search({
   label,
   value,
@@ -15,11 +21,14 @@ export default function Search({
     [items, set] = useState([]),
     [active, index] = useState(-1),
     [status, note] = useState("");
+  const biasLng = Array.isArray(bias) ? bias[0] : undefined;
+  const biasLat = Array.isArray(bias) ? bias[1] : undefined;
+  const hasCoords = Boolean(value.coords);
   useEffect(() => {
     set([]);
     index(-1);
     note("");
-    if (!open || value.coords || value.label.trim().length < 3) return;
+    if (!open || hasCoords || value.label.trim().length < 2) return;
     const c = new AbortController(),
       timer = setTimeout(async () => {
         note("Searching…");
@@ -28,29 +37,36 @@ export default function Search({
           if (!c.signal.aborted) {
             set(data);
             note(
-              data.length ? "" : "No addresses found. Try another landmark.",
+              data.length ? "" : "No places found. Try a street, college, or area name.",
             );
           }
         } catch {
           if (!c.signal.aborted)
             note("Search unavailable. Edit the address to retry.");
         }
-      }, 300);
+      }, 240);
     return () => {
       clearTimeout(timer);
       c.abort();
     };
-  }, [open, value, bias]);
+  }, [open, value.label, hasCoords, biasLng, biasLat]);
   const q = value.label.trim().toLowerCase();
-  const showPopular = open && !value.coords && value.label.trim().length < 3 && popular.length > 0;
+  const showPopular = open && !value.coords && value.label.trim().length < 2 && popular.length > 0;
   const popularMatches = showPopular
     ? popular.filter((p) => !q || p.label.toLowerCase().includes(q)).slice(0, 6)
     : [];
   const displayedItems = showPopular ? popularMatches : items;
 
-  function choose(item) {
-    if (onChoosePopular) onChoosePopular(item);
-    change(item);
+  async function choose(item) {
+    if (!item) return;
+    let resolved = item;
+    if (!Array.isArray(item.coords) && item.placeId) {
+      note("Pinning location…");
+      resolved = (await resolveSearchItem(item)) || item;
+    }
+    if (onChoosePopular) onChoosePopular(resolved);
+    change(resolved);
+    note("");
     toggle(false);
   }
   return (
@@ -102,7 +118,9 @@ export default function Search({
               );
             } else if (e.key === "Enter" && open && !value.coords) {
               e.preventDefault();
-              if (displayedItems[active]) choose(displayedItems[active]);
+              if (displayedItems[active] || displayedItems[0]) {
+                void choose(displayedItems[active] || displayedItems[0]);
+              }
             }
           }}
         />
@@ -148,7 +166,7 @@ export default function Search({
                   </strong>
                   <small>
                     {x.feature
-                      ? `${x.feature.properties.address_line2 || ""} · ${x.feature.properties.result_type || ""}`
+                      ? `${x.feature.properties.address_line2 || ""}${formatDistTag(x.distanceM) ? ` · ${formatDistTag(x.distanceM)}` : ""}${x.source ? ` · ${x.source}` : x.feature.properties.result_type ? ` · ${x.feature.properties.result_type}` : ""}`
                       : x.searches > 1
                         ? `Searched ${x.searches}× · Quick pick`
                         : x.tag || "Popular Bengaluru hub"}
@@ -159,8 +177,8 @@ export default function Search({
           </div>
           <small role="status">
             {status ||
-              (!showPopular && value.label.length < 3
-                ? "Type at least three characters."
+              (!showPopular && value.label.trim().length < 2
+                ? "Type at least two characters."
                 : "")}
           </small>
         </div>

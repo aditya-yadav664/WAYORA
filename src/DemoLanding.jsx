@@ -355,7 +355,7 @@ function DemoRoutePreview() {
   );
 }
 
-export function DemoLanding({ user, onOpenDialog }) {
+export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
   const [formulaMode, setFormulaMode] = useState("walk");
   const formulaRows = FORMULA_BY_MODE[formulaMode];
 
@@ -653,14 +653,66 @@ export function DemoLanding({ user, onOpenDialog }) {
                 </span>
               </div>
             ))}
-            <button
-              type="button"
-              className="secondary"
-              style={{ marginTop: 18 }}
-              onClick={() => onOpenDialog("Join the community")}
-            >
-              {user ? "Open your account" : "Sign in to contribute reports"} <ArrowRight />
-            </button>
+          </div>
+        </div>
+
+        <div className="wrap comm-showcase">
+          <div className="comm-showcase-copy">
+            <small className="kicker">BENGALURU COMMUTER CIRCLE</small>
+            <h2>Enter the Wayora Community Hub</h2>
+            <p>
+              See real-time ~120 m fuzzed human intensity across Bengaluru streets, read
+              permanent street-safety reports from verified commuters, and share
+              safe-arrival or companion check-ins.
+            </p>
+            <div className="cta" style={{ marginBottom: 10 }}>
+              {user ? (
+                <a className="primary" href="/community">
+                  Enter Community Hub <ArrowRight />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() =>
+                    onCommunityGoogleSignIn
+                      ? onCommunityGoogleSignIn()
+                      : onOpenDialog("Join the community")
+                  }
+                >
+                  Sign in with Google &amp; Enter <ArrowRight />
+                </button>
+              )}
+              <a className="secondary" href="/community">
+                Preview Community Hub
+              </a>
+            </div>
+            <small className="comm-showcase-note">
+              <ShieldCheck size={14} /> 1-click Google Sign-In · Permanent street reports (no
+              expiry) · ~120 m fuzzed privacy
+            </small>
+          </div>
+          <div className="comm-showcase-cards">
+            <div className="comm-mini-card">
+              <Activity size={17} />
+              <strong>Live Human Intensity</strong>
+              <span>Opt-in ~120 m street footfall heatmap</span>
+            </div>
+            <div className="comm-mini-card">
+              <MessageCircle size={17} />
+              <strong>Permanent Street Feed</strong>
+              <span>Reports stay saved — zero disappearance timer</span>
+            </div>
+            <div className="comm-mini-card">
+              <Users size={17} />
+              <strong>Companion &amp; Escort Pings</strong>
+              <span>Coordinate nearby Metro / BMTC walks</span>
+            </div>
+            <div className="comm-mini-card">
+              <MapPin size={17} />
+              <strong>Direct Route Handoff</strong>
+              <span>Jump from any community tip to Safe Explorer</span>
+            </div>
           </div>
         </div>
       </section>

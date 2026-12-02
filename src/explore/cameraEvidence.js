@@ -202,3 +202,29 @@ export async function loadCameraEvidence(route, signal) {
     ...mapped,
   };
 }
+
+/** Finds nearby Bengaluru mapped CCTV surveillance nodes within `radiusM` of `coords`. */
+export async function findNearbyCameras(coords, radiusM = 600) {
+  if (!Array.isArray(coords) || coords.length < 2) return [];
+  const localNodes = await loadLocalCameras();
+  const cosLat = Math.cos((coords[1] * Math.PI) / 180);
+  const hits = [];
+  for (const node of localNodes) {
+    const lon = node.lon ?? node.coords?.[0];
+    const lat = node.lat ?? node.coords?.[1];
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    const distM = Math.hypot((lat - coords[1]) * 111195, (lon - coords[0]) * 111195 * cosLat);
+    if (distM <= radiusM) {
+      hits.push({
+        id: node.id,
+        coords: [lon, lat],
+        label: node.label || node.op || "Surveillance camera",
+        zone: node.zone || "public",
+        type: node.type || "camera",
+        distanceM: Math.round(distM),
+      });
+    }
+  }
+  hits.sort((a, b) => a.distanceM - b.distanceM);
+  return hits;
+}

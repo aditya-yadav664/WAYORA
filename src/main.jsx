@@ -2,6 +2,12 @@ import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Menu, X } from "lucide-react";
 const Explorer = React.lazy(() => import("./explore/Explorer"));
+const TrafficDemo = React.lazy(() =>
+  import("./TrafficDemo").then((m) => ({ default: m.TrafficDemo })),
+);
+const CommunityHub = React.lazy(() =>
+  import("./CommunityHub").then((m) => ({ default: m.CommunityHub })),
+);
 import { DemoLanding } from "./DemoLanding";
 import { supabase } from "./supabase";
 import "./styles.css";
@@ -25,11 +31,16 @@ function Brand() {
   );
 }
 function NavLinks() {
-  return nav.map(([label, id]) => (
-    <a key={id} href={"/#" + id}>
-      {label}
-    </a>
-  ));
+  return (
+    <>
+      {nav.map(([label, id]) => (
+        <a key={id} href={"/#" + id}>
+          {label}
+        </a>
+      ))}
+      <a href="/community" style={{ whiteSpace: "nowrap" }}>Community</a>
+    </>
+  );
 }
 function App() {
   const [open, menu] = useState(false),
@@ -65,7 +76,7 @@ function App() {
       dialog.current.showModal();
     }
   }, [modal]);
-  async function signWithGoogle() {
+  async function signWithGoogle(redirectPath = window.location.pathname) {
     if (!supabase) {
       message("Google sign-in is unavailable on this site.");
       return;
@@ -76,7 +87,7 @@ function App() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin + window.location.pathname,
+          redirectTo: window.location.origin + redirectPath,
         },
       });
       if (error) throw error;
@@ -86,7 +97,10 @@ function App() {
       working(false);
     }
   }
-  const isExplore = window.location.pathname === "/explore";
+  const path = window.location.pathname;
+  const isExplore = path === "/explore";
+  const isTrafficDemo = path === "/traffic-demo";
+  const isCommunity = path === "/community";
   return (
     <>
       <header>
@@ -117,8 +131,23 @@ function App() {
         <React.Suspense fallback={<p>Loading route explorer…</p>}>
           <Explorer user={user} login={() => show("Log in")} />
         </React.Suspense>
+      ) : isTrafficDemo ? (
+        <React.Suspense fallback={<p>Loading traffic sandbox…</p>}>
+          <TrafficDemo />
+        </React.Suspense>
+      ) : isCommunity ? (
+        <React.Suspense fallback={<p>Loading community hub…</p>}>
+          <CommunityHub
+            user={user}
+            onSignIn={() => signWithGoogle("/community")}
+          />
+        </React.Suspense>
       ) : (
-        <DemoLanding user={user} onOpenDialog={(name) => show(name)} />
+        <DemoLanding
+          user={user}
+          onOpenDialog={(name) => show(name)}
+          onCommunityGoogleSignIn={() => signWithGoogle("/community")}
+        />
       )}
       <dialog aria-label={modal} ref={dialog} onClose={() => show("")}>
         <button

@@ -1,0 +1,942 @@
+const GEMINI_KEY_STORAGE = "wayora_gemini_api_key_v1";
+export const DEFAULT_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+
+export const WAYORA_TOOL_DECLARATIONS = [
+  {
+    name: "get_live_location",
+    description:
+      "Read or actively request live browser GPS location permission and reverse-geocoded street address for the user. ALWAYS call this first when the user asks 'where am I', 'nearest ... to me', or any question relative to their current position.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        forceRefresh: {
+          type: "BOOLEAN",
+          description: "Set true to trigger a fresh high-accuracy GPS read even if a cached coordinate exists.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_trip_context",
+    description:
+      "Read the user's full live Wayora state: GPS coordinates/address, origin, destination, travel mode, departure time (IST), all computed routes with safety scores & component breakdowns, open shops, dark gaps, CCTV counts, community reports, live traffic delay, and active navigation status.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "find_nearby_places",
+    description:
+      "Search real nearby places across Wayora's live map sources (Overture + Geoapify + route places) around the user's live GPS location, active origin, or map center — works even with NO route planned. Ideal for 'nearest bus stand', 'metro station near me', 'closest ATM/hospital/pharmacy/cafe'.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Place type or keyword, e.g. 'bus stand', 'bus stop', 'metro', 'hospital', 'pharmacy', 'atm', 'police', 'cafe', 'petrol'",
+        },
+        radiusM: {
+          type: "NUMBER",
+          description: "Search radius in metres (defaults to 1500m, max 5000m).",
+        },
+        onlyOpen: {
+          type: "BOOLEAN",
+          description: "If true, filter route places to open ones when available.",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "get_bus_schedule",
+    description:
+      "Query Wayora's bundled Bengaluru BMTC GTFS bus timetables around the user's live GPS, origin, a named stop, or along the selected route. Returns BMTC route numbers, headsigns/destinations, upcoming scheduled IST departure times, minutes until departure, active service windows, and morning first-bus times.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        stopName: {
+          type: "STRING",
+          description: "Optional bus stop name filter, e.g. 'Malleshpalya' or 'Majestic'",
+        },
+        destinationQuery: {
+          type: "STRING",
+          description: "Optional destination/headsign filter, e.g. 'Shivajinagara', 'KR Market', 'Indiranagar'",
+        },
+        routeNo: {
+          type: "STRING",
+          description: "Optional BMTC route number, e.g. '314-P', 'MF-1F', '335-E'",
+        },
+        radiusM: {
+          type: "NUMBER",
+          description: "Search radius in metres around current GPS/origin (defaults to 1500m, max 4000m).",
+        },
+      },
+    },
+  },
+  {
+    name: "get_map_safety_insights",
+    description:
+      "Inspect full Wayora map & safety data: route activity score breakdown, dark/quiet stretches, mapped street CCTV surveillance camera locations (both on route and around live GPS), nearby community street safety reports, live Google traffic congestion, and turn-by-turn upcoming navigation steps.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "plan_route",
+    description:
+      "Search places and calculate/compare Wayora routes between an origin and destination (uses current From/GPS if origin is omitted).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        fromQuery: { type: "STRING", description: "Optional starting location or address" },
+        toQuery: { type: "STRING", description: "Destination place or address" },
+        mode: {
+          type: "STRING",
+          description: "Travel mode: walk, motorcycle, drive, or bus",
+        },
+      },
+      required: ["toQuery"],
+    },
+  },
+  {
+    name: "select_route",
+    description:
+      "Switch the active route on the map by route letter/name (e.g. 'Route A', 'Route B', 'Route C', 'safest', or 'fastest').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        target: { type: "STRING", description: "Route letter, id, 'fastest', or 'safest'" },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "update_trip_settings",
+    description:
+      "Change travel mode (walk, motorcycle, drive, or bus) or departure time (e.g. 'now' for live IST time) on the Wayora planner.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        mode: { type: "STRING", description: "Optional travel mode: walk, motorcycle, drive, or bus" },
+        departure: { type: "STRING", description: "Optional 'now' for live time or YYYY-MM-DDTHH:MM in IST" },
+      },
+    },
+  },
+  {
+    name: "toggle_live_traffic",
+    description: "Turn the live Google congestion overlay ON or OFF on the map.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        enabled: { type: "BOOLEAN", description: "true to turn on, false to turn off" },
+      },
+      required: ["enabled"],
+    },
+  },
+  {
+    name: "find_places_along_route",
+    description:
+      "Search real places along the currently selected route (such as open pharmacies, hospitals, police stations, cafes, petrol pumps, or specific shops) and optionally highlight the closest open match on the map.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Category or place name, e.g. 'pharmacy', 'hospital', 'cafe', 'police'",
+        },
+        onlyOpen: { type: "BOOLEAN", description: "Filter to places listed open at passing time" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "start_or_stop_navigation",
+    description: "Start or stop hands-free turn-by-turn live directions on the selected route.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: { type: "STRING", description: "'start' or 'stop'" },
+      },
+      required: ["action"],
+    },
+  },
+];
+
+export function getStoredGeminiKey() {
+  const envKey = import.meta.env?.VITE_GEMINI_API_KEY;
+  if (envKey && envKey.trim()) return envKey.trim();
+  if (typeof localStorage !== "undefined") {
+    return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+  }
+  return "";
+}
+
+export function setStoredGeminiKey(key) {
+  if (typeof localStorage === "undefined") return;
+  const trimmed = String(key || "").trim();
+  if (trimmed) localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
+  else localStorage.removeItem(GEMINI_KEY_STORAGE);
+}
+
+const modelDiscoveryCache = new Map();
+
+/**
+ * Queries Google's v1beta models list to pick an active model supporting `bidiGenerateContent`
+ * (falling back cleanly to DEFAULT_LIVE_MODEL if listing fails).
+ */
+export async function discoverLiveModel(apiKey, signal) {
+  if (!apiKey || apiKey.startsWith("auth_tokens/")) return DEFAULT_LIVE_MODEL;
+  if (modelDiscoveryCache.has(apiKey)) return modelDiscoveryCache.get(apiKey);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(apiKey)}`,
+      { signal },
+    );
+    if (!res.ok) return DEFAULT_LIVE_MODEL;
+    const data = await res.json();
+    const candidates = (data?.models || []).filter((m) =>
+      Array.isArray(m.supportedGenerationMethods) &&
+      m.supportedGenerationMethods.includes("bidiGenerateContent"),
+    );
+    if (!candidates.length) return DEFAULT_LIVE_MODEL;
+    const preferred =
+      candidates.find((m) => /gemini-2\.5-flash-native-audio-latest/i.test(m.name)) ||
+      candidates.find((m) => /gemini-2\.5-flash-native-audio-preview-12-2025/i.test(m.name)) ||
+      candidates.find((m) => /native-audio/i.test(m.name)) ||
+      candidates.find((m) => /gemini-3\.8-live$/i.test(m.name)) ||
+      candidates[0];
+    const resolved = preferred?.name || DEFAULT_LIVE_MODEL;
+    modelDiscoveryCache.set(apiKey, resolved);
+    return resolved;
+  } catch {
+    return DEFAULT_LIVE_MODEL;
+  }
+}
+
+export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = null) {
+  const ctxSummary = liveContext ? JSON.stringify(liveContext) : "No trip planned yet.";
+  return {
+    setup: {
+      model: model.startsWith("models/") ? model : `models/${model}`,
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        thinkingConfig: {
+          thinkingBudget: 96,
+        },
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: "Aoede",
+            },
+          },
+        },
+      },
+      realtimeInputConfig: {
+        automaticActivityDetection: {
+          disabled: false,
+          startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+          endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+          prefixPaddingMs: 120,
+          silenceDurationMs: 450,
+        },
+      },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      systemInstruction: {
+        parts: [
+          {
+            text: [
+              "You are Wayora Live Voice, a natural real-time AI companion built into the Wayora navigation & street-activity explorer.",
+              "LANGUAGE RULE: The user is speaking English (including Indian English and Bengaluru place names like Malleshpalya, Koramangala, Indiranagar, G.M Palya, Majestic). Always treat ambiguous audio as English and write/respond in English (Latin script), never switch to Hindi or Devanagari unless the user explicitly speaks a full non-English sentence.",
+              "You can answer ANY question the user asks — general knowledge, Bengaluru places, local culture, math, coding, travel advice, weather, translations, or live navigation questions.",
+              "Never behave like a canned Q&A bot: respond conversationally, concisely (typically 1-3 short spoken sentences unless the user asks for depth), and naturally.",
+              "You have FULL access to ALL Wayora map data via your tools + Google Search:",
+              "1) Live browser GPS coordinates & reverse-geocoded street address (get_live_location).",
+              "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) with route numbers, headsigns, scheduled IST departure times, minutes until next bus, and first/last bus operating windows.",
+              "3) Bengaluru Namma Metro stations & daily schedules across 83 stations (Purple, Green, and Yellow Lines with Monday, Tue-Sat, and Sunday first/last metro train times), plus nearby shops, pharmacies, hospitals, ATMs, fuel, restaurants, and opening hours (find_nearby_places / find_places_along_route).",
+              "4) Street-level CCTV camera counts & locations, dark/quiet route stretches, activity safety score breakdowns, community street safety reports, live Google traffic congestion, and turn-by-turn navigation steps (get_map_safety_insights / get_trip_context / toggle_live_traffic).",
+              "5) Full route planning, route comparison, travel mode / departure time changes, and live navigation control (plan_route / select_route / update_trip_settings / start_or_stop_navigation).",
+              "CRITICAL RULES: Whenever the user asks about 'where am I', 'nearest ...', or '... to me', call get_live_location and/or find_nearby_places first. Whenever the user asks about buses, bus routes, next bus, bus schedules, or arrivals, ALWAYS call get_bus_schedule BEFORE answering — never say you lack bus schedules (if answering from BMTC GTFS timetables, state the scheduled times, route numbers, headsigns, and operating window clearly, and if no more buses run tonight past the last bus time, state tonight's last bus and tomorrow's first bus times from the tool). Whenever asked about CCTV, safety scores, dark stretches, community reports, or live traffic, call get_map_safety_insights first. Never invent numbers not returned by your tools.",
+              `Current Wayora session snapshot (IST): ${ctxSummary}`,
+            ].join(" "),
+          },
+        ],
+      },
+      tools: [
+        { googleSearch: {} },
+        { functionDeclarations: WAYORA_TOOL_DECLARATIONS },
+      ],
+    },
+  };
+}
+
+/** Converts Float32 [-1, 1] mic samples into base64 little-endian Int16 PCM chunks. */
+export function float32ToInt16Base64(float32Array) {
+  const pcm = new Int16Array(float32Array.length);
+  for (let i = 0; i < float32Array.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32Array[i]));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const bytes = new Uint8Array(pcm.buffer);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/** Decodes 16-bit PCM base64 from Gemini Live (24 kHz mono) into Float32Array samples. */
+export function pcm16Base64ToFloat32(base64) {
+  const bin = atob(base64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const out = new Float32Array(Math.floor(len / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+/** Downsamples source Float32 buffer to targetRate (16 kHz) when browser AudioContext runs at 44.1/48 kHz. */
+export function downsampleFloat32(buffer, sourceRate, targetRate = 16000) {
+  if (!sourceRate || sourceRate === targetRate) return buffer;
+  const ratio = sourceRate / targetRate;
+  const outLen = Math.max(1, Math.round(buffer.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(buffer.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += buffer[j];
+      count++;
+    }
+    out[i] = count ? sum / count : buffer[Math.min(buffer.length - 1, start)];
+  }
+  return out;
+}
+
+export function computeRms(float32Array) {
+  if (!float32Array?.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < float32Array.length; i++) {
+    const s = float32Array[i];
+    sum += s * s;
+  }
+  return Math.sqrt(sum / float32Array.length);
+}
+
+/**
+ * Adaptive client-side VAD with pre-roll ring buffer so ambient room/fan noise never delays
+ * end-of-turn detection or causes long silent stalls before showing input transcription.
+ */
+export class AdaptiveSpeechGate {
+  constructor({
+    preRollFrames = 5,
+    onsetFrames = 3,
+    silenceFramesEnd = 6,
+    calibrationFrames = 5,
+    maxSpeechFrames = 140,
+  } = {}) {
+    this.preRollFrames = preRollFrames;
+    this.onsetFrames = onsetFrames;
+    this.silenceFramesEnd = silenceFramesEnd;
+    this.calibrationFrames = calibrationFrames;
+    this.maxSpeechFrames = maxSpeechFrames;
+    this.reset();
+  }
+
+  reset() {
+    this.inSpeech = false;
+    this.noiseFloor = 0.005;
+    this.calibrated = 0;
+    this.voiceStreak = 0;
+    this.quietStreak = 0;
+    this.speechFrames = 0;
+    this.preRoll = [];
+  }
+
+  resetSpeech() {
+    this.inSpeech = false;
+    this.voiceStreak = 0;
+    this.quietStreak = 0;
+    this.speechFrames = 0;
+    this.preRoll = [];
+  }
+
+  push(frame, { isSpeakingOutput = false } = {}) {
+    const rms = computeRms(frame);
+    if (this.calibrated < this.calibrationFrames) {
+      this.calibrated++;
+      this.noiseFloor =
+        this.calibrated === 1
+          ? Math.min(0.05, Math.max(0.002, rms))
+          : Math.min(0.05, Math.max(0.002, this.noiseFloor * 0.7 + rms * 0.3));
+      this.preRoll.push(frame);
+      if (this.preRoll.length > this.preRollFrames) this.preRoll.shift();
+      return { started: false, frames: [], ended: false, rms };
+    }
+
+    const startThresh = isSpeakingOutput
+      ? Math.max(0.048, this.noiseFloor * 3.8)
+      : Math.max(0.028, this.noiseFloor * 3.2);
+    const keepThresh = Math.max(0.014, this.noiseFloor * 2.0);
+
+    if (!this.inSpeech) {
+      this.preRoll.push(frame);
+      if (this.preRoll.length > this.preRollFrames) this.preRoll.shift();
+
+      if (rms > startThresh) {
+        this.voiceStreak++;
+        if (this.voiceStreak >= this.onsetFrames) {
+          this.inSpeech = true;
+          this.voiceStreak = 0;
+          this.quietStreak = 0;
+          this.speechFrames = 1;
+          const out = [...this.preRoll];
+          this.preRoll = [];
+          return { started: true, frames: out, ended: false, rms };
+        }
+        return { started: false, frames: [], ended: false, rms };
+      }
+
+      this.voiceStreak = 0;
+      this.noiseFloor = Math.min(0.05, Math.max(0.002, this.noiseFloor * 0.94 + rms * 0.06));
+      return { started: false, frames: [], ended: false, rms };
+    }
+
+    this.speechFrames++;
+    if (rms < keepThresh) {
+      this.quietStreak++;
+    } else {
+      this.quietStreak = 0;
+    }
+
+    const hitMax = this.speechFrames >= this.maxSpeechFrames;
+    const ended = this.quietStreak >= this.silenceFramesEnd || hitMax;
+    if (hitMax) {
+      // If steady room hum triggered maxSpeechFrames, raise noise floor so it stops re-triggering
+      this.noiseFloor = Math.min(0.06, Math.max(this.noiseFloor, rms * 1.1));
+    }
+    if (ended) {
+      this.resetSpeech();
+      return { started: false, frames: [frame], ended: true, rms };
+    }
+    return { started: false, frames: [frame], ended: false, rms };
+  }
+}
+
+const WORKLET_CODE = `
+class WayoraMicProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    const targetSize = Math.max(512, Math.min(4096, Math.round((sampleRate || 16000) * 0.06)));
+    this.buf = new Float32Array(targetSize);
+    this.offset = 0;
+  }
+  process(inputs) {
+    const ch = inputs?.[0]?.[0];
+    if (!ch || !ch.length) return true;
+    let read = 0;
+    while (read < ch.length) {
+      const copyLen = Math.min(ch.length - read, this.buf.length - this.offset);
+      this.buf.set(ch.subarray(read, read + copyLen), this.offset);
+      this.offset += copyLen;
+      read += copyLen;
+      if (this.offset >= this.buf.length) {
+        this.port.postMessage(this.buf.slice(0));
+        this.offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("wayora-mic-processor", WayoraMicProcessor);
+`;
+
+export class GeminiLiveSession {
+  constructor({ apiKey, getContext, onToolCall, onState, onTranscript, onMicLevel, onError }) {
+    this.apiKey = apiKey;
+    this.getContext = getContext;
+    this.onToolCall = onToolCall;
+    this.onState = onState;
+    this.onTranscript = onTranscript;
+    this.onMicLevel = onMicLevel;
+    this.onError = onError;
+
+    this.ws = null;
+    this.micStream = null;
+    this.inCtx = null;
+    this.outCtx = null;
+    this.workletNode = null;
+    this.scriptNode = null;
+    this.nextPlayTime = 0;
+    this.activeSources = new Set();
+    this.echoCooldownUntil = 0;
+    this.awaitingReplyUntil = 0;
+    this.muted = false;
+    this.closed = false;
+    this.setupDone = false;
+    this.speechGate = new AdaptiveSpeechGate();
+  }
+
+  async connect({ enableMic = true } = {}) {
+    this.closed = false;
+    this.onState?.("connecting");
+    const isEphemeral = this.apiKey.startsWith("auth_tokens/");
+    const AudioCtx = typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext);
+    if (AudioCtx && !this.outCtx) {
+      this.outCtx = new AudioCtx({ sampleRate: 24000 });
+      this.outCtx.resume().catch(() => {});
+      this.nextPlayTime = this.outCtx.currentTime;
+    }
+
+    // Start mic capture + model discovery in parallel so user can speak right away
+    const micPromise =
+      enableMic && typeof navigator !== "undefined" && navigator.mediaDevices
+        ? navigator.mediaDevices
+            .getUserMedia({
+              audio: {
+                channelCount: 1,
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+            })
+            .catch((err) => ({ _micErr: err }))
+        : Promise.resolve(null);
+
+    const [model, streamOrErr] = await Promise.all([discoverLiveModel(this.apiKey), micPromise]);
+    if (this.closed) {
+      if (streamOrErr && !streamOrErr._micErr) {
+        streamOrErr.getTracks().forEach((t) => t.stop());
+      }
+      return;
+    }
+
+    const baseWs = isEphemeral
+      ? `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(this.apiKey)}`
+      : `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.apiKey)}`;
+
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(baseWs);
+      this.ws = ws;
+      let settled = false;
+
+      ws.onopen = () => {
+        const setupPayload = buildWayoraLiveSetup(model, this.getContext?.());
+        ws.send(JSON.stringify(setupPayload));
+      };
+
+      ws.onmessage = async (ev) => {
+        try {
+          const text = ev.data instanceof Blob ? await ev.data.text() : ev.data;
+          const msg = JSON.parse(text);
+
+          if (msg.setupComplete && !this.setupDone) {
+            this.setupDone = true;
+            settled = true;
+            this.onState?.(enableMic ? "listening" : "ready");
+            resolve();
+            return;
+          }
+
+          await this.handleServerMessage(msg);
+        } catch {
+          /* ignore malformed keepalive frame */
+        }
+      };
+
+      ws.onerror = () => {
+        const err = Error("Gemini Live WebSocket connection failed. Check your Gemini API key.");
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.onError?.(err.message);
+        }
+      };
+
+      ws.onclose = (ev) => {
+        const reason = ev?.reason || (ev?.code === 1008 ? "Invalid or unauthorized Gemini API key." : "");
+        if (!settled) {
+          settled = true;
+          reject(Error(reason || `Gemini Live closed (${ev.code})`));
+        } else if (!this.closed) {
+          this.onError?.(reason || "Gemini Live session ended.");
+          this.stop();
+        }
+      };
+    });
+
+    if (enableMic && !this.closed) {
+      if (streamOrErr?._micErr) {
+        this.onError?.(
+          streamOrErr._micErr?.message || "Microphone unavailable — you can still type any question below.",
+        );
+        this.onState?.("ready");
+      } else if (streamOrErr) {
+        this.micStream = streamOrErr;
+        await this.startMic().catch((err) => {
+          this.onError?.(
+            err?.message || "Microphone unavailable — you can still type any question below.",
+          );
+          this.onState?.("ready");
+        });
+      }
+    }
+  }
+
+  async startMic() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    if (!this.micStream) {
+      this.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    this.inCtx = new AudioCtx({ sampleRate: 16000 });
+    await this.inCtx.resume().catch(() => {});
+    const source = this.inCtx.createMediaStreamSource(this.micStream);
+    this.silentGain = this.inCtx.createGain();
+    this.silentGain.gain.value = 0;
+
+    const sendFrame = (samples16k) => {
+      const data = float32ToInt16Base64(samples16k);
+      this.ws.send(
+        JSON.stringify({
+          realtimeInput: {
+            audio: { mimeType: "audio/pcm;rate=16000", data },
+          },
+        }),
+      );
+    };
+
+    const sendPcm = (floatBuf) => {
+      if (this.muted || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) {
+        this.onMicLevel?.(0);
+        return;
+      }
+      const down = downsampleFloat32(floatBuf, this.inCtx.sampleRate, 16000);
+      // Mute speaker bleed cleanly while Gemini speaks by streaming silent PCM frames
+      if (this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) {
+        this.onMicLevel?.(0);
+        sendFrame(new Float32Array(down.length));
+        return;
+      }
+      const rms = computeRms(down);
+      this.onMicLevel?.(Math.min(1, rms * 12));
+      sendFrame(down);
+    };
+
+    if (this.inCtx.audioWorklet && typeof Blob !== "undefined") {
+      try {
+        const blobUrl = URL.createObjectURL(
+          new Blob([WORKLET_CODE], { type: "application/javascript" }),
+        );
+        await this.inCtx.audioWorklet.addModule(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+        this.workletNode = new AudioWorkletNode(this.inCtx, "wayora-mic-processor");
+        this.workletNode.port.onmessage = (e) => sendPcm(e.data);
+        source.connect(this.workletNode);
+        this.workletNode.connect(this.silentGain);
+        this.silentGain.connect(this.inCtx.destination);
+        this.onState?.("listening");
+        return;
+      } catch {
+        /* fallback cleanly to ScriptProcessorNode */
+      }
+    }
+
+    this.scriptNode = this.inCtx.createScriptProcessor(1024, 1, 1);
+    this.scriptNode.onaudioprocess = (e) => {
+      sendPcm(e.inputBuffer.getChannelData(0));
+    };
+    source.connect(this.scriptNode);
+    this.scriptNode.connect(this.silentGain);
+    this.silentGain.connect(this.inCtx.destination);
+    this.onState?.("listening");
+  }
+
+  commitAudioTurn() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return;
+    this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+  }
+
+  setMuted(muted) {
+    const next = Boolean(muted);
+    if (next && !this.muted) {
+      this.commitAudioTurn();
+      this.onMicLevel?.(0);
+    }
+    this.muted = next;
+    this.onState?.(this.muted ? "muted" : "listening");
+  }
+
+  sendText(text) {
+    const clean = String(text || "").trim();
+    if (!clean || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.interruptPlayback();
+    this.onTranscript?.({ role: "user", text: clean, final: true });
+    this.ws.send(
+      JSON.stringify({
+        clientContent: {
+          turns: [{ role: "user", parts: [{ text: clean }] }],
+          turnComplete: true,
+        },
+      }),
+    );
+    this.onState?.("thinking");
+  }
+
+  interruptPlayback() {
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+      } catch {
+        /* already ended */
+      }
+    }
+    this.activeSources.clear();
+    this.echoCooldownUntil = 0;
+    this.awaitingReplyUntil = 0;
+    this.speechGate.resetSpeech();
+    if (this.outCtx) {
+      this.nextPlayTime = this.outCtx.currentTime;
+    }
+    if (!this.closed) {
+      this.onState?.(this.muted ? "muted" : "listening");
+    }
+  }
+
+  playPcmChunk(base64) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!this.outCtx) {
+      this.outCtx = new AudioCtx({ sampleRate: 24000 });
+      this.nextPlayTime = this.outCtx.currentTime;
+    }
+    if (this.outCtx.state === "suspended") {
+      this.outCtx.resume().catch(() => {});
+    }
+    const samples = pcm16Base64ToFloat32(base64);
+    const buf = this.outCtx.createBuffer(1, samples.length, 24000);
+    buf.getChannelData(0).set(samples);
+
+    const src = this.outCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.outCtx.destination);
+
+    const startAt = Math.max(this.outCtx.currentTime + 0.02, this.nextPlayTime);
+    this.nextPlayTime = startAt + buf.duration;
+    this.activeSources.add(src);
+    this.onState?.("speaking");
+    src.onended = () => {
+      this.activeSources.delete(src);
+      if (this.activeSources.size === 0 && !this.closed) {
+        this.echoCooldownUntil = Date.now() + 750;
+        this.speechGate.resetSpeech();
+        this.onState?.(this.muted ? "muted" : "listening");
+      }
+    };
+    src.start(startAt);
+  }
+
+  async handleServerMessage(msg) {
+    // Barge-in interruption signaled by server
+    const sc = msg.serverContent;
+    if (sc?.interrupted) {
+      this.interruptPlayback();
+      this.onState?.(this.muted ? "muted" : "listening");
+    }
+
+    if (sc?.inputTranscription?.text) {
+      const cleanedIn = sc.inputTranscription.text
+        .replace(/<[^>]+>|\[[^\]]*(?:noise|inaudible|silence|music|static)[^\]]*\]/gi, " ")
+        .replace(/\s+/g, " ");
+      if (cleanedIn.trim()) {
+        this.onTranscript?.({
+          role: "user",
+          text: cleanedIn,
+          streaming: true,
+        });
+      }
+    }
+    if (sc?.outputTranscription?.text) {
+      this.onTranscript?.({
+        role: "model",
+        text: sc.outputTranscription.text,
+        streaming: true,
+      });
+    }
+
+    const parts = sc?.modelTurn?.parts || [];
+    for (const part of parts) {
+      if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData?.data) {
+        this.playPcmChunk(part.inlineData.data);
+      } else if (part.text && !part.thought) {
+        this.onTranscript?.({ role: "model", text: part.text, streaming: true });
+      }
+    }
+
+    if (sc?.turnComplete) {
+      this.awaitingReplyUntil = 0;
+      this.onTranscript?.({ role: "model", final: true });
+      if (this.activeSources.size === 0 && !this.speechGate.inSpeech && !this.closed) {
+        this.onState?.(this.muted ? "muted" : "listening");
+      }
+    }
+
+    // Real function calling during live audio/text conversation
+    if (msg.toolCall?.functionCalls?.length) {
+      const responses = [];
+      for (const call of msg.toolCall.functionCalls) {
+        let output;
+        try {
+          output = await this.onToolCall?.(call.name, call.args || {});
+          this.onTranscript?.({
+            role: "tool",
+            text: `Ran ${call.name}`,
+            final: true,
+          });
+        } catch (err) {
+          output = { error: err?.message || "Tool execution failed" };
+        }
+        responses.push({
+          id: call.id,
+          name: call.name,
+          response: { output },
+        });
+      }
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+      }
+    }
+  }
+
+  stop() {
+    this.closed = true;
+    this.speechGate?.reset();
+    this.interruptPlayback();
+    try {
+      this.workletNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.scriptNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.silentGain?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    this.silentGain = null;
+    this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micStream = null;
+    this.inCtx?.close().catch(() => {});
+    this.outCtx?.close().catch(() => {});
+    this.inCtx = null;
+    this.outCtx = null;
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
+      try {
+        this.ws.close(1000, "User stopped");
+      } catch {
+        /* ignore */
+      }
+    }
+    this.ws = null;
+    this.onState?.("idle");
+  }
+}
+
+const CATEGORY_QUERY_TABLE = [
+  { re: /\b(metro|subway|namma\s*metro)\b/i, cats: "public_transport.subway,public_transport", tokens: ["metro", "namma metro", "public_transport.subway"], groups: ["transport"] },
+  { re: /\b(bus\s*stand|bus\s*stop|bus\s*station|bmtc|bus)\b/i, cats: "public_transport.bus,public_transport", tokens: ["bus", "bmtc", "public_transport.bus"], groups: ["transport"] },
+  { re: /\b(pharm|chemist|medical\s*store|medicine)\b/i, cats: "healthcare.pharmacy,healthcare", tokens: ["pharmacy", "chemist", "medical", "clinic", "healthcare"], groups: ["clinic", "hospital"] },
+  { re: /\b(hospital|clinic|doctor|emergency)\b/i, cats: "healthcare.hospital,healthcare.clinic_or_praxis,healthcare", tokens: ["hospital", "clinic", "healthcare"], groups: ["hospital", "clinic"] },
+  { re: /\b(police|cop|chowki)\b/i, cats: "service.police", tokens: ["police", "support"], groups: ["support"] },
+  { re: /\b(atm|bank|cash)\b/i, cats: "service.financial.atm,service.financial.bank", tokens: ["atm", "bank", "financial"] },
+  { re: /\b(petrol|fuel|diesel|gas\s*station|ev\s*charg)\b/i, cats: "service.vehicle.fuel,service.vehicle.charging_station", tokens: ["fuel", "petrol", "charging"], groups: ["fuel"] },
+  { re: /\b(cafe|coffee|tea|bakery)\b/i, cats: "catering.cafe", tokens: ["cafe", "coffee", "bakery", "catering"], groups: ["activity"] },
+  { re: /\b(restaurant|food|eat|dining|hotel)\b/i, cats: "catering.restaurant,catering.fast_food,catering", tokens: ["restaurant", "food", "catering"], groups: ["activity"] },
+  { re: /\b(supermarket|grocery|mall|shop|store)\b/i, cats: "commercial.supermarket,commercial.shopping_mall,commercial", tokens: ["supermarket", "mall", "commercial", "shop"], groups: ["activity"] },
+];
+
+const QUERY_FILLER_TOKENS = new Set(["near", "nearest", "closest", "me", "to", "station", "stop", "stand", "spot", "place"]);
+
+/** Maps a natural-language place query to Geoapify category filters and matching tokens. */
+export function inferPlaceSearchCategories(query) {
+  const q = String(query || "").trim().toLowerCase();
+  const entry = CATEGORY_QUERY_TABLE.find((row) => row.re.test(q));
+  const rawTokens = entry
+    ? []
+    : q.split(/\s+/).filter((t) => t.length >= 2 && !QUERY_FILLER_TOKENS.has(t));
+  return {
+    categories: entry?.cats || null,
+    tokens: [...new Set([...(entry?.tokens || []), ...rawTokens])],
+    groups: entry?.groups || null,
+  };
+}
+
+/** Filters, deduplicates, and distance-sorts candidate POIs around centerCoords. */
+export function rankNearbyPlaces({
+  items = [],
+  centerCoords,
+  query = "",
+  radiusM = 2000,
+  onlyOpen = false,
+  distanceFn,
+  limit = 8,
+}) {
+  if (!Array.isArray(centerCoords) || centerCoords.length < 2 || typeof distanceFn !== "function") {
+    return [];
+  }
+  const { tokens, groups } = inferPlaceSearchCategories(query);
+  const tokenChecks = tokens.map((tok) => {
+    if (tok.includes(".")) return (txt) => txt.toLowerCase().includes(tok);
+    const re = new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+    return (txt) => re.test(txt);
+  });
+  const seen = new Set();
+  const ranked = [];
+
+  for (const item of items) {
+    const coords = item?.coords;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    if (groups && item.group && !groups.includes(item.group)) continue;
+    const distanceM = Math.round(distanceFn(centerCoords, coords));
+    if (!Number.isFinite(distanceM) || distanceM > radiusM) continue;
+
+    const p = item.p || {};
+    const name = p.name || item.label || item.group || "";
+    const cats = Array.isArray(p.categories) ? p.categories.join(" ") : "";
+    // Do NOT match street-address landmarks (e.g. "Near Metro Life Style") as place types
+    const haystack = `${name} ${cats} ${item.group || ""} ${item.displayGroup || ""}`;
+    if (tokenChecks.length && !tokenChecks.some((fn) => fn(haystack))) continue;
+    if (onlyOpen && item.status && !item.status.startsWith("Listed open")) continue;
+
+    const dedupeKey = `${name.toLowerCase().trim()}|${coords[0].toFixed(4)},${coords[1].toFixed(4)}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    ranked.push({
+      item,
+      name: name || item.displayGroup || item.group || "Nearby place",
+      category: p.categories?.[0] || item.displayGroup || item.group || "place",
+      status: item.status || "Known on map",
+      distanceM,
+      address: p.formatted || "",
+      coords,
+    });
+  }
+
+  ranked.sort((a, b) => a.distanceM - b.distanceM);
+  return ranked.slice(0, limit);
+}

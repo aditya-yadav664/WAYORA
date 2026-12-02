@@ -6,7 +6,14 @@ import {
   invokePlacesProxy,
   mergeCatalogPlaces,
 } from "./supabaseCatalog.js";
-import { fetchLocalOvertureInBbox } from "./overtureTiles.js";
+import { fetchLocalOvertureInBbox, searchLocalOverturePlaces } from "./overtureTiles.js";
+import { findMetroCorridor, searchLocalMetroStations } from "./metroSearch.js";
+import { findNearbyBusSchedules, planBmtcBusRoutes } from "./busSchedule.js";
+import {
+  fetchGooglePlaceCoords,
+  searchGoogleAutocomplete,
+} from "./googlePlaces.js";
+import { fetchGoogleTransitDepartures, isGoogleQuotaBlocked } from "./googleTraffic.js";
 const read = sharedReads();
 import along from "@turf/along";
 import length from "@turf/length";
@@ -46,28 +53,211 @@ export async function request(path, params, signal, body) {
     return data;
   });
 }
+function normalizeSearchText(s = "") {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function rankSearchResults(query, items = [], bias = [77.5946, 12.9716]) {
+  const qNorm = normalizeSearchText(query);
+  const qTokens = qNorm.split(" ").filter((t) => t.length >= 2);
+  const deduped = [];
+
+  for (const item of items) {
+    if (!item?.label) continue;
+    const mainName = normalizeSearchText(
+      item.feature?.properties?.address_line1 || item.label.split(",")[0],
+    );
+    const dupIdx = deduped.findIndex((existing) => {
+      const exName = normalizeSearchText(
+        existing.feature?.properties?.address_line1 || existing.label.split(",")[0],
+      );
+      if (
+        validCoordinate(existing.coords) &&
+        validCoordinate(item.coords) &&
+        distM(existing.coords, item.coords) < 160 &&
+        (exName === mainName || exName.includes(mainName) || mainName.includes(exName))
+      ) {
+        return true;
+      }
+      if (normalizeSearchText(existing.label) === normalizeSearchText(item.label)) {
+        return true;
+      }
+      return false;
+    });
+    if (dupIdx !== -1) {
+      // Keep item with resolved coords or Google/Metro richer metadata
+      if (!deduped[dupIdx].coords && item.coords && item.source !== "Geoapify") {
+        deduped[dupIdx] = item;
+      }
+      continue;
+    }
+    deduped.push(item);
+  }
+
+  return deduped
+    .map((item, idx) => {
+      const labelNorm = normalizeSearchText(item.label);
+      const mainNorm = normalizeSearchText(
+        item.feature?.properties?.address_line1 || item.label.split(",")[0],
+      );
+      let score = 0;
+
+      if (mainNorm === qNorm) score += 95;
+      else if (mainNorm.startsWith(qNorm)) score += 75;
+      else if (mainNorm.includes(qNorm)) score += 60;
+      else if (labelNorm.includes(qNorm)) score += 45;
+      else if (qTokens.length && qTokens.every((t) => labelNorm.includes(t))) score += 35;
+
+      if (item.source === "Google Maps") score += 42 - Math.min(18, idx * 3);
+      else if (item.isMetro) score += 36;
+      else if (item.source === "Local POI") score += 26;
+      else if (item.source === "BMTC Bus Stop") score += 18;
+
+      const dM = Number.isFinite(item.distanceM)
+        ? item.distanceM
+        : validCoordinate(item.coords) && validCoordinate(bias)
+          ? Math.round(distM(bias, item.coords))
+          : null;
+
+      if (dM !== null) {
+        if (dM <= 2500) score += 34;
+        else if (dM <= 8000) score += 24;
+        else if (dM <= 35000) score += 14;
+        else if (dM > 120000) score -= 45; // push far out-of-city matches below local Bengaluru hits
+      } else if (/\b(bengaluru|bangalore|karnataka)\b/i.test(item.label)) {
+        score += 18;
+      } else if (/\b(kerala|uttar pradesh|delhi|maharashtra|tamil nadu)\b/i.test(item.label)) {
+        score -= 35;
+      }
+
+      return { ...item, distanceM: dM, _rankScore: score };
+    })
+    .sort((a, b) => b._rankScore - a._rankScore)
+    .map(({ _rankScore, ...rest }) => rest);
+}
+
+/**
+ * Resolves exact `[lng, lat]` coordinates for a Search dropdown selection if it came
+ * from lazy autocomplete (e.g. Google Places Autocomplete prediction).
+ */
+export async function resolveSearchItem(item, signal) {
+  if (!item) return null;
+  if (validCoordinate(item.coords)) return item;
+  if (item.placeId) {
+    const resolved = await fetchGooglePlaceCoords(item.placeId, signal);
+    if (resolved?.coords && validCoordinate(resolved.coords)) {
+      return {
+        ...item,
+        coords: resolved.coords,
+        label: resolved.label || item.label,
+      };
+    }
+  }
+  return item;
+}
+
 export async function search(text, signal, forward = false, bias) {
-  const res = await request(
-    "v1/geocode/" + (forward ? "search" : "autocomplete"),
-    {
-      text: text.trim(),
-      filter: "countrycode:in",
-      limit: suggestionLimit,
-      lang: "en",
-      ...(bias ? { bias: "proximity:" + bias.join(",") } : {}),
-    },
-    signal,
-  );
-  return res.features
+  const clean = String(text || "").trim();
+  if (clean.length < 2) return [];
+  const effectiveBias = validCoordinate(bias) ? bias : [77.5946, 12.9716];
+
+  const geoParams = {
+    text: clean,
+    filter: "countrycode:in",
+    limit: suggestionLimit,
+    lang: "en",
+    bias: "proximity:" + effectiveBias.join(","),
+  };
+
+  const [googleHits, metroHits, overtureHits, busHits, geoRes] = await Promise.all([
+    searchGoogleAutocomplete(clean, effectiveBias, signal).catch((err) => {
+      if (signal?.aborted) throw err;
+      return [];
+    }),
+    searchLocalMetroStations(clean, effectiveBias, 3).catch(() => []),
+    searchLocalOverturePlaces(clean, effectiveBias, 5, signal).catch(() => []),
+    clean.length >= 3
+      ? findNearbyBusSchedules({
+          coords: effectiveBias,
+          stopName: clean,
+          radiusM: 5000,
+          limit: 3,
+          signal,
+        })
+          .then((stops) =>
+            stops
+              .filter((s) =>
+                normalizeSearchText(s.stopName).includes(
+                  normalizeSearchText(clean).split(" ")[0] || "",
+                ),
+              )
+              .map((s) => ({
+                label: `${s.stopName} (BMTC Bus Stop · ${s.totalRoutes} routes)`,
+                coords: s.coords,
+                distanceM: s.distanceMetres,
+                source: "BMTC Bus Stop",
+                feature: {
+                  properties: {
+                    place_id: `bmtc:${s.stopId}`,
+                    address_line1: s.stopName,
+                    address_line2: `BMTC Bus Stop · ${s.totalRoutes} routes`,
+                    result_type: "bus stop",
+                  },
+                },
+              })),
+          )
+          .catch(() => [])
+      : Promise.resolve([]),
+    request(
+      "v1/geocode/" + (forward ? "search" : "autocomplete"),
+      geoParams,
+      signal,
+    ).catch((err) => {
+      if (signal?.aborted) throw err;
+      return { features: [] };
+    }),
+  ]);
+
+  let geoFeatures = geoRes?.features || [];
+  // Fallback to Geoapify full-text search when prefix autocomplete finds sparse local matches
+  if (!forward && geoFeatures.length < 3 && clean.length >= 3) {
+    const searchRes = await request("v1/geocode/search", geoParams, signal).catch(
+      () => ({ features: [] }),
+    );
+    geoFeatures = [...geoFeatures, ...(searchRes?.features || [])];
+  }
+
+  const geoItems = geoFeatures
     .filter(
-      (f) =>
-        validCoordinate(f?.geometry?.coordinates) && f.properties?.formatted,
+      (f) => validCoordinate(f?.geometry?.coordinates) && f.properties?.formatted,
     )
     .map((f) => ({
       label: f.properties.formatted,
       feature: f,
       coords: f.geometry.coordinates,
+      source: "Geoapify",
     }));
+
+  const ranked = rankSearchResults(
+    clean,
+    [...googleHits, ...metroHits, ...overtureHits, ...busHits, ...geoItems],
+    effectiveBias,
+  );
+
+  // Forward callers (e.g. Gemini Live plan_route) need resolved [lng, lat] right away
+  if (forward && ranked.length) {
+    const topResolved = await resolveSearchItem(ranked[0], signal);
+    if (topResolved?.coords && validCoordinate(topResolved.coords)) {
+      ranked[0] = topResolved;
+    }
+    return ranked.filter((r) => validCoordinate(r.coords)).slice(0, suggestionLimit + 2);
+  }
+
+  return ranked.slice(0, suggestionLimit + 2);
 }
 const near = (a, b) =>
   Array.from(
@@ -131,93 +321,471 @@ async function fetchCandidateRoute(waypoints, id, mode, type, signal) {
   };
 }
 
-export async function candidates(from, to, mode, signal) {
-  const out = [];
-  let failed = 0;
+async function safeSegmentCoords(a, b, mode, signal) {
+  if (!validCoordinate(a) || !validCoordinate(b)) return [a, b].filter(validCoordinate);
+  if (distM(a, b) < 25) return [a, b];
+  try {
+    const leg = await fetchCandidateRoute([a, b], `seg_${mode}`, mode, "balanced", signal);
+    return leg?.line?.coordinates?.length >= 2 ? leg.line.coordinates : [a, b];
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return [a, b];
+  }
+}
 
-  // 1. Fetch primary routing types in parallel for all travel modes
-  const primaryTypes = ["balanced", "short", "less_maneuvers"];
-  const primaryResults = await Promise.allSettled(
-    primaryTypes.map((method) =>
-      fetchCandidateRoute([from, to], method, mode, method, signal),
-    ),
+function stitchSegments(segments) {
+  const coords = [];
+  for (const seg of segments) {
+    for (const pt of seg.coordinates || []) {
+      if (!validCoordinate(pt)) continue;
+      const last = coords[coords.length - 1];
+      if (!last || distM(last, pt) > 1) coords.push(pt);
+    }
+  }
+  const line = { type: "LineString", coordinates: coords };
+  const km = coords.length >= 2 ? length(line) : 0;
+  return { line, km, distance: Math.round(km * 1000) };
+}
+
+async function buildBusCandidate(plan, from, to, signal) {
+  const busWaypoints = plan.transferStop
+    ? [plan.boardStop.coords, plan.transferStop.coords, plan.alightStop.coords]
+    : [plan.boardStop.coords, plan.alightStop.coords];
+
+  const [w1Coords, busBase, w2Coords] = await Promise.all([
+    safeSegmentCoords(from, plan.boardStop.coords, "walk", signal),
+    fetchCandidateRoute(busWaypoints, plan.id, "drive", "balanced", signal),
+    safeSegmentCoords(plan.alightStop.coords, to, "walk", signal),
+  ]);
+
+  const transitSegments = [
+    ...(w1Coords.length >= 2 ? [{ kind: "walk", coordinates: w1Coords }] : []),
+    { kind: "bus", coordinates: busBase.line.coordinates },
+    ...(w2Coords.length >= 2 ? [{ kind: "walk", coordinates: w2Coords }] : []),
+  ];
+  const { line, km, distance } = stitchSegments(transitSegments);
+
+  const busLabel = plan.routeNos.join(" → ");
+  const transitSteps = [
+    {
+      distance: plan.walkToBoardM || 0,
+      time: Math.round((plan.walkToBoardM || 0) / 1.35),
+      instruction: {
+        text: `Walk ${plan.walkToBoardM} m to ${plan.boardStop.name}`,
+      },
+      global_from_index: 0,
+      global_to_index: Math.min(line.coordinates.length - 1, Math.max(1, w1Coords.length - 1)),
+    },
+    ...(plan.transferStop
+      ? [
+          {
+            distance: Math.round((distance || 0) * 0.45),
+            time: Math.round((plan.rideMin || 10) * 30),
+            instruction: {
+              text: `Board BMTC ${plan.routeNos[0]} (${plan.departureIst}) toward ${plan.transferStop.name}, then transfer to Bus ${plan.transferStop.routeNo2} (${plan.transferStop.departureIst}) → ${plan.alightStop.name}`,
+            },
+            global_from_index: Math.max(0, w1Coords.length - 1),
+            global_to_index: Math.max(1, line.coordinates.length - Math.max(1, w2Coords.length)),
+          },
+        ]
+      : [
+          {
+            distance: Math.max(0, Math.round((distance || 0) - plan.totalWalkM)),
+            time: Math.round((plan.rideMin || 8) * 60),
+            instruction: {
+              text: `Board BMTC Bus ${busLabel}${plan.departureIst ? ` at ${plan.departureIst}` : ""} → ${plan.headsign}; alight at ${plan.alightStop.name}`,
+            },
+            global_from_index: Math.max(0, w1Coords.length - 1),
+            global_to_index: Math.max(1, line.coordinates.length - Math.max(1, w2Coords.length)),
+          },
+        ]),
+    {
+      distance: plan.walkFromAlightM || 0,
+      time: Math.round((plan.walkFromAlightM || 0) / 1.35),
+      instruction: {
+        text: `Walk ${plan.walkFromAlightM} m from ${plan.alightStop.name} to destination`,
+      },
+      global_from_index: Math.max(0, line.coordinates.length - Math.max(2, w2Coords.length)),
+      global_to_index: line.coordinates.length - 1,
+    },
+  ];
+
+  return {
+    ...busBase,
+    id: plan.id,
+    mode: "bus",
+    line,
+    sourceGeometry: line,
+    km,
+    distance,
+    time: Math.max(60, Math.round((plan.estTotalMin || 10) * 60)),
+    steps: transitSteps,
+    transitSegments,
+    busMeta: plan,
+  };
+}
+
+async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, signal) {
+  if (directDistM <= 900) {
+    const coords = await safeSegmentCoords(startPt, endPt, "walk", signal);
+    return {
+      kind: "walk",
+      walkM: Math.round(directDistM),
+      totalMin: Math.max(1, Math.round(directDistM / (1.35 * 60))),
+      segments: [{ kind: "walk", coordinates: coords }],
+      busPlan: null,
+    };
+  }
+  const [busPlan] = await planBmtcBusRoutes({
+    from: startPt,
+    to: endPt,
+    passMillis,
+    maxWalkM: 1000,
+    limit: 1,
+    signal,
+  }).catch(() => []);
+  if (busPlan) {
+    const built = await buildBusCandidate(busPlan, startPt, endPt, signal).catch(() => null);
+    if (built?.transitSegments?.length) {
+      return {
+        kind: "bus",
+        walkM: busPlan.totalWalkM || 0,
+        totalMin: busPlan.estTotalMin || 10,
+        segments: built.transitSegments,
+        busPlan,
+      };
+    }
+  }
+  if (directDistM <= 2400) {
+    const coords = await safeSegmentCoords(startPt, endPt, "walk", signal);
+    return {
+      kind: "walk",
+      walkM: Math.round(directDistM),
+      totalMin: Math.max(2, Math.round(directDistM / (1.35 * 60))),
+      segments: [{ kind: "walk", coordinates: coords }],
+      busPlan: null,
+    };
+  }
+  return null;
+}
+
+async function planMetroTransitCandidate(from, to, passMillis, signal) {
+  if (distM(from, to) < 1800) return null;
+  const corridor = await findMetroCorridor(from, to, passMillis);
+  if (!corridor) return null;
+
+  const access = await resolveAccessOrEgress(
+    from,
+    corridor.stationA.coords,
+    corridor.walkFromOriginM,
+    passMillis,
+    signal,
   );
+  if (!access) return null;
 
+  const metroArrMs = passMillis + (access.totalMin + corridor.path.rideMin + 3) * 60000;
+  const egress = await resolveAccessOrEgress(
+    corridor.stationB.coords,
+    to,
+    corridor.walkToDestM,
+    metroArrMs,
+    signal,
+  );
+  if (!egress) return null;
+
+  const transitSegments = [
+    ...access.segments,
+    {
+      kind: "metro",
+      color: corridor.path.lineColor,
+      coordinates: corridor.path.coords,
+    },
+    ...egress.segments,
+  ];
+  const { line, km, distance } = stitchSegments(transitSegments);
+  if (km <= 0) return null;
+
+  const routeNos = [];
+  if (access.busPlan) routeNos.push(...access.busPlan.routeNos);
+  routeNos.push(...corridor.path.linesUsed.map((l) => l.replace(" Line", " Metro")));
+  if (egress.busPlan) routeNos.push(...egress.busPlan.routeNos);
+
+  const steps = [];
+  if (access.busPlan) {
+    steps.push({
+      distance: access.busPlan.walkToBoardM || 0,
+      time: Math.round((access.busPlan.walkToBoardM || 0) / 1.35),
+      instruction: {
+        text: `Walk ${access.busPlan.walkToBoardM} m to ${access.busPlan.boardStop.name} & take BMTC ${access.busPlan.routeNos.join(" → ")} (${access.busPlan.departureIst}) to ${corridor.stationA.name} Metro`,
+      },
+    });
+  } else {
+    steps.push({
+      distance: access.walkM,
+      time: access.totalMin * 60,
+      instruction: { text: `Walk ${access.walkM} m to ${corridor.stationA.name} Metro Station` },
+    });
+  }
+  steps.push({
+    distance: corridor.path.distanceM,
+    time: corridor.path.rideMin * 60,
+    instruction: {
+      text: `Take Namma Metro (${corridor.path.linesUsed.join(" → ")}) from ${corridor.stationA.name} to ${corridor.stationB.name} (${corridor.path.stopCount} stops${corridor.path.interchange ? `, change at ${corridor.path.interchange}` : ""})`,
+    },
+  });
+  if (egress.busPlan) {
+    steps.push({
+      distance: egress.busPlan.totalWalkM || 0,
+      time: egress.totalMin * 60,
+      instruction: {
+        text: `From ${corridor.stationB.name} Metro, take BMTC ${egress.busPlan.routeNos.join(" → ")} to ${egress.busPlan.alightStop.name}, then walk ${egress.busPlan.walkFromAlightM} m`,
+      },
+    });
+  } else {
+    steps.push({
+      distance: egress.walkM,
+      time: egress.totalMin * 60,
+      instruction: { text: `Walk ${egress.walkM} m from ${corridor.stationB.name} Metro to destination` },
+    });
+  }
+
+  const totalMin = access.totalMin + 3 + corridor.path.rideMin + egress.totalMin;
+  const totalWalkM = access.walkM + egress.walkM;
+
+  return {
+    id: `transit-metro-${corridor.stationA.name.toLowerCase().replace(/\W+/g, "_")}-${corridor.stationB.name.toLowerCase().replace(/\W+/g, "_")}`,
+    mode: "bus",
+    line,
+    sourceGeometry: line,
+    km,
+    distance,
+    time: Math.max(180, totalMin * 60),
+    steps,
+    transitSegments,
+    busMeta: {
+      kind: "metro-combo",
+      isMetroCombo: true,
+      source: "BMTC + Namma Metro",
+      routeNos,
+      headsign: `${corridor.stationA.name} → ${corridor.stationB.name}`,
+      boardStop: {
+        name: access.busPlan
+          ? `${access.busPlan.boardStop.name} (Bus ${access.busPlan.routeNos[0]})`
+          : `${corridor.stationA.name} Metro`,
+        walkM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
+      },
+      alightStop: {
+        name: egress.busPlan
+          ? `${egress.busPlan.alightStop.name} (Bus ${egress.busPlan.routeNos[0]})`
+          : `${corridor.stationB.name} Metro`,
+        walkM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
+      },
+      metroSummary: `${corridor.stationA.name} → ${corridor.stationB.name} (${corridor.path.stopCount} stops)`,
+      departureIst: access.busPlan?.departureIst || corridor.schedule?.todayFirst || "",
+      waitMin: 3,
+      rideMin: corridor.path.rideMin,
+      walkToBoardM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
+      walkFromAlightM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
+      totalWalkM,
+      estTotalMin: totalMin,
+      activeNow: corridor.schedule?.activeAtPass ?? true,
+    },
+  };
+}
+
+async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
+  const [initialPlans, metroCombo] = await Promise.all([
+    planBmtcBusRoutes({
+      from,
+      to,
+      passMillis,
+      maxWalkM: 1100,
+      limit: 3,
+      signal,
+    }),
+    planMetroTransitCandidate(from, to, passMillis, signal).catch(() => null),
+  ]);
+
+  let plans = initialPlans;
+  if (!plans.length && !metroCombo) {
+    plans = await planBmtcBusRoutes({
+      from,
+      to,
+      passMillis,
+      maxWalkM: 1850,
+      limit: 2,
+      signal,
+    });
+  }
+
+  const out = [];
+  if (plans.length) {
+    const settled = await Promise.allSettled(
+      plans.map((plan) =>
+        buildBusCandidate(plan, from, to, signal).then((built) => {
+          if (out.length === 0 && onFirstRoute && !signal?.aborted) {
+            onFirstRoute(built);
+          }
+          return built;
+        }),
+      ),
+    );
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value?.km > 0) {
+        out.push(r.value);
+      }
+    }
+  }
+  if (metroCombo) {
+    if (out.length === 0 && onFirstRoute && !signal?.aborted) {
+      onFirstRoute(metroCombo);
+    }
+    out.push(metroCombo);
+  }
+
+  if (!out.length && !isGoogleQuotaBlocked()) {
+    try {
+      const gRoutes = await fetchGoogleTransitDepartures({ origin: from, dest: to, signal });
+      for (const gr of gRoutes.slice(0, 2)) {
+        if (!gr.coords || gr.coords.length < 2) continue;
+        const firstLeg = gr.transitLegs[0] || {};
+        const lastLeg = gr.transitLegs[gr.transitLegs.length - 1] || firstLeg;
+        const line = { type: "LineString", coordinates: gr.coords };
+        const candidate = {
+          id: gr.id,
+          mode: "bus",
+          line,
+          sourceGeometry: line,
+          km: length(line),
+          distance: gr.distanceM || Math.round(length(line) * 1000),
+          time: gr.durationSec || gr.durationMin * 60,
+          steps: gr.steps,
+          busMeta: {
+            kind: gr.transitLegs.length > 1 ? "1-transfer" : "direct",
+            source: "Google Transit",
+            routeNos: gr.routeNos,
+            headsign: firstLeg.headsign || "BMTC Transit",
+            boardStop: { name: firstLeg.departureStop || "Nearest stop", walkM: 0 },
+            alightStop: { name: lastLeg.arrivalStop || "Destination stop", walkM: 0 },
+            departureIst: firstLeg.departureTimeIst || "",
+            arrivalIst: lastLeg.arrivalTimeIst || "",
+            waitMin: 0,
+            rideMin: gr.durationMin,
+            walkToBoardM: 0,
+            walkFromAlightM: 0,
+            totalWalkM: 0,
+            estTotalMin: gr.durationMin,
+            activeNow: true,
+          },
+        };
+        if (out.length === 0 && onFirstRoute && !signal?.aborted) onFirstRoute(candidate);
+        out.push(candidate);
+      }
+    } catch {
+      // ignore if Google quota/network unavailable
+    }
+  }
+
+  if (!out.length) {
+    throw Error(
+      "No BMTC bus routes found within walking range of both stops — try 2 Wheeler, Car, or Walk.",
+    );
+  }
+  return { routes: out, failed: 0 };
+}
+
+export async function candidates(from, to, mode, signal, onFirstRoute, passMillis = Date.now()) {
+  if (mode === "bus") {
+    return planBusCandidates(from, to, passMillis, signal, onFirstRoute);
+  }
+  const primaryTypes = ["balanced", "short", "less_maneuvers"];
+  const chordKm = distM(from, to) / 1000;
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const chord = Math.hypot(dx, dy);
+
+  let probePts = [];
+  if (chordKm >= 0.45 && chord > 0.002) {
+    const nx = -dy / chord;
+    const ny = dx / chord;
+    const startOff = Math.min(0.0036, Math.max(0.0022, chordKm * 0.0008));
+    const midOff = Math.min(0.006, Math.max(0.003, chordKm * 0.0012));
+    probePts = [
+      ["start_east_exit", [from[0] + dx * 0.22 + nx * startOff, from[1] + dy * 0.22 + ny * startOff]],
+      ["start_west_exit", [from[0] + dx * 0.22 - nx * startOff, from[1] + dy * 0.22 - ny * startOff]],
+      ["northern_corridor", [from[0] + dx * 0.5 + nx * midOff, from[1] + dy * 0.5 + ny * midOff]],
+      ["southern_corridor", [from[0] + dx * 0.5 - nx * midOff, from[1] + dy * 0.5 - ny * midOff]],
+    ];
+  }
+
+  let notifiedFirst = false;
+  const notifyIfFirst = (r) => {
+    if (!notifiedFirst && r?.km > 0 && onFirstRoute && !signal?.aborted) {
+      notifiedFirst = true;
+      onFirstRoute(r);
+    }
+    return r;
+  };
+
+  // Launch primary routes and corridor probes concurrently, surfacing Route A the instant it lands
+  const [primaryResults, altResults] = await Promise.all([
+    Promise.allSettled(
+      primaryTypes.map((method) =>
+        fetchCandidateRoute([from, to], method, mode, method, signal).then(
+          method === "balanced" ? notifyIfFirst : (r) => notifyIfFirst(r),
+        ),
+      ),
+    ),
+    probePts.length
+      ? Promise.allSettled(
+          probePts.map(([id, via]) =>
+            fetchCandidateRoute([from, via, to], id, mode, "balanced", signal),
+          ),
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const out = [];
+  const primaryWithSpur = [];
+  let failed = 0;
   for (const res of primaryResults) {
     if (res.status === "fulfilled") {
       const r = res.value;
-      if (r.km > 0 && !out.some((o) => near(o, r) && near(r, o))) out.push(r);
+      if (r.km > 0) {
+        if (routeHasUturn(r)) {
+          primaryWithSpur.push(r);
+        } else if (!out.some((o) => near(o, r) && near(r, o))) {
+          out.push(r);
+        }
+      }
     } else {
       signal.throwIfAborted();
       failed++;
     }
   }
 
-  if (!out.length) {
+  const baseDistPool = out.length ? out : primaryWithSpur;
+  if (!baseDistPool.length) {
     throw Error("No route found for these places and travel mode.");
   }
 
-  // 2. If fewer than 4 distinct routes exist and trip >= 0.5 km, probe:
-  //    a) Start-exit alternatives (~22% along chord, ±280m) to show different ways to leave origin
-  //    b) Mid-corridor alternatives (~50% along chord, ±420m) to catch parallel main streets
-  const baseKm = out[0].km;
-  const minDist = Math.min(...out.map((r) => r.distance));
-  if (out.length < 4 && baseKm >= 0.5) {
-    const dx = to[0] - from[0];
-    const dy = to[1] - from[1];
-    const chord = Math.hypot(dx, dy);
-    if (chord > 0.002) {
-      const nx = -dy / chord;
-      const ny = dx / chord;
-      const startOff = Math.min(0.0036, Math.max(0.0022, baseKm * 0.0008));
-      const midOff = Math.min(0.006, Math.max(0.003, baseKm * 0.0012));
+  const minDist = Math.min(...baseDistPool.map((r) => r.distance));
+  for (let idx = 0; idx < altResults.length; idx++) {
+    if (out.length >= 4) break;
+    const res = altResults[idx];
+    if (res.status !== "fulfilled") continue;
+    const r = res.value;
+    const viaPt = probePts[idx]?.[1];
+    if (r.distance > minDist * 1.45) continue;
+    if (routeHasUturn(r, viaPt)) continue;
+    if (r.km > 0 && !out.some((o) => near(o, r) && near(r, o))) {
+      out.push(r);
+    }
+  }
 
-      const probePts = [
-        [
-          "start_east_exit",
-          [
-            from[0] + dx * 0.22 + nx * startOff,
-            from[1] + dy * 0.22 + ny * startOff,
-          ],
-        ],
-        [
-          "start_west_exit",
-          [
-            from[0] + dx * 0.22 - nx * startOff,
-            from[1] + dy * 0.22 - ny * startOff,
-          ],
-        ],
-        [
-          "northern_corridor",
-          [
-            from[0] + dx * 0.5 + nx * midOff,
-            from[1] + dy * 0.5 + ny * midOff,
-          ],
-        ],
-        [
-          "southern_corridor",
-          [
-            from[0] + dx * 0.5 - nx * midOff,
-            from[1] + dy * 0.5 - ny * midOff,
-          ],
-        ],
-      ];
-
-      const altResults = await Promise.allSettled(
-        probePts.map(([id, via]) =>
-          fetchCandidateRoute([from, via, to], id, mode, "balanced", signal),
-        ),
-      );
-      for (const res of altResults) {
-        if (res.status !== "fulfilled") continue;
-        const r = res.value;
-        // Skip unnecessary large detours (>1.45x shortest route)
-        if (r.distance > minDist * 1.45) continue;
-        if (r.km > 0 && !out.some((o) => near(o, r) && near(r, o))) {
-          out.push(r);
-        }
-        if (out.length >= 4) break;
-      }
+  if (!out.length) {
+    for (const r of primaryWithSpur) {
+      if (!out.some((o) => near(o, r) && near(r, o))) out.push(r);
     }
   }
 
@@ -285,11 +853,43 @@ export function hasViaUturn(coords, viaPoint) {
 }
 
 /**
- * Checks both geometric out-and-back overlap near `viaPoint` AND any mid-route
- * Geoapify turn instruction containing a U-turn maneuver.
+ * Detects dead-end spurs / backtrack loops anywhere along a route where the path deviates
+ * >= 45 m into a side street and reverses back within 20 m of the earlier junction.
  */
-export function routeHasUturn(route, viaPoint) {
-  if (hasViaUturn(route?.line?.coordinates, viaPoint)) return true;
+export function hasRouteSpur(coords) {
+  if (!Array.isArray(coords) || coords.length < 4) return false;
+  const pts = [coords[0]];
+  let acc = 0;
+  for (let i = 1; i < coords.length; i++) {
+    acc += distM(coords[i - 1], coords[i]);
+    if (acc >= 15 || i === coords.length - 1) {
+      pts.push(coords[i]);
+      acc = 0;
+    }
+  }
+  for (let i = 0; i < pts.length - 3; i++) {
+    let maxExcursion = 0;
+    let walked = 0;
+    for (let j = i + 1; j < pts.length; j++) {
+      walked += distM(pts[j - 1], pts[j]);
+      if (walked > 900) break;
+      const d = distM(pts[i], pts[j]);
+      if (d > maxExcursion) maxExcursion = d;
+      if (maxExcursion >= 45 && d <= 20 && walked >= maxExcursion * 1.9) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks geometric out-and-back U-turns (at `viaPoint` or anywhere along the route)
+ * AND any mid-route Geoapify turn instruction containing a U-turn maneuver.
+ */
+export function routeHasUturn(route, viaPoint = null) {
+  if (viaPoint && hasViaUturn(route?.line?.coordinates, viaPoint)) return true;
+  if (hasRouteSpur(route?.line?.coordinates)) return true;
   const steps = route?.steps || [];
   for (let i = 1; i < steps.length - 1; i++) {
     const t = `${steps[i]?.instruction?.type || ""} ${steps[i]?.instruction?.text || ""}`.toLowerCase();
@@ -299,10 +899,11 @@ export function routeHasUturn(route, viaPoint) {
 }
 
 export async function customCandidate(from, viaPoints, to, mode, signal) {
+  const geoMode = mode === "bus" ? "drive" : mode;
   const direct = await fetchCandidateRoute(
     [from, ...viaPoints, to],
     "custom_path",
-    mode,
+    geoMode,
     "balanced",
     signal,
   );
@@ -332,9 +933,9 @@ export async function customCandidate(from, viaPoints, to, mode, signal) {
   ];
 
   const probes = await Promise.allSettled([
-    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", mode, "less_maneuvers", signal),
+    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "less_maneuvers", signal),
     ...nudgedVias.map((altVia) =>
-      fetchCandidateRoute([from, ...prefix, altVia, to], "custom_path", mode, "balanced", signal),
+      fetchCandidateRoute([from, ...prefix, altVia, to], "custom_path", geoMode, "balanced", signal),
     ),
   ]);
 
@@ -345,6 +946,19 @@ export async function customCandidate(from, viaPoints, to, mode, signal) {
     .sort((a, b) => a.distance - b.distance);
 
   return clean[0] || direct;
+}
+
+/**
+ * Single fast routing call for live off-route recalculation (<1s, no detour probes).
+ */
+export async function fastReroute(fromCoords, toCoords, mode, signal) {
+  return fetchCandidateRoute(
+    [fromCoords, toCoords],
+    "rerouted",
+    mode === "bus" ? "walk" : mode,
+    "balanced",
+    signal,
+  );
 }
 export const hours = (p) =>
   p.opening_hours || p.datasource?.raw?.opening_hours || "";
@@ -376,21 +990,18 @@ export async function corridor(route, signal, width = 150, maxPages = 6) {
   const missing = places
     .filter((p) => p.p.place_id && !hours(p.p))
     .sort((a, b) => a.metres - b.metres);
-  const targets = missing.slice(0, rules.enrichmentLimit);
-  for (let i = 0; i < targets.length; i += 6) {
-    const batch = targets.slice(i, i + 6);
-    await Promise.all(
-      batch.map(async (item) => {
-        try {
-          item.p = { ...item.p, ...(await detail(item.p.place_id, signal)) };
-          item.detailsChecked = true;
-        } catch {
-          signal.throwIfAborted();
-          item.detailFailed = true;
-        }
-      }),
-    );
-  }
+  const targets = missing.slice(0, Math.min(12, rules.enrichmentLimit));
+  await Promise.all(
+    targets.map(async (item) => {
+      try {
+        item.p = { ...item.p, ...(await detail(item.p.place_id, signal)) };
+        item.detailsChecked = true;
+      } catch {
+        signal.throwIfAborted();
+        item.detailFailed = true;
+      }
+    }),
+  );
   const unavailable = [
     ...new Set(
       coverage.filter((c) => c.state !== "complete").map((c) => c.group),

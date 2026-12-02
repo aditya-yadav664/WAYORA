@@ -430,14 +430,46 @@ test("navigation normalizes steps, tracks turn countdown, off-route, arrival, an
   assert.ok(mid.distanceToNextTurnM > 150 && mid.distanceToNextTurnM < 300);
   assert.ok(mid.completedLine && mid.remainingLine);
 
-  // Far away (> 100 m off route)
+  // Far away (> 100 m off route) must show rawCoords on puckCoords (unsnapped!)
+  const offCoords = [77.642, 12.972];
   const off = computeNavProgress({
     route,
     steps,
-    coords: [77.642, 12.972],
+    coords: offCoords,
     accuracy: 10,
   });
   assert.equal(off.isOffRoute, true);
+  assert.deepEqual(off.puckCoords, offCoords);
+
+  // Early turn alert lookahead even with an intervening "straight" step within 160m
+  const multi = {
+    id: "m",
+    mode: "walk",
+    time: 200,
+    line: {
+      type: "LineString",
+      coordinates: [
+        [77.64, 12.97],
+        [77.6406, 12.97],
+        [77.6413, 12.97],
+        [77.6413, 12.971],
+      ],
+    },
+    steps: [
+      { global_from_index: 0, global_to_index: 1, distance: 65, instruction: { type: "Start", text: "Walk east" } },
+      { global_from_index: 1, global_to_index: 2, distance: 75, instruction: { type: "Continue", text: "Continue straight" } },
+      { global_from_index: 2, global_to_index: 3, distance: 110, instruction: { type: "Left", text: "Turn left onto Main Rd" } },
+    ],
+  };
+  const lookahead = computeNavProgress({
+    route: multi,
+    steps: normalizeNavSteps(multi),
+    coords: [77.6403, 12.97],
+    accuracy: 8,
+  });
+  assert.equal(lookahead.nextStep.maneuver, "left");
+  assert.equal(lookahead.turnApproaching, true);
+  assert.ok(lookahead.distanceToNextTurnM <= 140);
 
   // Arrival within 25 m of endpoint
   const end = computeNavProgress({
@@ -499,4 +531,467 @@ test("busSchedule formats IST times cleanly", async () => {
   const { formatMinutesIst } = await import("../src/explore/busSchedule.js");
   assert.equal(formatMinutesIst(330), "5:30 AM");
   assert.equal(formatMinutesIst(1290), "9:30 PM");
+});
+
+test("googleTraffic samples via waypoints and projects speeds 1:1 onto the user's selected route", async () => {
+  const { sampleRouteViaPoints, projectTrafficOntoRoute } = await import(
+    "../src/explore/googleTraffic.js"
+  );
+  const userRoute = [
+    [77.620, 12.930],
+    [77.624, 12.930],
+    [77.628, 12.930],
+    [77.632, 12.930],
+    [77.636, 12.930],
+  ];
+  const vias = sampleRouteViaPoints(userRoute, 6);
+  assert.ok(vias.length >= 2);
+  assert.ok(vias.every((pt) => pt[0] > 77.620 && pt[0] < 77.636));
+
+  // Google polyline matches first half closely (~10m away) and second half on a different road (> 200m north)
+  const googlePoly = [
+    [77.620, 12.93005],
+    [77.624, 12.93005],
+    [77.628, 12.93005],
+    [77.632, 12.935],
+    [77.636, 12.935],
+  ];
+  const intervals = [
+    { startPolylinePointIndex: 0, endPolylinePointIndex: 2, speed: "TRAFFIC_JAM" },
+    { startPolylinePointIndex: 2, endPolylinePointIndex: 4, speed: "NORMAL" },
+  ];
+  const features = projectTrafficOntoRoute(userRoute, googlePoly, intervals, 85);
+  assert.equal(features.length, 1);
+  assert.equal(features[0].properties.speed, "TRAFFIC_JAM");
+  assert.deepEqual(features[0].geometry.coordinates, [
+    [77.620, 12.930],
+    [77.624, 12.930],
+    [77.628, 12.930],
+  ]);
+});
+
+test("geminiLive builds open-ended tool setup and round-trips 16-bit PCM audio cleanly", async () => {
+  const {
+    buildWayoraLiveSetup,
+    WAYORA_TOOL_DECLARATIONS,
+    float32ToInt16Base64,
+    pcm16Base64ToFloat32,
+    downsampleFloat32,
+  } = await import("../src/explore/geminiLive.js");
+
+  const payload = buildWayoraLiveSetup("models/gemini-2.5-flash-native-audio-preview-12-2025", {
+    from: "Koramangala",
+    to: "Indiranagar",
+    routes: [{ letter: "Route A", minutes: 87, km: 5.63, score: 68 }],
+  });
+  assert.equal(payload.setup.generationConfig.responseModalities[0], "AUDIO");
+  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.disabled, false);
+  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 450);
+  assert.equal(payload.setup.generationConfig.thinkingConfig?.thinkingBudget, 96);
+  assert.ok(payload.setup.outputAudioTranscription);
+  assert.ok(payload.setup.inputAudioTranscription);
+  assert.ok(payload.setup.tools.some((t) => "googleSearch" in t));
+  assert.equal(payload.setup.tools[1].functionDeclarations.length, WAYORA_TOOL_DECLARATIONS.length);
+
+  const { AdaptiveSpeechGate } = await import("../src/explore/geminiLive.js");
+  const gate = new AdaptiveSpeechGate({
+    preRollFrames: 3,
+    onsetFrames: 2,
+    silenceFramesEnd: 3,
+    calibrationFrames: 2,
+  });
+  const quiet = new Float32Array(960).fill(0.003);
+  const loud = new Float32Array(960).fill(0.08);
+  assert.equal(gate.push(quiet).started, false); // cal 1
+  assert.equal(gate.push(quiet).started, false); // cal 2
+  assert.equal(gate.push(loud).started, false); // single transient click ignored
+  assert.equal(gate.push(quiet).started, false);
+  assert.equal(gate.push(loud).started, false);
+  const onVoice = gate.push(loud); // 2nd consecutive voice frame activates with pre-roll
+  assert.equal(onVoice.started, true);
+  assert.equal(onVoice.frames.length, 3);
+  assert.equal(gate.push(quiet).ended, false);
+  assert.equal(gate.push(quiet).ended, false);
+  assert.equal(gate.push(quiet).ended, true);
+  assert.equal(gate.inSpeech, false);
+
+  const src = new Float32Array([0, 0.5, -0.5, 0.9, -0.9]);
+  const b64 = float32ToInt16Base64(src);
+  const decoded = pcm16Base64ToFloat32(b64);
+  assert.equal(decoded.length, src.length);
+  for (let i = 0; i < src.length; i++) {
+    assert.ok(Math.abs(decoded[i] - src[i]) < 0.002);
+  }
+
+  const down = downsampleFloat32(new Float32Array(480).fill(0.25), 48000, 16000);
+  assert.equal(down.length, 160);
+
+  const { inferPlaceSearchCategories, rankNearbyPlaces } = await import(
+    "../src/explore/geminiLive.js"
+  );
+  const { haversineMetres } = await import("../src/explore/navigation.js");
+
+  const toolNames = WAYORA_TOOL_DECLARATIONS.map((t) => t.name);
+  for (const requiredTool of [
+    "get_live_location",
+    "get_bus_schedule",
+    "find_nearby_places",
+    "get_map_safety_insights",
+    "update_trip_settings",
+  ]) {
+    assert.ok(toolNames.includes(requiredTool), `Missing tool ${requiredTool}`);
+  }
+
+  const busMeta = inferPlaceSearchCategories("nearest bus stand");
+  assert.equal(busMeta.categories, "public_transport.bus,public_transport");
+  assert.ok(busMeta.tokens.includes("bus"));
+
+  const ranked = rankNearbyPlaces({
+    centerCoords: [77.6245, 12.9352],
+    query: "bus stand",
+    radiusM: 2000,
+    distanceFn: haversineMetres,
+    items: [
+      {
+        id: "far",
+        coords: [77.6384, 12.945],
+        p: { name: "Far Bus Stop", categories: ["public_transport.bus"] },
+      },
+      {
+        id: "near",
+        coords: [77.6252, 12.9356],
+        p: { name: "Koramangala BDA Complex Bus Stop", categories: ["public_transport.bus"] },
+      },
+      {
+        id: "near_dup",
+        coords: [77.62521, 12.93561],
+        p: { name: "Koramangala BDA Complex Bus Stop", categories: ["public_transport.bus"] },
+      },
+      {
+        id: "out_of_range",
+        coords: [77.7, 12.99],
+        p: { name: "Too Far Bus Stand", categories: ["public_transport.bus"] },
+      },
+    ],
+  });
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].name, "Koramangala BDA Complex Bus Stop");
+  assert.ok(ranked[0].distanceM < ranked[1].distanceM);
+});
+
+test("findNearbyBusSchedules reads real tiled Bengaluru BMTC GTFS data cleanly", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  globalThis.window = {};
+  globalThis.fetch = async (url) => {
+    const rel = String(url).replace(/^\/+/, "");
+    try {
+      const text = await fs.readFile(path.join(process.cwd(), "public", rel), "utf8");
+      return { ok: true, json: async () => JSON.parse(text) };
+    } catch {
+      return { ok: false, json: async () => null };
+    }
+  };
+  try {
+    const { findNearbyBusSchedules } = await import("../src/explore/busSchedule.js");
+    // Malleshpalya / G.M Palya coordinates at 10:00 AM IST
+    const morningMs = Date.parse("2026-12-01T10:00:00+05:30");
+    const stops = await findNearbyBusSchedules({
+      coords: [77.67213, 12.97673],
+      radiusM: 1200,
+      passMillis: morningMs,
+      limit: 5,
+    });
+    assert.ok(stops.length >= 1, "Expected nearby BMTC stops in Malleshpalya");
+    assert.ok(stops[0].routes.length >= 1);
+    assert.ok(stops[0].upcoming.length >= 1);
+    assert.ok(stops[0].firstMorning.length >= 1);
+
+    // Filter by destination headsign (e.g. Shivajinagara)
+    const filtered = await findNearbyBusSchedules({
+      coords: [77.67213, 12.97673],
+      destinationQuery: "Shivajinagara",
+      radiusM: 1500,
+      passMillis: morningMs,
+      limit: 3,
+    });
+    assert.ok(filtered.length >= 1);
+    assert.ok(
+      filtered[0].routes.some((rt) =>
+        rt.headsign.toLowerCase().includes("shivajinagara"),
+      ),
+    );
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+  }
+});
+
+test("navVoice formats natural spoken directions and selects clearest neural voice", async () => {
+  const { formatSpokenDirection, pickBestBrowserVoice } = await import(
+    "../src/explore/navVoice.js"
+  );
+
+  assert.equal(
+    formatSpokenDirection({ arrived: true }),
+    "You have arrived at your destination.",
+  );
+  assert.equal(
+    formatSpokenDirection({ instruction: "Turn left onto CMH Rd", distanceM: 123 }),
+    "In 120 metres, turn left onto CMH Road",
+  );
+  assert.equal(
+    formatSpokenDirection({ instruction: "Turn right onto 100 Ft Rd", isNow: true }),
+    "Turn right onto 100 Feet Road",
+  );
+
+  const best = pickBestBrowserVoice([
+    { name: "Microsoft David Desktop", lang: "en-US", localService: true },
+    { name: "Google UK English Female", lang: "en-GB", localService: false },
+    { name: "Microsoft Neerja Online (Natural)", lang: "en-IN", localService: false },
+  ]);
+  assert.equal(best.name, "Microsoft Neerja Online (Natural)");
+});
+
+test("hasRouteSpur and routeHasUturn catch dead-end U-turn spurs while keeping normal city routes", async () => {
+  const { hasRouteSpur, routeHasUturn } = await import("../src/explore/api.js");
+
+  // Main street -> detours ~150 m up a side street and backtracks to same junction -> continues
+  const spurCoords = [
+    [77.670, 12.976],
+    [77.672, 12.976], // junction
+    [77.672, 12.9775], // dead-end U-turn ~167 m north
+    [77.67205, 12.97605], // returns within 7 m of junction
+    [77.672, 12.974], // continues south
+  ];
+  assert.equal(hasRouteSpur(spurCoords), true);
+  assert.equal(routeHasUturn({ line: { coordinates: spurCoords }, steps: [] }), true);
+
+  // Normal L-turn city corridor (no backtrack)
+  const cleanCoords = [
+    [77.670, 12.976],
+    [77.672, 12.976],
+    [77.672, 12.974],
+    [77.674, 12.974],
+  ];
+  assert.equal(hasRouteSpur(cleanCoords), false);
+  assert.equal(routeHasUturn({ line: { coordinates: cleanCoords }, steps: [] }), false);
+});
+
+test("matchMetroStationsFromList resolves Bengaluru metro spelling variants like mysuru road & sv road", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { matchMetroStationsFromList } = await import("../src/explore/metroSearch.js");
+  const stations = JSON.parse(
+    await fs.readFile(path.join(process.cwd(), "public/data/blr/metro.json"), "utf8"),
+  );
+
+  assert.equal(stations.length, 83);
+  const mysuruHits = matchMetroStationsFromList(stations, "mysuru road metro station");
+  assert.ok(mysuruHits.length >= 1);
+  assert.equal(mysuruHits[0].name, "Mysore Road");
+
+  const svHits = matchMetroStationsFromList(stations, "sv road metro station");
+  assert.ok(svHits.length >= 1);
+  assert.equal(svHits[0].name, "Swami Vivekananda Road");
+
+  const nearestMetro = matchMetroStationsFromList(stations, "metro station", [77.672, 12.976], 3);
+  assert.equal(nearestMetro.length, 3);
+  assert.ok(["Baiyappanahalli", "Swami Vivekananda Road", "Benniganahalli"].includes(nearestMetro[0].name));
+
+  // Verify Metro schedule evaluation (Mon, Tue-Sat, Sun) across Purple & Yellow lines
+  const { evaluateMetroSchedule } = await import("../src/explore/metroSearch.js");
+  const { rankNearbyPlaces } = await import("../src/explore/geminiLive.js");
+  const { haversineMetres } = await import("../src/explore/navigation.js");
+
+  const svStation = stations.find((s) => s.name === "Swami Vivekananda Road");
+  const mondayMorning = Date.parse("2026-11-30T04:20:00+05:30"); // Monday 4:20 AM IST
+  const sundayMorning = Date.parse("2026-11-29T05:30:00+05:30"); // Sunday 5:30 AM IST (starts 7:00 AM)
+  const svMon = evaluateMetroSchedule(svStation, mondayMorning);
+  const svSun = evaluateMetroSchedule(svStation, sundayMorning);
+  assert.equal(svMon.todayFirst, "4:15 AM");
+  assert.equal(svMon.todayLast, "11:05 PM");
+  assert.equal(svMon.activeAtPass, true);
+  assert.equal(svSun.todayFirst, "7:00 AM");
+  assert.equal(svSun.activeAtPass, false);
+
+  // Ensure "nearest metro station" never matches "Metropolis Labs", "Subway" sandwich shops, or bus stands
+  const filteredMetro = rankNearbyPlaces({
+    centerCoords: [77.672, 12.976],
+    query: "nearest metro station",
+    radiusM: 5000,
+    distanceFn: haversineMetres,
+    items: [
+      { id: "lab", coords: [77.673, 12.976], group: "clinic", p: { name: "Metropolis Labs", categories: ["healthcare"] } },
+      { id: "apollo", coords: [77.673, 12.9765], group: "clinic", p: { name: "Apollo Pharmacy", formatted: "Near Metro Life Style, Bengaluru", categories: ["healthcare.pharmacy"] } },
+      { id: "sub", coords: [77.673, 12.977], group: "activity", p: { name: "Subway Kaggadasapura Main Road", categories: ["catering.fast_food"] } },
+      { id: "bus", coords: [77.674, 12.976], group: "transport", p: { name: "Malleshpalya Bus Stand", categories: ["public_transport.bus"] } },
+      { id: "sv", coords: svStation.coords, group: "transport", p: { name: "Swami Vivekananda Road Metro Station", categories: ["public_transport.subway"] } },
+    ],
+  });
+  assert.equal(filteredMetro.length, 1);
+  assert.equal(filteredMetro[0].name, "Swami Vivekananda Road Metro Station");
+});
+
+test("parseGoogleTransitRoutes, DEFAULT_SPEED_MS (motorcycle/bus), and BMTC GTFS bus planner work", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { parseGoogleTransitRoutes } = await import("../src/explore/googleTraffic.js");
+  const { DEFAULT_SPEED_MS } = await import("../src/explore/navigation.js");
+  const { planBmtcBusRoutes } = await import("../src/explore/busSchedule.js");
+
+  assert.equal(DEFAULT_SPEED_MS.motorcycle, 7.2);
+  assert.equal(DEFAULT_SPEED_MS.bus, 5.5);
+  assert.equal(DEFAULT_SPEED_MS.bicycle, undefined);
+
+  const parsedTransit = parseGoogleTransitRoutes({
+    routes: [
+      {
+        duration: "1560s",
+        distanceMeters: 4820,
+        polyline: { encodedPolyline: "_p~iF~ps|U_ulLnnqC_mqNvxq`@" },
+        legs: [
+          {
+            steps: [
+              {
+                distanceMeters: 4200,
+                staticDuration: "1320s",
+                transitDetails: {
+                  headsign: "Kempegowda Bus Station",
+                  stopCount: 9,
+                  transitLine: {
+                    nameShort: "314-D",
+                    name: "BMTC 314-D",
+                    vehicle: { type: "BUS" },
+                  },
+                  stopDetails: {
+                    departureStop: { name: "Malleshpalya" },
+                    arrivalStop: { name: "Indiranagara Metro Station" },
+                    departureTime: "2026-12-02T12:40:00Z", // 6:10 PM IST
+                    arrivalTime: "2026-12-02T13:02:00Z",
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(parsedTransit.length, 1);
+  assert.deepEqual(parsedTransit[0].routeNos, ["314-D"]);
+  assert.equal(parsedTransit[0].durationMin, 26);
+  assert.equal(parsedTransit[0].transitLegs[0].departureStop, "Malleshpalya");
+  assert.equal(parsedTransit[0].transitLegs[0].departureTimeIst, "6:10 PM");
+  assert.ok(parsedTransit[0].coords.length >= 3);
+
+  // Real local BMTC GTFS bus routing test via globalThis.fetch + window shim
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  globalThis.window = {};
+  globalThis.fetch = async (url) => {
+    const clean = String(url).replace(/^\/+/, "");
+    const raw = await fs.readFile(path.join(process.cwd(), "public", clean), "utf8");
+    return new Response(raw, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const passAt6PmIst = Date.parse("2026-12-02T18:00:00+05:30");
+    const gmToIndi = await planBmtcBusRoutes({
+      from: [77.672132, 12.976735],
+      to: [77.638661, 12.978333],
+      passMillis: passAt6PmIst,
+      maxWalkM: 1000,
+      limit: 3,
+    });
+    assert.ok(gmToIndi.length >= 1, "Expected direct BMTC options between GM Palya and Indiranagar");
+    assert.ok(gmToIndi[0].routeNos.length >= 1);
+    assert.ok(gmToIndi[0].boardStop?.name);
+    assert.ok(gmToIndi[0].alightStop?.name);
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("rankSearchResults prioritizes Bengaluru local colleges/places over distant out-of-state matches and Overture local search works", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { rankSearchResults } = await import("../src/explore/api.js");
+  const { searchLocalOverturePlaces } = await import("../src/explore/overtureTiles.js");
+
+  const bias = [77.672132, 12.976735];
+  const ranked = rankSearchResults(
+    "bmsce",
+    [
+      {
+        label: "BMCE MAIN ROAD, Cinemaparambu, Bharanikkavu - 691504, KL, India",
+        coords: [76.59, 9.09],
+        source: "Geoapify",
+      },
+      {
+        label: "BMS College of Engineering, Bull Temple Road, Basavanagudi, Bengaluru, Karnataka, India",
+        placeId: "gp1",
+        distanceM: 12400,
+        source: "Google Maps",
+        feature: { properties: { address_line1: "BMS College of Engineering", address_line2: "Basavanagudi, Bengaluru" } },
+      },
+    ],
+    bias,
+  );
+  assert.equal(ranked[0].placeId, "gp1");
+
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  globalThis.window = {};
+  globalThis.fetch = async (url) => {
+    const clean = String(url).replace(/^\/+/, "");
+    try {
+      const raw = await fs.readFile(path.join(process.cwd(), "public", clean), "utf8");
+      return new Response(raw, { status: 200, headers: { "Content-Type": "application/json" } });
+    } catch {
+      return new Response("[]", { status: 404 });
+    }
+  };
+  try {
+    const localHits = await searchLocalOverturePlaces("apollo", bias, 5);
+    assert.ok(localHits.length >= 1, "Expected local Overture places near GM Palya for 'apollo'");
+    assert.ok(localHits[0].distanceM <= 6500);
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("traceMetroPath builds direct and Majestic-interchange Namma Metro paths cleanly", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { traceMetroPath } = await import("../src/explore/metroSearch.js");
+  const stations = JSON.parse(
+    await fs.readFile(path.join(process.cwd(), "public/data/blr/metro.json"), "utf8"),
+  );
+
+  const indiranagar = stations.find((s) => s.name === "Indiranagar");
+  const mgRoad = stations.find((s) => s.name === "Mahatma Gandhi Road");
+  const jayanagar = stations.find((s) => s.name === "Jayanagar");
+
+  const direct = traceMetroPath(stations, indiranagar, mgRoad);
+  assert.ok(direct);
+  assert.equal(direct.interchange, null);
+  assert.deepEqual(direct.linesUsed, ["Purple Line"]);
+  assert.ok(direct.stopCount >= 3);
+
+  const xfer = traceMetroPath(stations, indiranagar, jayanagar);
+  assert.ok(xfer);
+  assert.equal(xfer.interchange, "Nadaprabhu Kempegowda Station, Majestic");
+  assert.deepEqual(xfer.linesUsed, ["Purple Line", "Green Line"]);
+  assert.ok(xfer.coords.length >= 8);
 });

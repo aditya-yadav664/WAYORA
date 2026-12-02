@@ -3,6 +3,8 @@ import { groups } from "./config";
 import React, { useEffect, useState } from "react";
 import { clock } from "./analysis";
 import { lookupBusSchedule } from "./busSchedule";
+import { lookupMetroSchedule } from "./metroSearch";
+import { fetchGoogleTransitDepartures } from "./googleTraffic";
 import "./google-badge.css";
 
 export function Results({ r }) {
@@ -120,24 +122,178 @@ function GoogleBadge({ googleData }) {
   );
 }
 
-export function PlaceInfo({ p, close, findBusiness }) {
-  const [busInfo, setBusInfo] = useState(null);
-  const isBusLike =
-    p.group === "transport" ||
-    /\bbus\b|bmtc|stand|stop|ttmc|depot/i.test(p.p?.name || "");
+function TransitScheduleCard({ p, destCoords = null }) {
+  const [metro, setMetro] = useState(null);
+  const [bmtc, setBmtc] = useState(null);
+  const [liveState, setLiveState] = useState({
+    loading: false,
+    error: "",
+    routes: null,
+  });
+
+  const isTransit =
+    p?.group === "transport" ||
+    p?.displayGroup === "Namma Metro" ||
+    /metro|subway|bus/i.test(p?.p?.name || "") ||
+    (p?.p?.categories || []).some((c) => /public_transport/i.test(c));
 
   useEffect(() => {
-    setBusInfo(null);
-    if (!isBusLike || !p.coords) return;
+    setLiveState({ loading: false, error: "", routes: null });
+    if (!isTransit || !Array.isArray(p?.coords)) {
+      setMetro(null);
+      setBmtc(null);
+      return;
+    }
     const c = new AbortController();
-    lookupBusSchedule(p.coords, p.p?.name, p.pass, c.signal)
-      .then((res) => {
-        if (!c.signal.aborted) setBusInfo(res);
-      })
-      .catch(() => {});
+    Promise.all([
+      lookupMetroSchedule(p.coords, p.p?.name || "", p.pass),
+      lookupBusSchedule(p.coords, p.p?.name || "", p.pass, c.signal),
+    ]).then(([mRes, bRes]) => {
+      if (c.signal.aborted) return;
+      setMetro(mRes);
+      setBmtc(mRes ? null : bRes);
+    });
     return () => c.abort();
-  }, [p.id, isBusLike]);
+  }, [isTransit, p?.id, p?.coords?.[0], p?.coords?.[1], p?.pass]);
 
+  async function loadLiveGoogleTransit() {
+    if (!Array.isArray(p?.coords) || liveState.loading) return;
+    setLiveState({ loading: true, error: "", routes: null });
+    const target =
+      Array.isArray(destCoords) && destCoords.length >= 2
+        ? destCoords
+        : [77.5728, 12.9757]; // Majestic (KBS) hub fallback
+    try {
+      const routes = await fetchGoogleTransitDepartures({
+        origin: p.coords,
+        dest: target,
+      });
+      setLiveState({ loading: false, error: "", routes });
+    } catch (err) {
+      setLiveState({
+        loading: false,
+        error: err?.message || "Could not load Live Google Transit.",
+        routes: null,
+      });
+    }
+  }
+
+  if (!metro && !bmtc) return null;
+
+  if (metro) {
+    return (
+      <div className="google-badge" aria-label="Namma Metro daily timings">
+        <small style={{ color: metro.activeAtPass ? "#c5f36a" : "#ffcb91" }}>
+          {metro.activeAtPass ? "✓ Namma Metro Operating" : "✗ Closed past last train"} · {metro.lineSummary}
+        </small>
+        <div style={{ fontSize: "0.82rem", marginTop: 4 }}>
+          <strong>{metro.todayDay}:</strong> First {metro.todayFirst} · Last {metro.todayLast}
+        </div>
+        <small style={{ display: "block", color: "#9bb" }}>{metro.frequency}</small>
+        <details>
+          <summary><small>Expand daily Metro timings &amp; terminal last trains</small></summary>
+          <ul>
+            <li>Monday: {metro.dailyTimings.monday}</li>
+            <li>Tue – Sat: {metro.dailyTimings.tueSat}</li>
+            <li>Sunday: {metro.dailyTimings.sunday}</li>
+            {metro.lineDetails.map((ld) => (
+              <li key={ld.line}>
+                {ld.line} ({ld.corridor}) — {ld.terminiNote}
+              </li>
+            ))}
+            {metro.interchangeNote && <li>{metro.interchangeNote}</li>}
+          </ul>
+        </details>
+      </div>
+    );
+  }
+
+  return (
+    <div className="google-badge" aria-label="BMTC bus schedule">
+      <small style={{ color: bmtc.activeAtPass ? "#c5f36a" : "#ffcb91" }}>
+        {bmtc.activeAtPass ? "✓ BMTC Service Active" : "✗ Outside BMTC Window"} · {bmtc.totalRoutes} routes
+      </small>
+      {bmtc.activeWindow && (
+        <div style={{ fontSize: "0.82rem", marginTop: 4 }}>
+          <strong>Daily service:</strong> {bmtc.activeWindow}
+        </div>
+      )}
+      {bmtc.upcoming?.length > 0 && (
+        <small style={{ display: "block", color: "#cfe" }}>
+          Next: {bmtc.upcoming.slice(0, 3).map((u) => `${u.routeNo} (${u.timeStr})`).join(" · ")}
+        </small>
+      )}
+      <details>
+        <summary><small>Expand BMTC timetable &amp; live Google option ({bmtc.routes.length})</small></summary>
+        <ul style={{ maxHeight: 150, overflowY: "auto", marginTop: 6, paddingLeft: 16 }}>
+          {bmtc.routes.map((rt) => (
+            <li key={`${rt.routeNo}|${rt.headsign}`}>
+              <strong>{rt.routeNo}</strong> → {rt.headsign} ({rt.firstStr} – {rt.lastStr})
+            </li>
+          ))}
+        </ul>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 8 }}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={liveState.loading}
+            onClick={loadLiveGoogleTransit}
+            style={{ fontSize: "0.78rem", padding: "5px 10px" }}
+          >
+            {liveState.loading ? "Loading Google Transit…" : "Load Live Google Transit"}
+          </button>
+          {Array.isArray(p?.coords) && (
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${p.coords[1]},${p.coords[0]}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ fontSize: "0.78rem", color: "#93c5fd" }}
+            >
+              Open stop in Google Maps ↗
+            </a>
+          )}
+        </div>
+        {liveState.error && (
+          <small style={{ display: "block", marginTop: 6, color: "#ffcb91" }}>
+            {liveState.error}
+          </small>
+        )}
+        {Array.isArray(liveState.routes) && (
+          <div style={{ marginTop: 6 }}>
+            {liveState.routes.length === 0 ? (
+              <small style={{ color: "#9bb" }}>
+                No live Google bus routes returned right now.
+              </small>
+            ) : (
+              <ul style={{ paddingLeft: 16, margin: "4px 0 0" }}>
+                {liveState.routes.slice(0, 3).map((gr) => {
+                  const firstBus = gr.transitLegs[0];
+                  return (
+                    <li key={gr.id}>
+                      <strong>Google: {gr.routeNos.join(" → ")}</strong> · {gr.durationMin} min
+                      {firstBus?.departureTimeIst ? ` · Departs ${firstBus.departureTimeIst}` : ""}
+                      {firstBus?.headsign ? ` → ${firstBus.headsign}` : ""}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </details>
+    </div>
+  );
+}
+
+export function PlaceInfo({ p, close, findBusiness, destCoords = null }) {
+  if (!p?.p) return null;
+  const groupLabel = groups[p.group]?.label || p.displayGroup || p.group || "Nearby place";
+  const distLabel = Number.isFinite(p.distanceM)
+    ? `${Math.round(p.distanceM)} m away`
+    : Number.isFinite(p.metres)
+      ? `${Math.round(p.metres)} m from route`
+      : "Nearby";
+  const hasPass = Number.isFinite(p.pass);
   return (
     <section className="place-info" aria-label="Place details">
       <button onClick={close} aria-label="Close place details">
@@ -145,12 +301,13 @@ export function PlaceInfo({ p, close, findBusiness }) {
       </button>
       <h3>{p.p.name || p.p.address_line1 || "Unnamed place"}</h3>
       <p>
-        {groups[p.group].label} · {Math.round(p.metres)} m from route
+        {groupLabel} · {distLabel}
       </p>
       <p>{p.p.formatted}</p>
-      <p>Estimated pass {clock(p.pass)} IST</p>
+      {hasPass && <p>Estimated pass {clock(p.pass)} IST</p>}
       <strong>
-        {p.status} at estimated passing time
+        {p.status || "Known on map"}
+        {hasPass ? " at estimated passing time" : ""}
       </strong>
       {p.osmStatus && p.osmStatus !== p.status && (
         <small style={{ display: "block", color: "#aaa" }}>
@@ -158,27 +315,7 @@ export function PlaceInfo({ p, close, findBusiness }) {
         </small>
       )}
       <p>{p.schedule || "Opening hours not listed"}</p>
-      {busInfo && (
-        <div className="popup-bus-schedule">
-          <strong>
-            BMTC Bus Timings · {busInfo.stopName} ({busInfo.totalRoutes} routes)
-          </strong>
-          {busInfo.activeWindow && (
-            <small>Service window: {busInfo.activeWindow} IST</small>
-          )}
-          {busInfo.upcoming.length > 0 ? (
-            <ul>
-              {busInfo.upcoming.map((u, idx) => (
-                <li key={idx}>
-                  <b>{u.routeNo}</b> → {u.headsign} · <span>{u.timeStr}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <small>No upcoming scheduled BMTC buses within 90 min of passing time.</small>
-          )}
-        </div>
-      )}
+      <TransitScheduleCard p={p} destCoords={destCoords} />
       <GoogleBadge googleData={p.googleData} />
       <small>
         OpenStreetMap / Geoapify{" "}

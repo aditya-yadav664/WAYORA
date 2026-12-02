@@ -75,16 +75,20 @@ export function LiveNavHUD({
     nextStep,
     thenStep,
     distanceToNextTurnM,
+    turnApproaching,
     activeIndex,
   } = progress;
 
-  // Primary card displays the upcoming maneuver once within step, or final arrival
+  // Surface upcoming turn when approaching (~140-165m lookahead) instead of staying on "straight"
   const bannerStep =
     arrived
       ? nextStep || activeStep
-      : nextStep && nextStep.index !== activeStep?.index && distanceToNextTurnM > 0
+      : turnApproaching ||
+          (nextStep && nextStep.index !== activeStep?.index && distanceToNextTurnM <= 180)
         ? nextStep
-        : activeStep;
+        : activeStep?.maneuver === "straight" && nextStep
+          ? nextStep
+          : activeStep;
 
   const etaClock = DateTime.now()
     .plus({ seconds: remainingSec })
@@ -96,7 +100,7 @@ export function LiveNavHUD({
       {/* Google Maps-style Top Turn Banner */}
       <div className="nav-top-wrap">
         <div
-          className={`nav-turn-banner ${arrived ? "arrived" : isOffRoute ? "offroute" : ""}`}
+          className={`nav-turn-banner ${arrived ? "arrived" : isOffRoute ? "offroute" : turnApproaching ? "approaching" : ""}`}
         >
           <button
             type="button"
@@ -106,7 +110,7 @@ export function LiveNavHUD({
           >
             <span className="nav-maneuver-icon">
               <ManeuverIcon
-                kind={arrived ? "arrive" : bannerStep?.maneuver}
+                kind={arrived ? "arrive" : isOffRoute ? "uturn" : bannerStep?.maneuver}
                 size={32}
               />
             </span>
@@ -114,15 +118,17 @@ export function LiveNavHUD({
               <strong className="nav-banner-dist">
                 {arrived
                   ? "Arrived"
-                  : rerouting
-                    ? "Rerouting…"
-                    : formatNavDistance(distanceToNextTurnM)}
+                  : isOffRoute
+                    ? rerouting
+                      ? "Rerouting…"
+                      : `Off route · ${formatNavDistance(offRouteMetres)}`
+                    : `${turnApproaching ? "In " : ""}${formatNavDistance(distanceToNextTurnM)}`}
               </strong>
               <span className="nav-banner-text">
                 {arrived
                   ? "You have reached your destination"
                   : isOffRoute
-                    ? `Off route (${offRouteMetres} m) — ${rerouting ? "finding new path" : "head toward highlighted route"}`
+                    ? "Wrong route — finding a faster path from your location…"
                     : bannerStep?.instruction || "Continue along route"}
               </span>
             </span>

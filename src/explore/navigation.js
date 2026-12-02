@@ -160,10 +160,11 @@ export function normalizeNavSteps(route) {
   });
 }
 
-const DEFAULT_SPEED_MS = {
+export const DEFAULT_SPEED_MS = {
   walk: 1.35,
-  bicycle: 4.2,
+  motorcycle: 7.2,
   drive: 8.5,
+  bus: 5.5,
 };
 
 /**
@@ -186,7 +187,7 @@ export function computeNavProgress({
   const remainingKm = Math.max(0, totalKm - travelledKm);
   const remainingMetres = Math.round(remainingKm * 1000);
 
-  const offRouteThresholdM = Math.max(45, Math.min(accuracy || 0, 80) + 30);
+  const offRouteThresholdM = Math.max(32, Math.min(accuracy || 0, 50) + 18);
   const isOffRoute = offRouteMetres > offRouteThresholdM;
   const arrived = remainingMetres <= 25 && !isOffRoute;
 
@@ -199,20 +200,44 @@ export function computeNavProgress({
   if (activeIndex < 0) activeIndex = Math.max(0, list.length - 1);
 
   const activeStep = list[activeIndex];
-  const nextStep =
+  const immediateNext =
     activeIndex + 1 < list.length ? list[activeIndex + 1] : activeStep;
-  const thenStep =
-    activeIndex + 2 < list.length ? list[activeIndex + 2] : null;
 
-  // Distance until the upcoming turn (end of active step / start of next maneuver)
+  // Early turn lookahead: surface the next meaningful turn (left/right/roundabout/uturn/arrive)
+  // within ~160 m ahead instead of staying stuck on "Continue straight" until the intersection
+  let upcomingTurnStep = immediateNext;
+  for (let i = activeIndex + 1; i < list.length; i++) {
+    const cand = list[i];
+    const distToCandM = Math.max(0, Math.round((cand.startKm - travelledKm) * 1000));
+    if (cand.maneuver !== "straight") {
+      if (i === activeIndex + 1 || distToCandM <= 165) {
+        upcomingTurnStep = cand;
+      }
+      break;
+    }
+    if (distToCandM > 165) break;
+  }
+
+  const nextStep = upcomingTurnStep;
+  const thenStep =
+    nextStep && nextStep.index + 1 < list.length ? list[nextStep.index + 1] : null;
+
+  // Distance until the upcoming maneuver (or final destination if on last step)
   const turnTargetKm =
     nextStep && nextStep.index !== activeStep.index ? nextStep.startKm : totalKm;
   const distanceToNextTurnM = arrived
     ? 0
     : Math.max(0, Math.round((turnTargetKm - travelledKm) * 1000));
+  const turnApproaching =
+    !arrived &&
+    !isOffRoute &&
+    distanceToNextTurnM > 0 &&
+    distanceToNextTurnM <= 140 &&
+    nextStep?.maneuver !== "straight";
 
-  // Choose heading: live GPS heading when moving, else route tangent ~25m ahead
+  // Show user's true un-snapped GPS location whenever deviated off-route
   const snappedCoords = snap?.geometry?.coordinates || coords;
+  const puckCoords = isOffRoute ? coords : snappedCoords;
   let routeBearing = 0;
   try {
     const aheadKm = Math.min(totalKm, travelledKm + 0.025);
@@ -258,6 +283,7 @@ export function computeNavProgress({
   return {
     snappedCoords,
     rawCoords: coords,
+    puckCoords,
     offRouteMetres: Math.round(offRouteMetres),
     isOffRoute,
     arrived,
@@ -270,6 +296,7 @@ export function computeNavProgress({
     nextStep,
     thenStep,
     distanceToNextTurnM,
+    turnApproaching,
     completedLine,
     remainingLine,
     progressRatio: totalKm > 0 ? Math.min(1, travelledKm / totalKm) : 0,

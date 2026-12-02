@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bike,
+  Bus,
   Camera,
   CarFront,
   Footprints,
@@ -15,9 +16,17 @@ import "./route-insights.css";
 
 const MODE_OPTIONS = [
   ["drive", "Driving", CarFront],
-  ["bicycle", "Cycling", Bike],
+  ["motorcycle", "2 Wheeler", Bike],
+  ["bus", "Bus", Bus],
   ["walk", "Walking", Footprints],
 ];
+
+const MODE_LABEL_MAP = {
+  walk: "WALKING",
+  motorcycle: "2 WHEELER",
+  bus: "BMTC BUS",
+  drive: "DRIVING",
+};
 
 const FACTOR_ORDER = [0, 2, 1, 5, 3, 4];
 
@@ -269,10 +278,8 @@ export default function RouteInsightsModal({
   const score = route.score;
   const radial = score ?? 0;
   const previewWeights = activityWeights(previewMode);
-  const currentModeLabel =
-    route.mode === "walk" ? "WALKING" : route.mode === "bicycle" ? "CYCLING" : "DRIVING";
-  const previewModeLabel =
-    previewMode === "walk" ? "WALKING" : previewMode === "bicycle" ? "CYCLING" : "DRIVING";
+  const currentModeLabel = MODE_LABEL_MAP[route.mode] || "DRIVING";
+  const previewModeLabel = MODE_LABEL_MAP[previewMode] || "DRIVING";
 
   const activeCamData = camState.data
     ? includeProxies

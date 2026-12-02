@@ -1,5 +1,5 @@
 export type Coordinate = [number, number];
-export type TravelMode = "bicycle" | "drive" | "walk";
+export type TravelMode = "motorcycle" | "drive" | "walk" | "bus";
 export type OpeningHoursStatus =
   | "Listed open"
   | "Listed closed"

@@ -1077,3 +1077,153 @@ export async function mountPopupGoogleHours(host, poi, signal) {
     scratch?.remove();
   }
 }
+
+const googleAcCache = new Map();
+const googlePlaceCoordCache = new Map();
+let googleAutocompleteBlockedUntil = 0;
+
+/**
+ * Queries Google Places API (New) Autocomplete biased to `bias` (~35 km circle)
+ * for Google Maps-grade matching of colleges, abbreviations, businesses, and local places.
+ */
+export async function searchGoogleAutocomplete(
+  query,
+  bias = [77.5946, 12.9716],
+  signal,
+) {
+  const key = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY;
+  const clean = String(query || "").trim();
+  if (!key || clean.length < 2 || Date.now() < googleAutocompleteBlockedUntil) {
+    return [];
+  }
+
+  const center =
+    Array.isArray(bias) && bias.length >= 2 ? bias : [77.5946, 12.9716];
+  const cacheKey = `${clean.toLowerCase()}|${center[0].toFixed(2)},${center[1].toFixed(2)}`;
+  const hit = googleAcCache.get(cacheKey);
+  if (hit && Date.now() - hit.ts < 300000) {
+    return hit.items;
+  }
+
+  try {
+    const res = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+      },
+      body: JSON.stringify({
+        input: clean,
+        origin: { latitude: center[1], longitude: center[0] },
+        locationBias: {
+          circle: {
+            center: { latitude: center[1], longitude: center[0] },
+            radius: 35000,
+          },
+        },
+        includedRegionCodes: ["in"],
+        languageCode: "en",
+      }),
+    });
+    if (res.status === 429) {
+      googleAutocompleteBlockedUntil = Date.now() + 15 * 60000;
+      return [];
+    }
+    if (!res.ok) return [];
+    const data = await res.json();
+    const items = (data?.suggestions || [])
+      .map((s) => s?.placePrediction)
+      .filter((p) => p?.placeId && p?.text?.text)
+      .slice(0, 6)
+      .map((p) => {
+        const fullText = p.text.text;
+        const mainText =
+          p.structuredFormat?.mainText?.text || fullText.split(",")[0].trim();
+        const secondaryText =
+          p.structuredFormat?.secondaryText?.text ||
+          fullText.replace(/^[^,]+,\s*/, "");
+        const distM = Number.isFinite(p.distanceMeters)
+          ? Math.round(p.distanceMeters)
+          : null;
+        const rawType = (p.types || []).find(
+          (t) => !["point_of_interest", "establishment", "geocode"].includes(t),
+        );
+        return {
+          label: fullText,
+          placeId: p.placeId,
+          coords: googlePlaceCoordCache.get(p.placeId)?.coords || null,
+          distanceM: distM,
+          source: "Google Maps",
+          feature: {
+            properties: {
+              place_id: `gp:${p.placeId}`,
+              address_line1: mainText,
+              address_line2: secondaryText,
+              result_type: rawType ? rawType.replace(/_/g, " ") : "Google Maps",
+              formatted: fullText,
+            },
+          },
+        };
+      });
+
+    if (googleAcCache.size >= 120) {
+      googleAcCache.delete(googleAcCache.keys().next().value);
+    }
+    googleAcCache.set(cacheKey, { ts: Date.now(), items });
+    return items;
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return [];
+  }
+}
+
+/**
+ * Resolves exact [lng, lat] coordinates for a selected Google Places Autocomplete
+ * prediction using minimal Place Details field mask (`location,formattedAddress,displayName`).
+ */
+export async function fetchGooglePlaceCoords(placeId, signal) {
+  if (!placeId) return null;
+  const cached = googlePlaceCoordCache.get(placeId);
+  if (cached) return cached;
+
+  const key = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY;
+  if (!key || Date.now() < googleAutocompleteBlockedUntil) return null;
+
+  try {
+    const res = await fetch(
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+      {
+        signal,
+        headers: {
+          "X-Goog-Api-Key": key,
+          "X-Goog-FieldMask": "id,displayName,formattedAddress,location",
+        },
+      },
+    );
+    if (res.status === 429) {
+      googleAutocompleteBlockedUntil = Date.now() + 15 * 60000;
+      return null;
+    }
+    if (!res.ok) return null;
+    const data = await res.json();
+    const lng = data?.location?.longitude;
+    const lat = data?.location?.latitude;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+    const resolved = {
+      coords: [lng, lat],
+      label:
+        data?.displayName?.text && data?.formattedAddress
+          ? `${data.displayName.text}, ${data.formattedAddress}`
+          : data?.formattedAddress || data?.displayName?.text || "",
+    };
+    if (googlePlaceCoordCache.size >= 200) {
+      googlePlaceCoordCache.delete(googlePlaceCoordCache.keys().next().value);
+    }
+    googlePlaceCoordCache.set(placeId, resolved);
+    return resolved;
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return null;
+  }
+}

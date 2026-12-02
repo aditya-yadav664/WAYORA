@@ -356,8 +356,9 @@
   border-radius: 7px;
   color: #bbc7c0;
   background: #162022;
-  padding: 9px;
-  font-size: 13px;
+  padding: 8px 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
 }
 .travel-modes button:hover {
   background: #25322c;

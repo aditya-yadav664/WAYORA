@@ -8,7 +8,13 @@ const MINUTE_OPTIONS = ["00", "15", "30", "45"];
  * Interactive dark-glass Departure Date & Time selector replacing the basic native
  * browser `<input type="datetime-local" />` while emitting exact ISO IST strings.
  */
-export function DeparturePicker({ value, zone = "Asia/Kolkata", onChange }) {
+export function DeparturePicker({
+  value,
+  zone = "Asia/Kolkata",
+  liveNow = false,
+  onResetNow,
+  onChange,
+}) {
   const [expanded, setExpanded] = useState(false);
 
   const dt = useMemo(() => {
@@ -46,7 +52,10 @@ export function DeparturePicker({ value, zone = "Asia/Kolkata", onChange }) {
 
   return (
     <div className="dp-root">
-      <span className="dp-label">Departure · India Standard Time</span>
+      <span className="dp-label">
+        Departure · India Standard Time
+        {liveNow && <span className="dp-live-pill">● Live</span>}
+      </span>
 
       <button
         type="button"
@@ -66,7 +75,15 @@ export function DeparturePicker({ value, zone = "Asia/Kolkata", onChange }) {
       </button>
 
       <div className="departure-chips" aria-label="Quick departure time">
-        <button type="button" onClick={() => emit(DateTime.now().setZone(zone))}>
+        <button
+          type="button"
+          aria-pressed={liveNow}
+          onClick={() =>
+            onResetNow
+              ? onResetNow()
+              : emit(DateTime.now().setZone(zone))
+          }
+        >
           Now
         </button>
         <button

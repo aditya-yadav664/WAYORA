@@ -8,8 +8,10 @@ import {
   lookupSingleGooglePlace,
   mountPopupGoogleHours,
 } from "./googlePlaces";
-import { lookupBusSchedule } from "./busSchedule";
 import { measure } from "./requests";
+import { lookupBusSchedule } from "./busSchedule";
+import { lookupMetroSchedule } from "./metroSearch";
+import { fetchGoogleTransitDepartures } from "./googleTraffic";
 import React, { useRef, useEffect, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -31,6 +33,7 @@ export default function Atlas({
   filters,
   onPlace,
   origin,
+  destination = null,
   alternatives,
   sections,
   user,
@@ -50,15 +53,25 @@ export default function Atlas({
   onTogglePickVia,
   onPickVia,
   onClearVias,
+  mapPickMode = null,
+  onPickEndpoint,
+  onChangeMapPickMode,
   navActive = false,
   navProgress = null,
   followCamera = true,
   onBreakFollow,
   navChildren = null,
+  showTraffic = false,
+  onToggleTraffic,
+  trafficData = null,
+  trafficLoading = false,
+  trafficError = "",
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
-    latest = useRef(null);
+    latest = useRef(null),
+    destRef = useRef(destination);
+  destRef.current = destination;
   const [activityMode, setActivityMode] = useState("typical"),
     [activitySection, selectActivity] = useState(null);
   const [poiScope, setPoiScope] = useState("route");
@@ -74,6 +87,8 @@ export default function Atlas({
     mapPlaces,
     pickingVia,
     onPickVia,
+    mapPickMode,
+    onPickEndpoint,
     navActive,
     onBreakFollow,
   };
@@ -125,6 +140,13 @@ export default function Atlas({
               event.lngLat.wrap().lng,
               event.lngLat.lat,
             ]);
+            return;
+          }
+          if (latest.current.mapPickMode) {
+            latest.current.onPickEndpoint?.(
+              latest.current.mapPickMode,
+              [event.lngLat.wrap().lng, event.lngLat.lat],
+            );
           }
         });
         map.addControl(new maplibregl.NavigationControl());
@@ -153,12 +175,16 @@ export default function Atlas({
             "map-places",
             "other",
             "nav-completed",
+            "nav-deviation",
             "chosen",
+            "transit-metro",
+            "transit-walk",
             "places",
             "footprints",
             "segment",
             "accuracy",
             "route-cameras",
+            "gtraffic",
           ])
             map.addSource(id, {
               type: "geojson",
@@ -212,6 +238,59 @@ export default function Atlas({
                 "line-opacity": opacity,
               },
             });
+          map.addLayer({
+            id: "nav-deviation-line",
+            type: "line",
+            source: "nav-deviation",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": "#f59e0b",
+              "line-width": 4,
+              "line-dasharray": [1.5, 2],
+              "line-opacity": 0.9,
+            },
+          });
+          map.addLayer({
+            id: "transit-metro-line",
+            type: "line",
+            source: "transit-metro",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": ["coalesce", ["get", "color"], "#c084fc"],
+              "line-width": 5.5,
+              "line-opacity": 0.96,
+            },
+          });
+          map.addLayer({
+            id: "transit-walk-line",
+            type: "line",
+            source: "transit-walk",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": "#7dd3fc",
+              "line-width": 4.5,
+              "line-dasharray": [0.15, 1.85],
+              "line-opacity": 0.96,
+            },
+          });
+          map.addLayer({
+            id: "gtraffic-casing",
+            type: "line",
+            source: "gtraffic",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: { "line-color": "#091012", "line-width": 11, "line-opacity": 0.85 },
+          });
+          map.addLayer({
+            id: "gtraffic-segments",
+            type: "line",
+            source: "gtraffic",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": ["get", "color"],
+              "line-width": 6,
+              "line-opacity": 0.95,
+            },
+          });
           map.addLayer({
             id: "points",
             type: "circle",
@@ -285,6 +364,7 @@ export default function Atlas({
             if (
               latest.current.community.picking ||
               latest.current.pickingVia ||
+              latest.current.mapPickMode ||
               e.originalEvent.target.closest?.(".maplibregl-popup")
             )
               return;
@@ -355,9 +435,6 @@ export default function Atlas({
                 p.p.opening_hours ||
                 p.p.datasource?.raw?.opening_hours ||
                 (p.p?.name ? "Checking Google Maps hours…" : "Opening hours not listed");
-            const busHost = document.createElement("div");
-            busHost.className = "popup-bus-schedule";
-            busHost.hidden = true;
             const kitHost = document.createElement("div");
             kitHost.className = "popup-google-hours";
             const footerRow = document.createElement("div");
@@ -368,84 +445,160 @@ export default function Atlas({
               latest.current.onPlace(p.id, p);
               popup.current?.remove();
             };
-            const busInfoTip = document.createElement("span");
-            busInfoTip.className = "popup-bus-info";
-            busInfoTip.tabIndex = 0;
-            busInfoTip.textContent = "i";
-            busInfoTip.title = "Scheduled timetable · not live GPS";
-            busInfoTip.setAttribute("aria-label", "Scheduled timetable · not live GPS");
-            busInfoTip.setAttribute("data-tip", "Scheduled timetable · not live GPS");
-            busInfoTip.hidden = true;
-            footerRow.append(button, busInfoTip);
-            content.append(
-              title,
-              info,
-              hours,
-              busHost,
-              kitHost,
-              footerRow,
-            );
+            footerRow.append(button);
+            content.append(title, info, hours, kitHost, footerRow);
             popup.current = new maplibregl.Popup({ maxWidth: "300px" })
               .setLngLat(p.coords)
               .setDOMContent(content)
               .addTo(map);
 
-            const isBusStop =
-              p.group === "transport" ||
-              p.displayGroup === "transport" ||
-              /\bbus\b|bmtc|stand|stop|ttmc|depot/i.test(p.p?.name || "");
             const gAbort = new AbortController();
             popup.current.on("close", () => gAbort.abort());
 
-            if (isBusStop) {
-              lookupBusSchedule(p.coords, p.p?.name, p.pass, gAbort.signal)
-                .then((busInfo) => {
-                  if (gAbort.signal.aborted || !busInfo) return;
-                  busHost.hidden = false;
-                  busInfoTip.hidden = false;
-                  const bTitle = document.createElement("strong");
-                  bTitle.textContent = `BMTC · ${busInfo.stopName} (${busInfo.totalRoutes} routes)`;
-                  busHost.append(bTitle);
-                  if (busInfo.activeWindow) {
-                    const bWin = document.createElement("small");
-                    bWin.textContent = `Service window: ${busInfo.activeWindow} IST`;
-                    busHost.append(bWin);
-                  }
-                  if (busInfo.upcoming.length) {
-                    const ul = document.createElement("ul");
-                    for (const u of busInfo.upcoming.slice(0, 4)) {
-                      const li = document.createElement("li");
-                      li.innerHTML = "";
-                      const bNo = document.createElement("b");
-                      bNo.textContent = u.routeNo;
-                      const destTxt = document.createTextNode(` → ${u.headsign} · `);
-                      const tSpan = document.createElement("span");
-                      tSpan.textContent = u.timeStr;
-                      li.append(bNo, destTxt, tSpan);
-                      ul.append(li);
-                    }
-                    busHost.append(ul);
-                  } else {
-                    const bNone = document.createElement("small");
-                    bNone.textContent = "No buses scheduled within 90 min of passing time.";
-                    busHost.append(bNone);
-                  }
-                  if (!g && p.group === "transport") {
-                    hours.textContent = busInfo.activeAtPass
-                      ? "Active BMTC bus service at passing time"
-                      : "Outside scheduled bus hours at passing time";
-                  } else if (isBusStop && hours.textContent === "Checking Google Maps hours…") {
-                    hours.textContent = p.schedule || "BMTC transit stop";
-                  }
-                })
-                .catch(() => {
-                  if (isBusStop && hours.textContent === "Checking Google Maps hours…") {
-                    hours.textContent = p.schedule || "Opening hours not listed";
-                  }
-                });
-            }
+            const isTransitPoi =
+              p.group === "transport" ||
+              p.displayGroup === "transport" ||
+              /metro|subway|bus/i.test(p.p?.name || "") ||
+              (p.p?.categories || []).some((c) => /public_transport/i.test(c));
 
-            if (!g && p.p?.name && !isBusStop) {
+            if (isTransitPoi && Array.isArray(p.coords)) {
+              Promise.all([
+                lookupMetroSchedule(p.coords, p.p?.name || "", p.pass),
+                lookupBusSchedule(p.coords, p.p?.name || "", p.pass, gAbort.signal),
+              ]).then(([metro, bmtc]) => {
+                if (gAbort.signal.aborted) return;
+                if (metro) {
+                  hours.textContent = `${metro.activeAtPass ? "Open" : "Closed"} (${metro.todayDay}) · ${metro.lineSummary} · First ${metro.todayFirst} · Last ${metro.todayLast}`;
+                  const det = document.createElement("details");
+                  det.style.marginTop = "6px";
+                  const sum = document.createElement("summary");
+                  sum.textContent = "Expand daily Metro timings";
+                  sum.style.cursor = "pointer";
+                  sum.style.color = "#c5f36a";
+                  const body = document.createElement("div");
+                  body.style.fontSize = "11.5px";
+                  body.style.marginTop = "4px";
+                  body.style.lineHeight = "1.45";
+                  const rows = [
+                    `Mon: ${metro.dailyTimings.monday}`,
+                    `Tue–Sat: ${metro.dailyTimings.tueSat}`,
+                    `Sun: ${metro.dailyTimings.sunday}`,
+                    metro.frequency,
+                    metro.lineDetails?.[0]?.terminiNote,
+                    metro.interchangeNote,
+                  ].filter(Boolean);
+                  body.textContent = rows.join(" · ");
+                  det.append(sum, body);
+                  kitHost.replaceChildren(det);
+                  return;
+                }
+                if (bmtc) {
+                  const nextOne = bmtc.upcoming?.[0];
+                  hours.textContent = `BMTC ${bmtc.activeWindow || "schedule"} · ${bmtc.totalRoutes} routes${
+                    nextOne ? ` · Next ${nextOne.routeNo} at ${nextOne.timeStr}` : ""
+                  }`;
+                  const det = document.createElement("details");
+                  det.style.marginTop = "6px";
+                  const sum = document.createElement("summary");
+                  sum.textContent = `Expand BMTC timetable & Live Google (${bmtc.routes.length})`;
+                  sum.style.cursor = "pointer";
+                  sum.style.color = "#c5f36a";
+                  const body = document.createElement("div");
+                  body.style.fontSize = "11.5px";
+                  body.style.marginTop = "6px";
+                  body.style.lineHeight = "1.45";
+
+                  const list = document.createElement("div");
+                  list.style.maxHeight = "115px";
+                  list.style.overflowY = "auto";
+                  list.style.marginBottom = "6px";
+                  bmtc.routes.slice(0, 10).forEach((rt) => {
+                    const row = document.createElement("div");
+                    row.style.padding = "2px 0";
+                    row.style.borderBottom = "1px solid rgba(255,255,255,0.08)";
+                    row.textContent = `${rt.routeNo} → ${rt.headsign} (${rt.firstStr}–${rt.lastStr})`;
+                    list.append(row);
+                  });
+
+                  const ctrlRow = document.createElement("div");
+                  ctrlRow.style.display = "flex";
+                  ctrlRow.style.flexWrap = "wrap";
+                  ctrlRow.style.gap = "6px";
+                  ctrlRow.style.alignItems = "center";
+
+                  const liveBtn = document.createElement("button");
+                  liveBtn.type = "button";
+                  liveBtn.textContent = "Load Live Google Transit";
+                  liveBtn.style.fontSize = "11px";
+                  liveBtn.style.padding = "4px 8px";
+                  liveBtn.style.borderRadius = "6px";
+                  liveBtn.style.border = "1px solid rgba(197,243,106,0.45)";
+                  liveBtn.style.background = "rgba(197,243,106,0.12)";
+                  liveBtn.style.color = "#e8f8b8";
+                  liveBtn.style.cursor = "pointer";
+
+                  const gLink = document.createElement("a");
+                  gLink.href = `https://www.google.com/maps/search/?api=1&query=${p.coords[1]},${p.coords[0]}`;
+                  gLink.target = "_blank";
+                  gLink.rel = "noopener noreferrer";
+                  gLink.textContent = "Google Maps ↗";
+                  gLink.style.fontSize = "11px";
+                  gLink.style.color = "#93c5fd";
+
+                  const liveOut = document.createElement("div");
+                  liveOut.style.marginTop = "5px";
+                  liveOut.style.fontSize = "11px";
+                  liveOut.style.color = "#ffcb91";
+
+                  liveBtn.onclick = async (ev) => {
+                    ev.stopPropagation();
+                    if (liveBtn.disabled) return;
+                    liveBtn.disabled = true;
+                    liveBtn.textContent = "Loading…";
+                    liveOut.textContent = "";
+                    try {
+                      const target =
+                        Array.isArray(destRef.current) && destRef.current.length >= 2
+                          ? destRef.current
+                          : [77.5728, 12.9757];
+                      const gRoutes = await fetchGoogleTransitDepartures({
+                        origin: p.coords,
+                        dest: target,
+                        signal: gAbort.signal,
+                      });
+                      liveBtn.textContent = "Reload Google Transit";
+                      liveBtn.disabled = false;
+                      if (!gRoutes.length) {
+                        liveOut.style.color = "#9bb";
+                        liveOut.textContent = "No live Google bus routes right now.";
+                        return;
+                      }
+                      liveOut.style.color = "#cfe";
+                      liveOut.textContent = gRoutes
+                        .slice(0, 3)
+                        .map((gr) => {
+                          const leg = gr.transitLegs[0];
+                          return `Google ${gr.routeNos.join("→")}: ${gr.durationMin}m${
+                            leg?.departureTimeIst ? ` (${leg.departureTimeIst})` : ""
+                          }`;
+                        })
+                        .join(" · ");
+                    } catch (err) {
+                      liveBtn.textContent = "Load Live Google Transit";
+                      liveBtn.disabled = false;
+                      liveOut.style.color = "#ffcb91";
+                      liveOut.textContent =
+                        err?.message || "Google Transit unavailable.";
+                    }
+                  };
+
+                  ctrlRow.append(liveBtn, gLink);
+                  body.append(list, ctrlRow, liveOut);
+                  det.append(sum, body);
+                  kitHost.replaceChildren(det);
+                }
+              });
+            } else if (!g && p.p?.name) {
               lookupSingleGooglePlace(p, gAbort.signal).then(async (found) => {
                 if (gAbort.signal.aborted) return;
                 if (found) {
@@ -860,10 +1013,42 @@ export default function Atlas({
     const m = mapRef.current;
     const activeGeom =
       navActive && navProgress?.remainingLine ? navProgress.remainingLine : r?.line;
-    m.getSource("chosen")?.setData(
+    const hasTransitSegs = !navActive && Array.isArray(r?.transitSegments) && r.transitSegments.length > 0;
+    const chosenFeatures = hasTransitSegs
+      ? r.transitSegments
+          .filter((s) => s.kind === "bus" && s.coordinates?.length >= 2)
+          .map((s, idx) => ({
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: s.coordinates },
+            properties: { id: `${r.id}-bus-${idx}` },
+          }))
+      : r && activeGeom
+        ? [{ type: "Feature", geometry: activeGeom, properties: { id: r.id } }]
+        : [];
+    m.getSource("chosen")?.setData(fc(chosenFeatures));
+    m.getSource("transit-walk")?.setData(
       fc(
-        r && activeGeom
-          ? [{ type: "Feature", geometry: activeGeom, properties: { id: r.id } }]
+        hasTransitSegs
+          ? r.transitSegments
+              .filter((s) => s.kind === "walk" && s.coordinates?.length >= 2)
+              .map((s, idx) => ({
+                type: "Feature",
+                geometry: { type: "LineString", coordinates: s.coordinates },
+                properties: { id: `${r.id}-walk-${idx}` },
+              }))
+          : [],
+      ),
+    );
+    m.getSource("transit-metro")?.setData(
+      fc(
+        hasTransitSegs
+          ? r.transitSegments
+              .filter((s) => s.kind === "metro" && s.coordinates?.length >= 2)
+              .map((s, idx) => ({
+                type: "Feature",
+                geometry: { type: "LineString", coordinates: s.coordinates },
+                properties: { id: `${r.id}-metro-${idx}`, color: s.color || "#c084fc" },
+              }))
           : [],
       ),
     );
@@ -871,6 +1056,25 @@ export default function Atlas({
       fc(
         navActive && navProgress?.completedLine
           ? [{ type: "Feature", geometry: navProgress.completedLine, properties: {} }]
+          : [],
+      ),
+    );
+    m.getSource("nav-deviation")?.setData(
+      fc(
+        navActive &&
+          navProgress?.isOffRoute &&
+          navProgress?.rawCoords &&
+          navProgress?.snappedCoords
+          ? [
+              {
+                type: "Feature",
+                geometry: {
+                  type: "LineString",
+                  coordinates: [navProgress.rawCoords, navProgress.snappedCoords],
+                },
+                properties: {},
+              },
+            ]
           : [],
       ),
     );
@@ -904,7 +1108,11 @@ export default function Atlas({
       return;
     }
     wasNavigating.current = true;
-    const coords = navProgress?.snappedCoords || navProgress?.rawCoords;
+    const coords =
+      navProgress?.puckCoords ||
+      (navProgress?.isOffRoute
+        ? navProgress?.rawCoords
+        : navProgress?.snappedCoords || navProgress?.rawCoords);
     if (!coords) return;
     if (!navPuckRef.current) {
       const wrap = document.createElement("div");
@@ -918,10 +1126,14 @@ export default function Atlas({
       const marker = new maplibregl.Marker({ element: wrap })
         .setLngLat(coords)
         .addTo(m);
-      navPuckRef.current = { marker, cone };
+      navPuckRef.current = { marker, wrap, cone };
     } else {
       navPuckRef.current.marker.setLngLat(coords);
     }
+    navPuckRef.current.wrap.classList.toggle(
+      "offroute",
+      Boolean(navProgress?.isOffRoute),
+    );
     const relBearing = (navProgress?.bearing || 0) - m.getBearing();
     navPuckRef.current.cone.style.transform = `rotate(${Math.round(relBearing)}deg)`;
     if (followCamera) {
@@ -1141,6 +1353,14 @@ export default function Atlas({
     );
   }, [mapPlaces, filters, r, ready, showViewportLayer]);
 
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    const m = mapRef.current;
+    m.getSource("gtraffic")?.setData(
+      fc(showTraffic && trafficData?.features ? trafficData.features : []),
+    );
+  }, [ready, showTraffic, trafficData]);
+
   const legendPlaces =
     poiScope === "none"
       ? []
@@ -1170,6 +1390,33 @@ export default function Atlas({
       {pickingVia && !navActive && (
         <div className="pick-hint" role="status">
           Click any preferred street or junction on the map to route through it.
+        </div>
+      )}
+      {mapPickMode && !navActive && (
+        <div className="pick-hint interactive" role="status">
+          <span>
+            Click map to set{" "}
+            <strong>{mapPickMode === "from" ? "Starting point (A)" : "Destination (B)"}</strong>
+          </span>
+          <span className="pick-hint-btns">
+            <button
+              type="button"
+              aria-pressed={mapPickMode === "from"}
+              onClick={() => onChangeMapPickMode?.("from")}
+            >
+              Start (A)
+            </button>
+            <button
+              type="button"
+              aria-pressed={mapPickMode === "to"}
+              onClick={() => onChangeMapPickMode?.("to")}
+            >
+              Dest (B)
+            </button>
+            <button type="button" onClick={() => onChangeMapPickMode?.(null)}>
+              Done
+            </button>
+          </span>
         </div>
       )}
       {!navActive && (
@@ -1237,6 +1484,34 @@ export default function Atlas({
             user={user}
             login={login}
           />
+          <div className="map-quick-toggles" role="group" aria-label="Live map overlays">
+            {onToggleTraffic && (
+              <button
+                type="button"
+                className={`map-traffic-btn ${showTraffic ? "active" : ""} ${trafficError ? "warn" : ""}`}
+                aria-pressed={showTraffic}
+                disabled={!r}
+                onClick={onToggleTraffic}
+                title={
+                  trafficError ||
+                  (r
+                    ? "Overlay live Google Maps traffic on your chosen route"
+                    : "Select a route first")
+                }
+              >
+                <span className="traffic-dot" />
+                {trafficLoading
+                  ? "Loading traffic…"
+                  : showTraffic && trafficError
+                    ? /100\/day|quota/i.test(trafficError)
+                      ? "Traffic quota full"
+                      : "Traffic unavailable"
+                    : showTraffic && trafficData
+                      ? `Live Traffic · +${trafficData.delayMin}m · ${trafficData.provider || "Live"}`
+                      : "Live Traffic"}
+              </button>
+            )}
+          </div>
           <div className="maptools">
             <button
               disabled={!ready}
