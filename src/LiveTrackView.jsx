@@ -180,7 +180,8 @@ export function LiveTrackView() {
   const secsAgo = snapshot.updatedAt
     ? Math.max(0, Math.round((nowTick - snapshot.updatedAt) / 1000))
     : null;
-  const isDeviated = snapshot.offRouteMetres >= snapshot.thresholdMeters;
+  const isWaitingForGps = !hasCoords || secsAgo === null || secsAgo > 15;
+  const isDeviated = hasCoords && snapshot.offRouteMetres >= snapshot.thresholdMeters;
   const gMapsUrl = hasCoords
     ? `https://maps.google.com/?q=${snapshot.coords[1].toFixed(6)},${snapshot.coords[0].toFixed(6)}`
     : null;
@@ -192,9 +193,13 @@ export function LiveTrackView() {
       {/* FLOATING HUD */}
       <section className="lt-hud">
         <div className="lt-hud-head">
-          <span className={`lt-status-pill ${isDeviated ? "alert" : "ok"}`}>
+          <span
+            className={`lt-status-pill ${
+              isWaitingForGps ? "waiting" : isDeviated ? "alert" : "ok"
+            }`}
+          >
             <Radio size={13} />
-            {!hasCoords
+            {isWaitingForGps
               ? "WAITING FOR LIVE GPS"
               : isDeviated
                 ? "ROUTE DEVIATION LIVE"
@@ -206,6 +211,12 @@ export function LiveTrackView() {
         <h1>{snapshot.travelerName} — Live Location Feed</h1>
         <p className="lt-dest">
           Heading toward <strong>{snapshot.destinationLabel}</strong>
+          {hasCoords && isWaitingForGps && (
+            <span className="lt-reconnect-note">
+              {" "}
+              · Showing last known spot — tracking resumes automatically when GPS reconnects.
+            </span>
+          )}
         </p>
 
         <div className="lt-telemetry-grid">

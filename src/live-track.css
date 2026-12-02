@@ -59,6 +59,17 @@
   border: 1px solid rgba(251, 113, 133, 0.45);
 }
 
+.lt-status-pill.waiting {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.lt-reconnect-note {
+  color: #fcd34d;
+  font-size: 12px;
+}
+
 .lt-sid {
   font-size: 11px;
   color: #94a3b8;
