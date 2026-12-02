@@ -4,14 +4,22 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 import { mapStyle } from "./explore/style";
+import { reverse, resolveSearchItem, search as searchPlaces } from "./explore/api";
+import {
+  COMMUNITY_CATEGORIES,
+  COOLDOWN_CATEGORIES,
+  checkPostCooldown,
+  classifyCommunityPost,
+  recordPostCooldown,
+  verifyPostTagWithGemini,
+} from "./explore/communityTagging";
 import { supabase } from "./supabase";
 import {
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
+  Clock,
   Compass,
   LocateFixed,
-  LogOut,
   MapPin,
   MessageSquare,
   Radio,
@@ -26,23 +34,18 @@ import {
 import { DateTime } from "luxon";
 import "./community-hub.css";
 
-const AREAS = [
-  "All Bengaluru",
-  "Indiranagar",
-  "Koramangala",
-  "HSR / Bellandur",
-  "Whitefield",
-  "Majestic / Central",
-  "Yelahanka",
-];
-
-const CATEGORIES = [
-  "All",
-  "Active Crowd",
-  "Safe Check-in",
-  "Companion / Escort",
-  "Transit / Metro",
-  "Quiet Advisory",
+const CATEGORIES = ["All", ...COMMUNITY_CATEGORIES];
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const LOCAL_LIVE_GPS_KEY = "wayora_live_gps_v1";
+const LOCAL_COOLDOWN_KEY = "wayora_crowd_cooldown_v1";
+const DURATION_OPTIONS = [
+  { mins: 30, label: "30 mins" },
+  { mins: 60, label: "1 hour (60 mins)" },
+  { mins: 90, label: "1 hr 30 mins" },
+  { mins: 120, label: "2 hours" },
+  { mins: 150, label: "2 hr 30 mins" },
+  { mins: 180, label: "3 hours" },
+  { mins: 240, label: "4 hours" },
 ];
 
 const SEED_PRESENCE = [
@@ -54,7 +57,7 @@ const SEED_PRESENCE = [
     coords: [77.6408, 12.9781],
     note: "100 Ft Rd cafes & metro exit busy",
     intensity: 3,
-    expiresAt: Date.now() + 3600000,
+    expiresAt: Date.now() + ONE_HOUR_MS,
   },
   {
     id: "seed-2",
@@ -64,7 +67,7 @@ const SEED_PRESENCE = [
     coords: [77.6246, 12.9355],
     note: "80 Ft Rd active evening footfall",
     intensity: 3,
-    expiresAt: Date.now() + 3600000,
+    expiresAt: Date.now() + ONE_HOUR_MS,
   },
   {
     id: "seed-3",
@@ -74,7 +77,7 @@ const SEED_PRESENCE = [
     coords: [77.6386, 12.9611],
     note: "Bus bay well populated near flyover",
     intensity: 2,
-    expiresAt: Date.now() + 3600000,
+    expiresAt: Date.now() + ONE_HOUR_MS,
   },
   {
     id: "seed-4",
@@ -84,7 +87,7 @@ const SEED_PRESENCE = [
     coords: [77.7365, 12.9852],
     note: "ITPL Main Rd steady crowd till 10:30 PM",
     intensity: 2,
-    expiresAt: Date.now() + 3600000,
+    expiresAt: Date.now() + ONE_HOUR_MS,
   },
 ];
 
@@ -110,7 +113,7 @@ const SEED_POSTS = [
     authorName: "Divya M.",
     authorGender: "Woman",
     areaName: "Koramangala",
-    category: "Safe Check-in",
+    category: "Route Advisory",
     body: "Preferring 80 Feet Road over the inner 4th Cross shortcut after 9:30 PM — much more footfall and well-occupied corners.",
     helpfulCount: 9,
     replies: [],
@@ -121,7 +124,7 @@ const SEED_POSTS = [
     authorName: "Pranav G.",
     authorGender: "Man",
     areaName: "HSR / Bellandur",
-    category: "Quiet Advisory",
+    category: "Quiet / Dark Stretch",
     body: "Inner sector lanes behind 27th Main turn quiet early past 10 PM; stick to 27th Main commercial stretch for walking.",
     helpfulCount: 11,
     replies: [],
@@ -131,14 +134,146 @@ const SEED_POSTS = [
 
 const LOCAL_POSTS_KEY = "wayora_comm_posts_v2";
 
+function normalizePostCategory(post) {
+  if (!post) return post;
+  const legacyMap = {
+    "Quiet Advisory": "Quiet / Dark Stretch",
+  };
+  const base = legacyMap[post.category] || post.category || "Route Advisory";
+  return {
+    ...post,
+    category: classifyCommunityPost(post.body, base),
+  };
+}
+
 function loadInitialPosts() {
   try {
     const saved = JSON.parse(localStorage.getItem(LOCAL_POSTS_KEY) || "null");
-    if (Array.isArray(saved) && saved.length) return saved;
+    if (Array.isArray(saved) && saved.length) {
+      return saved.map(normalizePostCategory);
+    }
   } catch {
     /* ignore */
   }
-  return SEED_POSTS;
+  return SEED_POSTS.map(normalizePostCategory);
+}
+
+function formatShortPlaceName(rawLabel = "") {
+  const parts = String(rawLabel || "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(
+      (p) =>
+        p &&
+        !/^(bengaluru|bangalore|karnataka|india|\d{6})$/i.test(p) &&
+        !/urban|district/i.test(p),
+    );
+  if (parts.length >= 2) return `${parts[0]}, ${parts[1]}`;
+  return parts[0] || String(rawLabel || "").trim();
+}
+
+function LocationSearchInput({
+  value,
+  onChange,
+  onSelectPlace,
+  placeholder = "Type any road, metro, college, or area…",
+  biasCoords,
+  id,
+}) {
+  const [hits, setHits] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const timerRef = useRef(null);
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(timerRef.current);
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  function handleInput(val) {
+    onChange(val);
+    clearTimeout(timerRef.current);
+    abortRef.current?.abort();
+    const q = val.trim();
+    if (q.length < 2) {
+      setHits([]);
+      setOpen(false);
+      return;
+    }
+    timerRef.current = setTimeout(async () => {
+      const ac = new AbortController();
+      abortRef.current = ac;
+      setLoading(true);
+      try {
+        const res = await searchPlaces(q, ac.signal, false, biasCoords);
+        if (!ac.signal.aborted) {
+          setHits((res || []).slice(0, 6));
+          setOpen(true);
+        }
+      } catch {
+        if (!ac.signal.aborted) setHits([]);
+      } finally {
+        if (!ac.signal.aborted) setLoading(false);
+      }
+    }, 240);
+  }
+
+  async function pickSuggestion(item) {
+    setOpen(false);
+    setHits([]);
+    const shortName = formatShortPlaceName(item.label) || item.label;
+    onChange(shortName);
+    try {
+      const resolved = await resolveSearchItem(item);
+      onSelectPlace?.({
+        name: shortName,
+        coords: resolved?.coords || item.coords || null,
+      });
+    } catch {
+      onSelectPlace?.({
+        name: shortName,
+        coords: item.coords || null,
+      });
+    }
+  }
+
+  return (
+    <div className="ch-loc-search">
+      <input
+        id={id}
+        type="text"
+        value={value}
+        onChange={(e) => handleInput(e.target.value)}
+        onFocus={() => hits.length > 0 && setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 180)}
+        placeholder={placeholder}
+        autoComplete="off"
+      />
+      {loading && <span className="ch-loc-spinner">…</span>}
+      {open && hits.length > 0 && (
+        <ul className="ch-loc-suggest" role="listbox">
+          {hits.map((item, idx) => (
+            <li key={`${item.label}-${idx}`}>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickSuggestion(item);
+                }}
+              >
+                <MapPin size={12} />
+                <span>{item.label}</span>
+                {item.source && <em>{item.source}</em>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 /** Fuzz coordinates to a ~120 m street grid cell so voluntary presence never exposes exact home addresses. */
@@ -150,13 +285,17 @@ function fuzzStreetCoords([lng, lat]) {
   ];
 }
 
-export function CommunityHub({ user, onSignIn }) {
+export function CommunityHub({
+  user,
+  sharedProfile,
+  onSharedProfileChange,
+  onSignIn,
+}) {
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-  const [profile, setProfile] = useState(() => {
+  const [localProfile, setLocalProfile] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("wayora_comm_profile_v1") || "null");
       if (saved) return saved;
@@ -170,26 +309,79 @@ export function CommunityHub({ user, onSignIn }) {
       commuterTag: user?.user_metadata?.commuter_tag || "Daily Commuter",
     };
   });
-  const [profileSaved, setProfileSaved] = useState(false);
-  const [savingProfile, setSavingProfile] = useState(false);
+  const profile = sharedProfile || localProfile;
 
-  const [presenceList, setPresenceList] = useState(SEED_PRESENCE);
+  const initialLiveGps = useMemo(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOCAL_LIVE_GPS_KEY) || "null");
+      if (raw && raw.expiresAt > Date.now()) return raw;
+      if (raw) localStorage.removeItem(LOCAL_LIVE_GPS_KEY);
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }, []);
+
+  const [presenceList, setPresenceList] = useState(() =>
+    initialLiveGps?.entry ? [initialLiveGps.entry, ...SEED_PRESENCE] : SEED_PRESENCE,
+  );
   const [posts, setPosts] = useState(loadInitialPosts);
-  const [sharing, setSharing] = useState(false);
+
+  // Box 1: Big Main Live GPS Activity Box (GPS-only on approval, 30-min interval expiry)
+  const [liveGpsActive, setLiveGpsActive] = useState(Boolean(initialLiveGps));
+  const [liveGpsDurationMin, setLiveGpsDurationMin] = useState(
+    initialLiveGps?.durationMin || 60,
+  );
+  const [liveGpsExpiresAt, setLiveGpsExpiresAt] = useState(
+    initialLiveGps?.expiresAt || null,
+  );
+  const [liveGpsCoords, setLiveGpsCoords] = useState(
+    initialLiveGps?.coords || null,
+  );
+  const [liveGpsArea, setLiveGpsArea] = useState(initialLiveGps?.areaName || "");
+  const [liveGpsIntensity, setLiveGpsIntensity] = useState(
+    initialLiveGps?.intensity || 3,
+  );
+  const [liveGpsNote, setLiveGpsNote] = useState(
+    initialLiveGps?.note || "Live street activity nearby",
+  );
+  const [liveGpsAnon, setLiveGpsAnon] = useState(Boolean(initialLiveGps?.anon));
+  const [liveGpsLoading, setLiveGpsLoading] = useState(false);
+  const [liveGpsError, setLiveGpsError] = useState("");
+  const [liveGpsExpiredNotice, setLiveGpsExpiredNotice] = useState(false);
+  const [nowTick, setNowTick] = useState(Date.now());
+  const [presencePostText, setPresencePostText] = useState("");
+  const [presencePostSent, setPresencePostSent] = useState(false);
+
+  // Box 2: Street Pulse & Intensity Report Box (custom/map/GPS, NO time limit)
+  const [reportPulseShared, setReportPulseShared] = useState(false);
   const [shareCoords, setShareCoords] = useState([77.6384, 12.9784]);
   const [shareArea, setShareArea] = useState("Indiranagar");
   const [shareNote, setShareNote] = useState("Active evening street presence");
   const [shareIntensity, setShareIntensity] = useState(3);
   const [shareAnon, setShareAnon] = useState(false);
   const [pickingOnMap, setPickingOnMap] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
   const [locError, setLocError] = useState("");
+
+  // 2-hour cooldown for Active Crowd & Quiet / Dark Stretch posts per spot
+  const [cooldowns, setCooldowns] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_COOLDOWN_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  });
+  const [cooldownError, setCooldownError] = useState("");
 
   // Permanent feed filters & composer
   const [searchQuery, setSearchQuery] = useState("");
-  const [areaFilter, setAreaFilter] = useState("All Bengaluru");
+  const [areaFilter, setAreaFilter] = useState("All");
   const [catFilter, setCatFilter] = useState("All");
-  const [newPostArea, setNewPostArea] = useState("Indiranagar");
-  const [newPostCat, setNewPostCat] = useState("Active Crowd");
+  const [newPostArea, setNewPostArea] = useState(
+    initialLiveGps?.areaName || "Indiranagar",
+  );
+  const [newPostCat, setNewPostCat] = useState("Auto");
   const [newPostText, setNewPostText] = useState("");
   const [replyDrafts, setReplyDrafts] = useState({});
   const [likedIds, setLikedIds] = useState({});
@@ -200,19 +392,64 @@ export function CommunityHub({ user, onSignIn }) {
     user?.email?.split("@")[0] ||
     "Wayora Commuter";
 
-  const avatarUrl = user?.user_metadata?.avatar_url || user?.user_metadata?.picture || "";
-
-  // Auto-sync Google profile metadata (including gender if Google OAuth/People claims expose it)
+  // Auto-sync Google profile metadata
   useEffect(() => {
     if (!user) return;
-    setProfile((prev) => ({
+    const updater = (prev) => ({
       ...prev,
       fullName: prev.fullName || user.user_metadata?.full_name || user.email?.split("@")[0] || "",
       email: user.email || prev.email || "",
       gender: user.user_metadata?.gender || prev.gender || "Prefer not to say",
       commuterTag: prev.commuterTag || user.user_metadata?.commuter_tag || "Daily Commuter",
-    }));
-  }, [user]);
+    });
+    if (onSharedProfileChange) onSharedProfileChange(updater);
+    else setLocalProfile(updater);
+  }, [user, onSharedProfileChange]);
+
+  // Tick countdown & enforce chosen 30-min interval expiry on Live GPS Activity
+  useEffect(() => {
+    if (!liveGpsActive || !liveGpsExpiresAt) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now >= liveGpsExpiresAt) {
+        setLiveGpsActive(false);
+        setLiveGpsExpiresAt(null);
+        setLiveGpsExpiredNotice(true);
+        setPresenceList((curr) => curr.filter((p) => p.id !== "me-live"));
+        try {
+          localStorage.removeItem(LOCAL_LIVE_GPS_KEY);
+        } catch {
+          /* ignore */
+        }
+        if (supabase && user) {
+          supabase.from("community_presence").delete().eq("user_id", user.id).catch(() => {});
+        }
+      }
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [liveGpsActive, liveGpsExpiresAt, user]);
+
+  // Keep feed synced with street reports submitted from /explore
+  useEffect(() => {
+    function syncFromStorage() {
+      setPosts(loadInitialPosts());
+    }
+    window.addEventListener("storage", syncFromStorage);
+    window.addEventListener("focus", syncFromStorage);
+    return () => {
+      window.removeEventListener("storage", syncFromStorage);
+      window.removeEventListener("focus", syncFromStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_COOLDOWN_KEY, JSON.stringify(cooldowns));
+    } catch {
+      /* ignore */
+    }
+  }, [cooldowns]);
 
   // Persist user-created posts locally so they remain permanently with zero time limit
   useEffect(() => {
@@ -259,19 +496,21 @@ export function CommunityHub({ user, onSignIn }) {
           .limit(60);
         if (feedData?.length) {
           setPosts((curr) => {
-            const dbPosts = feedData.map((p) => ({
-              id: `db-post-${p.id}`,
-              dbId: p.id,
-              userId: p.user_id,
-              authorName: p.author_name,
-              authorGender: p.author_gender,
-              areaName: p.area_name,
-              category: p.category,
-              body: p.body,
-              helpfulCount: p.helpful_count || 0,
-              replies: [],
-              createdAt: Date.parse(p.created_at),
-            }));
+            const dbPosts = feedData.map((p) =>
+              normalizePostCategory({
+                id: `db-post-${p.id}`,
+                dbId: p.id,
+                userId: p.user_id,
+                authorName: p.author_name,
+                authorGender: p.author_gender,
+                areaName: p.area_name,
+                category: p.category,
+                body: p.body,
+                helpfulCount: p.helpful_count || 0,
+                replies: [],
+                createdAt: Date.parse(p.created_at),
+              }),
+            );
             const merged = [...dbPosts];
             for (const item of curr) {
               if (!merged.some((d) => d.id === item.id)) merged.push(item);
@@ -306,8 +545,22 @@ export function CommunityHub({ user, onSignIn }) {
         m.on("click", (ev) => {
           setPickingOnMap((picking) => {
             if (!picking) return false;
-            const fuzzed = fuzzStreetCoords([ev.lngLat.wrap().lng, ev.lngLat.lat]);
+            const rawCoords = [ev.lngLat.wrap().lng, ev.lngLat.lat];
+            const fuzzed = fuzzStreetCoords(rawCoords);
             setShareCoords(fuzzed);
+            reverse(fuzzed)
+              .then((label) => {
+                const name = formatShortPlaceName(label);
+                if (name) {
+                  setShareArea(name);
+                  setNewPostArea(name);
+                }
+              })
+              .catch(() => {
+                setShareArea(
+                  `Near ${fuzzed[1].toFixed(3)}, ${fuzzed[0].toFixed(3)}`,
+                );
+              });
             return false;
           });
         });
@@ -381,130 +634,256 @@ export function CommunityHub({ user, onSignIn }) {
       ?.setData({ type: "FeatureCollection", features });
   }, [mapReady, presenceList]);
 
-  async function saveProfile(e) {
-    e.preventDefault();
-    setSavingProfile(true);
-    try {
-      const next = { ...profile, fullName: displayName };
-      localStorage.setItem("wayora_comm_profile_v1", JSON.stringify(next));
-      if (supabase && user) {
-        await supabase.auth
-          .updateUser({
-            data: {
-              full_name: next.fullName,
-              gender: next.gender,
-              commuter_tag: next.commuterTag,
-            },
-          })
-          .catch(() => {});
-        await supabase
-          .from("community_profiles")
-          .upsert({
-            user_id: user.id,
-            full_name: next.fullName,
-            email: next.email,
-            gender: next.gender,
-            commuter_tag: next.commuterTag,
-            updated_at: new Date().toISOString(),
-          })
-          .catch(() => {});
-      }
-      setProfileSaved(true);
-      setTimeout(() => setProfileSaved(false), 2500);
-    } finally {
-      setSavingProfile(false);
-    }
-  }
-
-  function detectMyApproximateStreet() {
-    setLocError("");
+  function readCurrentGpsPosition(onSuccess, onFailure) {
     if (!navigator.geolocation) {
-      setLocError("Geolocation unavailable — click Pick on map instead.");
+      onFailure("Device GPS is unavailable on this browser.");
       return;
     }
+    let settled = false;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const fuzzed = fuzzStreetCoords([pos.coords.longitude, pos.coords.latitude]);
-        setShareCoords(fuzzed);
-        mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
+        settled = true;
+        onSuccess([pos.coords.longitude, pos.coords.latitude]);
       },
-      () => setLocError("Could not read GPS — click Pick on map instead."),
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 },
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!settled) onSuccess([pos.coords.longitude, pos.coords.latitude]);
+          },
+          () => onFailure("Location permission denied or GPS unavailable."),
+          { enableHighAccuracy: true, maximumAge: 10000, timeout: 9000 },
+        );
+      },
+      { enableHighAccuracy: false, maximumAge: 60000, timeout: 6000 },
     );
   }
 
-  async function toggleVoluntaryShare() {
+  async function toggleLiveGpsShare() {
     if (!user) return;
-    if (sharing) {
-      setSharing(false);
-      setPresenceList((curr) => curr.filter((p) => p.id !== "me"));
+    if (liveGpsActive) {
+      setLiveGpsActive(false);
+      setLiveGpsExpiresAt(null);
+      setPresenceList((curr) => curr.filter((p) => p.id !== "me-live"));
+      try {
+        localStorage.removeItem(LOCAL_LIVE_GPS_KEY);
+      } catch {
+        /* ignore */
+      }
       if (supabase && user) {
         supabase.from("community_presence").delete().eq("user_id", user.id).catch(() => {});
       }
       return;
     }
+    setLiveGpsError("");
+    setLiveGpsExpiredNotice(false);
+    setLiveGpsLoading(true);
+    readCurrentGpsPosition(
+      async (rawCoords) => {
+        const fuzzed = fuzzStreetCoords(rawCoords);
+        let detectedName = `Near ${fuzzed[1].toFixed(3)}, ${fuzzed[0].toFixed(3)}`;
+        try {
+          const label = await reverse(fuzzed);
+          const clean = formatShortPlaceName(label);
+          if (clean) detectedName = clean;
+        } catch {
+          /* keep fallback */
+        }
+        const expiresAt = Date.now() + liveGpsDurationMin * 60000;
+        const expIso = new Date(expiresAt).toISOString();
+        const shortName = liveGpsAnon
+          ? "Commuter"
+          : displayName.split(" ")[0] +
+            (displayName.split(" ")[1] ? " " + displayName.split(" ")[1][0] + "." : "");
+        const genderLabel =
+          profile.gender && profile.gender !== "Prefer not to say" ? profile.gender : "";
+        const myLiveEntry = {
+          id: "me-live",
+          displayName: shortName,
+          genderBadge: genderLabel,
+          areaName: detectedName,
+          coords: fuzzed,
+          note: liveGpsNote.trim() || "Live GPS street activity",
+          intensity: liveGpsIntensity,
+          expiresAt,
+        };
+        setLiveGpsLoading(false);
+        setLiveGpsCoords(fuzzed);
+        setLiveGpsArea(detectedName);
+        setNewPostArea(detectedName);
+        setLiveGpsActive(true);
+        setLiveGpsExpiresAt(expiresAt);
+        setNowTick(Date.now());
+        setPresenceList((curr) => [
+          myLiveEntry,
+          ...curr.filter((p) => p.id !== "me-live"),
+        ]);
+        try {
+          localStorage.setItem(
+            LOCAL_LIVE_GPS_KEY,
+            JSON.stringify({
+              areaName: detectedName,
+              coords: fuzzed,
+              note: myLiveEntry.note,
+              intensity: liveGpsIntensity,
+              anon: liveGpsAnon,
+              durationMin: liveGpsDurationMin,
+              expiresAt,
+              entry: myLiveEntry,
+            }),
+          );
+        } catch {
+          /* ignore */
+        }
+        mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
+        if (supabase && user) {
+          supabase
+            .from("community_presence")
+            .upsert({
+              user_id: user.id,
+              display_name: shortName,
+              gender_badge: genderLabel || "Commuter",
+              area_name: detectedName,
+              longitude: fuzzed[0],
+              latitude: fuzzed[1],
+              activity_note: myLiveEntry.note,
+              intensity: liveGpsIntensity,
+              expires_at: expIso,
+              updated_at: new Date().toISOString(),
+            })
+            .catch(() => {});
+        }
+      },
+      (errMsg) => {
+        setLiveGpsLoading(false);
+        setLiveGpsError(errMsg);
+      },
+    );
+  }
+
+  function detectMyApproximateStreet() {
+    setLocError("");
+    setLocatingGps(true);
+    readCurrentGpsPosition(
+      (rawCoords) => {
+        setLocatingGps(false);
+        const fuzzed = fuzzStreetCoords(rawCoords);
+        setShareCoords(fuzzed);
+        mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
+        reverse(fuzzed)
+          .then((label) => {
+            const clean = formatShortPlaceName(label);
+            if (clean) {
+              setShareArea(clean);
+              setNewPostArea(clean);
+            }
+          })
+          .catch(() => {});
+      },
+      () => {
+        setLocatingGps(false);
+        setLocError("Could not read GPS — search any place or click Pick on map.");
+      },
+    );
+  }
+
+  async function toggleVoluntaryShare() {
+    if (!user) return;
+    if (reportPulseShared) {
+      setReportPulseShared(false);
+      setPresenceList((curr) => curr.filter((p) => p.id !== "me-report"));
+      return;
+    }
+    const cleanArea = shareArea.trim() || "Bengaluru Street";
     const fuzzed = fuzzStreetCoords(shareCoords);
     const shortName = shareAnon
       ? "Commuter"
       : displayName.split(" ")[0] +
         (displayName.split(" ")[1] ? " " + displayName.split(" ")[1][0] + "." : "");
-    const expIso = new Date(Date.now() + 60 * 60000).toISOString();
     const genderLabel =
       profile.gender && profile.gender !== "Prefer not to say" ? profile.gender : "";
     const myEntry = {
-      id: "me",
+      id: "me-report",
       displayName: shortName,
       genderBadge: genderLabel,
-      areaName: shareArea,
+      areaName: cleanArea,
       coords: fuzzed,
-      note: shareNote.trim() || "Active street presence",
+      note: shareNote.trim() || "Street intensity report",
       intensity: shareIntensity,
-      expiresAt: Date.now() + 60 * 60000,
+      expiresAt: Date.now() + 365 * 24 * ONE_HOUR_MS,
     };
-    setSharing(true);
-    setPresenceList((curr) => [myEntry, ...curr.filter((p) => p.id !== "me")]);
+    setReportPulseShared(true);
+    setNewPostArea(cleanArea);
+    setPresenceList((curr) => [myEntry, ...curr.filter((p) => p.id !== "me-report")]);
     mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
-
-    if (supabase && user) {
-      supabase
-        .from("community_presence")
-        .upsert({
-          user_id: user.id,
-          display_name: shortName,
-          gender_badge: genderLabel || "Commuter",
-          area_name: shareArea,
-          longitude: fuzzed[0],
-          latitude: fuzzed[1],
-          activity_note: myEntry.note,
-          intensity: shareIntensity,
-          expires_at: expIso,
-          updated_at: new Date().toISOString(),
-        })
-        .catch(() => {});
-    }
   }
 
-  async function submitPost(e, overrideBody, overrideCat) {
+  async function submitPost(e, overrideBody, overrideCat, overrideArea) {
     if (e) e.preventDefault();
+    setCooldownError("");
     const text = (overrideBody ?? newPostText).trim();
-    const cat = overrideCat ?? newPostCat;
-    if (!user || !text) return;
+    const requestedCat = overrideCat ?? newPostCat;
+    const areaName = (overrideArea ?? newPostArea).trim() || "Bengaluru";
+    if (!user || !text) return false;
+
+    const initialTag = classifyCommunityPost(
+      text,
+      requestedCat === "Auto" ? "Route Advisory" : requestedCat,
+    );
+    const cd = checkPostCooldown(areaName, initialTag, cooldowns);
+    if (cd.blocked) {
+      const h = Math.floor(cd.remainingMin / 60);
+      const m = cd.remainingMin % 60;
+      const leftLabel = h > 0 ? `${h}h ${m}m` : `${m}m`;
+      setCooldownError(
+        `2-hour cooldown active for ${areaName} (${leftLabel} left) — ${initialTag} updates change over time at a spot.`,
+      );
+      return false;
+    }
+
+    const postId = `local-${Date.now()}`;
     const genderLabel =
       profile.gender && profile.gender !== "Prefer not to say" ? profile.gender : "";
     const entry = {
-      id: `local-${Date.now()}`,
+      id: postId,
       userId: user.id,
       authorName: displayName,
       authorGender: genderLabel,
-      areaName: newPostArea,
-      category: cat,
+      areaName,
+      category: initialTag,
       body: text,
       helpfulCount: 1,
       replies: [],
       createdAt: Date.now(),
     };
     setPosts((curr) => [entry, ...curr]);
+    if (COOLDOWN_CATEGORIES.has(initialTag)) {
+      setCooldowns((prev) => recordPostCooldown(areaName, initialTag, prev));
+    }
     if (!overrideBody) setNewPostText("");
+
+    // Background Gemini verification: keeps posting instant & spam-free
+    verifyPostTagWithGemini(text, initialTag).then((refinedTag) => {
+      if (!refinedTag) return;
+      setPosts((curr) =>
+        curr.map((item) =>
+          item.id === postId
+            ? { ...item, category: refinedTag, aiVerified: true }
+            : item,
+        ),
+      );
+      if (COOLDOWN_CATEGORIES.has(refinedTag)) {
+        setCooldowns((prev) => recordPostCooldown(areaName, refinedTag, prev));
+      }
+      if (supabase && user) {
+        supabase
+          .from("community_posts")
+          .update({ category: refinedTag })
+          .eq("user_id", user.id)
+          .eq("body", text)
+          .catch(() => {});
+      }
+    });
+
     if (supabase && user) {
       supabase
         .from("community_posts")
@@ -519,6 +898,7 @@ export function CommunityHub({ user, onSignIn }) {
         })
         .catch(() => {});
     }
+    return true;
   }
 
   function toggleHelpful(postId) {
@@ -556,10 +936,22 @@ export function CommunityHub({ user, onSignIn }) {
     setReplyDrafts((curr) => ({ ...curr, [postId]: "" }));
   }
 
+  const postLocations = useMemo(() => {
+    const counts = new Map();
+    for (const p of posts) {
+      const loc = String(p.areaName || "").trim();
+      if (!loc) continue;
+      counts.set(loc, (counts.get(loc) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([area, count]) => ({ area, count }));
+  }, [posts]);
+
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return posts.filter((p) => {
-      if (areaFilter !== "All Bengaluru" && p.areaName !== areaFilter) return false;
+      if (areaFilter !== "All" && p.areaName !== areaFilter) return false;
       if (catFilter !== "All" && p.category !== catFilter) return false;
       if (
         q &&
@@ -573,6 +965,15 @@ export function CommunityHub({ user, onSignIn }) {
     });
   }, [posts, areaFilter, catFilter, searchQuery]);
 
+  const liveMinsLeft =
+    liveGpsActive && liveGpsExpiresAt
+      ? Math.max(1, Math.ceil((liveGpsExpiresAt - nowTick) / 60000))
+      : 0;
+  const liveTimeText =
+    liveMinsLeft >= 60
+      ? `${Math.floor(liveMinsLeft / 60)}h ${liveMinsLeft % 60}m left`
+      : `${liveMinsLeft}m left`;
+
   const areaDensity = useMemo(() => {
     const counts = {};
     for (const p of presenceList) {
@@ -585,107 +986,19 @@ export function CommunityHub({ user, onSignIn }) {
 
   return (
     <main className="ch-shell">
-      {/* HEADER BAR WITH TOP-RIGHT PROFILE PILL */}
+      {/* HEADER BAR */}
       <header className="ch-header">
         <div className="wrap ch-header-inner">
           <div className="ch-brand-title">
             <small className="kicker">WAYORA COMMUNITY CIRCLE</small>
-            <h1>Live Street Intensity &amp; Permanent Reports</h1>
+            <h1>Community Street Live Pulse &amp; Reports</h1>
           </div>
 
           <div className="ch-header-actions">
             <a className="ch-explore-link" href="/explore">
               <Compass size={15} /> Safe Route Explorer
             </a>
-
-            {user ? (
-              <div className="ch-top-profile">
-                <button
-                  type="button"
-                  className="ch-profile-pill"
-                  aria-expanded={profileMenuOpen}
-                  onClick={() => setProfileMenuOpen((v) => !v)}
-                >
-                  {avatarUrl ? (
-                    <img src={avatarUrl} alt={displayName} className="ch-avatar" />
-                  ) : (
-                    <span className="ch-avatar-fallback">{displayName[0]?.toUpperCase()}</span>
-                  )}
-                  <span className="ch-pill-meta">
-                    <strong>{displayName}</strong>
-                    <small>{profile.commuterTag}</small>
-                  </span>
-                  <ChevronDown size={14} />
-                </button>
-
-                {profileMenuOpen && (
-                  <form className="ch-profile-popover" onSubmit={saveProfile}>
-                    <div className="ch-pop-head">
-                      <div>
-                        <strong>{displayName}</strong>
-                        <small>{profile.email || user.email}</small>
-                      </div>
-                      <span className="ch-verified-pill">
-                        <CheckCircle2 size={12} /> Google
-                      </span>
-                    </div>
-
-                    <label>
-                      Display Name
-                      <input
-                        type="text"
-                        value={profile.fullName}
-                        onChange={(e) =>
-                          setProfile((p) => ({ ...p, fullName: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <label>
-                      Safety Circle Tag (optional)
-                      <select
-                        value={profile.gender}
-                        onChange={(e) =>
-                          setProfile((p) => ({ ...p, gender: e.target.value }))
-                        }
-                      >
-                        <option value="Prefer not to say">Prefer not to say</option>
-                        <option value="Woman">Woman</option>
-                        <option value="Man">Man</option>
-                        <option value="Non-binary">Non-binary</option>
-                      </select>
-                    </label>
-                    <label>
-                      Travel Style
-                      <select
-                        value={profile.commuterTag}
-                        onChange={(e) =>
-                          setProfile((p) => ({ ...p, commuterTag: e.target.value }))
-                        }
-                      >
-                        <option value="Daily Commuter">Daily Commuter</option>
-                        <option value="Evening Walker">Evening Walker</option>
-                        <option value="Two-Wheeler Rider">Two-Wheeler Rider</option>
-                        <option value="Student">Student</option>
-                        <option value="Metro / BMTC Rider">Metro / BMTC Rider</option>
-                      </select>
-                    </label>
-
-                    <div className="ch-pop-footer">
-                      <button type="submit" className="primary compact" disabled={savingProfile}>
-                        {savingProfile ? "Saving…" : profileSaved ? "Saved ✓" : "Save"}
-                      </button>
-                      <button
-                        type="button"
-                        className="ch-signout-btn"
-                        onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
-                      >
-                        <LogOut size={13} /> Sign out
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            ) : (
+            {!user && (
               <button type="button" className="primary compact" onClick={onSignIn}>
                 Sign in with Google <ArrowRight size={14} />
               </button>
@@ -775,35 +1088,210 @@ export function CommunityHub({ user, onSignIn }) {
         </section>
       ) : (
         <section className="wrap ch-workspace">
-          {/* LEFT: LIVE HUMAN-INTENSITY MAP & VOLUNTARY CHECK-IN */}
+          {/* BIG MAIN BOX: LIVE GPS STREET ACTIVITY (GPS-ONLY ON USER APPROVAL + 30-MIN INTERVALS) */}
+          <div className="ch-card ch-live-activity-hero">
+            <div className="ch-card-head">
+              <div className="ch-hero-title-group">
+                <span>
+                  <LocateFixed size={18} /> Live Location Street Activity
+                </span>
+                <small className="ch-hero-sub">
+                  Broadcasts your real device GPS (~120 m fuzzed cell, never custom) on your
+                  approval so nearby commuters see live street presence.
+                </small>
+              </div>
+              <span className={`ch-live-badge ${liveGpsActive ? "on" : ""}`}>
+                {liveGpsActive ? (
+                  <>
+                    <Clock size={12} /> Live · {liveTimeText}
+                  </>
+                ) : (
+                  "GPS-only · Approval required"
+                )}
+              </span>
+            </div>
+
+            <div className="ch-live-hero-grid">
+              <label>
+                Share duration (30-min intervals)
+                <select
+                  value={liveGpsDurationMin}
+                  disabled={liveGpsActive}
+                  onChange={(e) => setLiveGpsDurationMin(Number(e.target.value))}
+                >
+                  {DURATION_OPTIONS.map((opt) => (
+                    <option key={opt.mins} value={opt.mins}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Current street activity
+                <select
+                  value={liveGpsIntensity}
+                  onChange={(e) => setLiveGpsIntensity(Number(e.target.value))}
+                >
+                  <option value={3}>High human presence</option>
+                  <option value={2}>Steady footfall</option>
+                  <option value={1}>Quiet stretch</option>
+                </select>
+              </label>
+
+              <label>
+                Detected live street
+                <input
+                  type="text"
+                  readOnly
+                  className="ch-readonly-gps"
+                  value={
+                    liveGpsActive && liveGpsArea
+                      ? liveGpsArea
+                      : "Detected automatically on GPS approval"
+                  }
+                />
+              </label>
+
+              <label>
+                Optional live note
+                <input
+                  type="text"
+                  maxLength={90}
+                  value={liveGpsNote}
+                  onChange={(e) => setLiveGpsNote(e.target.value)}
+                  placeholder="e.g. Walking near main metro exit"
+                />
+              </label>
+            </div>
+
+            <div className="ch-live-hero-footer">
+              <label className="ch-anon-check">
+                <input
+                  type="checkbox"
+                  checked={liveGpsAnon}
+                  onChange={(e) => setLiveGpsAnon(e.target.checked)}
+                />
+                Share anonymously
+              </label>
+
+              <button
+                type="button"
+                className={`primary ch-share-cta ${liveGpsActive ? "active" : ""}`}
+                disabled={liveGpsLoading}
+                onClick={toggleLiveGpsShare}
+              >
+                <LocateFixed size={15} />
+                {liveGpsLoading
+                  ? "Verifying device GPS…"
+                  : liveGpsActive
+                    ? `Stop Live Location (${liveTimeText})`
+                    : `Approve & Share Live Location (${DURATION_OPTIONS.find((d) => d.mins === liveGpsDurationMin)?.label || `${liveGpsDurationMin}m`})`}
+              </button>
+            </div>
+
+            {liveGpsError && <small className="ch-warn">{liveGpsError}</small>}
+            {liveGpsExpiredNotice && (
+              <div className="ch-expired-notice">
+                Your selected live GPS sharing window ended automatically. Approve again
+                above whenever you want to resume sharing live street activity.
+              </div>
+            )}
+
+            {liveGpsActive && liveGpsArea && (
+              <div className="ch-presence-post-box">
+                <div className="ch-presence-post-head">
+                  <strong>Post about your live GPS activity at {liveGpsArea}</strong>
+                  <span className="ch-timer-pill">GPS Verified · {liveTimeText}</span>
+                </div>
+                <textarea
+                  rows={2}
+                  value={presencePostText}
+                  onChange={(e) => setPresencePostText(e.target.value)}
+                  placeholder={`Share live lighting, shops, or crowd level at ${liveGpsArea}…`}
+                />
+                <div className="ch-presence-post-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() =>
+                      setPresencePostText(
+                        `Live from ${liveGpsArea}: ${
+                          liveGpsIntensity >= 3
+                            ? "steady evening footfall and open shops right now."
+                            : liveGpsIntensity === 2
+                              ? "moderate street movement and active main road traffic."
+                              : "stretch feels quiet right now — stay on main road."
+                        }${liveGpsNote.trim() ? ` (${liveGpsNote.trim()})` : ""}`,
+                      )
+                    }
+                  >
+                    Use presence summary
+                  </button>
+                  <button
+                    type="button"
+                    className="primary compact"
+                    disabled={!presencePostText.trim()}
+                    onClick={async () => {
+                      const ok = await submitPost(
+                        null,
+                        presencePostText,
+                        "Auto",
+                        liveGpsArea,
+                      );
+                      if (ok) {
+                        setPresencePostText("");
+                        setPresencePostSent(true);
+                        setTimeout(() => setPresencePostSent(false), 3000);
+                      }
+                    }}
+                  >
+                    <Send size={13} />{" "}
+                    {presencePostSent ? "Posted to feed ✓" : "Publish to feed"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="ch-main-grid">
+          {/* LEFT: UNLIMITED REPORT-SHARING STREET PULSE & INTENSITY + MAP */}
           <div className="ch-left-col">
-            <div className="ch-card">
+            <div className="ch-card ch-live-hero">
               <div className="ch-card-head">
                 <span>
-                  <Radio size={17} /> Voluntary Street Intensity
+                  <Radio size={17} /> Live Street Pulse &amp; Intensity
                 </span>
-                <span className={`ch-live-badge ${sharing ? "on" : ""}`}>
-                  {sharing ? "● Live" : "Opt-in"}
+                <span className={`ch-live-badge ${reportPulseShared ? "on" : ""}`}>
+                  {reportPulseShared ? "● Reported · No limit" : "Report · No time limit"}
                 </span>
               </div>
               <p className="ch-muted">
-                Share your approximate street stretch (~120 m fuzzed cell) so others can
-                choose lively, populated corridors.
+                Report street intensity for any place (permanent report sharing with no time
+                limit). Crowd &amp; dark-stretch posts carry a 2-hour cooldown per spot.
               </p>
 
               <div className="ch-share-controls">
                 <label>
-                  Area
-                  <select value={shareArea} onChange={(e) => setShareArea(e.target.value)}>
-                    {AREAS.filter((a) => a !== "All Bengaluru").map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </select>
+                  Street / place
+                  <LocationSearchInput
+                    value={shareArea}
+                    biasCoords={shareCoords}
+                    onChange={(val) => setShareArea(val)}
+                    onSelectPlace={({ name, coords }) => {
+                      setShareArea(name);
+                      setNewPostArea(name);
+                      if (coords) {
+                        const fuzzed = fuzzStreetCoords(coords);
+                        setShareCoords(fuzzed);
+                        mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
+                      }
+                    }}
+                    placeholder="Search any road, metro, college…"
+                  />
                 </label>
                 <label>
-                  Crowd level
+                  Voluntary street intensity
                   <select
                     value={shareIntensity}
                     onChange={(e) => setShareIntensity(Number(e.target.value))}
@@ -825,8 +1313,13 @@ export function CommunityHub({ user, onSignIn }) {
               />
 
               <div className="ch-btn-row">
-                <button type="button" className="secondary" onClick={detectMyApproximateStreet}>
-                  <LocateFixed size={14} /> Use GPS
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={locatingGps}
+                  onClick={detectMyApproximateStreet}
+                >
+                  <LocateFixed size={14} /> {locatingGps ? "Locating…" : "Use GPS"}
                 </button>
                 <button
                   type="button"
@@ -850,12 +1343,12 @@ export function CommunityHub({ user, onSignIn }) {
 
               <button
                 type="button"
-                className={`primary ch-share-cta ${sharing ? "active" : ""}`}
+                className={`primary ch-share-cta ${reportPulseShared ? "active" : ""}`}
                 onClick={toggleVoluntaryShare}
               >
-                {sharing
-                  ? "Stop sharing street presence"
-                  : "Share approximate street presence"}
+                {reportPulseShared
+                  ? "Remove street intensity report"
+                  : "Share street intensity report"}
               </button>
 
               <div className="ch-map-frame">
@@ -921,15 +1414,16 @@ export function CommunityHub({ user, onSignIn }) {
               </div>
 
               <div className="ch-post-meta">
-                <select value={newPostArea} onChange={(e) => setNewPostArea(e.target.value)}>
-                  {AREAS.filter((a) => a !== "All Bengaluru").map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
+                <LocationSearchInput
+                  value={newPostArea}
+                  biasCoords={shareCoords}
+                  onChange={setNewPostArea}
+                  onSelectPlace={({ name }) => setNewPostArea(name)}
+                  placeholder="Enter any street, metro, or area…"
+                />
                 <select value={newPostCat} onChange={(e) => setNewPostCat(e.target.value)}>
-                  {CATEGORIES.filter((c) => c !== "All").map((c) => (
+                  <option value="Auto">Auto-tag (AI verified)</option>
+                  {COMMUNITY_CATEGORIES.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -941,12 +1435,15 @@ export function CommunityHub({ user, onSignIn }) {
                 rows={3}
                 value={newPostText}
                 onChange={(e) => setNewPostText(e.target.value)}
-                placeholder="Share open shops, metro crowd levels, BMTC bus reliability, or dark stretches to avoid…"
+                placeholder="Share route advisories, open shops, metro/bus frequency, or quiet stretches…"
               />
 
               <button type="submit" className="primary" disabled={!newPostText.trim()}>
                 <Send size={14} /> Publish permanently
               </button>
+              {cooldownError && (
+                <div className="ch-expired-notice">{cooldownError}</div>
+              )}
             </form>
 
             <div className="ch-feed-toolbar">
@@ -959,14 +1456,41 @@ export function CommunityHub({ user, onSignIn }) {
                   placeholder="Search streets, metro stops, or reports…"
                 />
               </div>
-              <select value={areaFilter} onChange={(e) => setAreaFilter(e.target.value)}>
-                {AREAS.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
+              <select
+                aria-label="Filter posts by location"
+                value={areaFilter}
+                onChange={(e) => setAreaFilter(e.target.value)}
+              >
+                <option value="All">All live locations ({posts.length})</option>
+                {postLocations.map(({ area, count }) => (
+                  <option key={area} value={area}>
+                    {area} ({count})
                   </option>
                 ))}
               </select>
             </div>
+
+            {postLocations.length > 0 && (
+              <div className="ch-loc-filter-pills" aria-label="Filter comments by live post location">
+                <button
+                  type="button"
+                  aria-pressed={areaFilter === "All"}
+                  onClick={() => setAreaFilter("All")}
+                >
+                  All locations ({posts.length})
+                </button>
+                {postLocations.map(({ area, count }) => (
+                  <button
+                    key={area}
+                    type="button"
+                    aria-pressed={areaFilter === area}
+                    onClick={() => setAreaFilter((curr) => (curr === area ? "All" : area))}
+                  >
+                    {area} ({count})
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="ch-cat-pills">
               {CATEGORIES.map((c) => (
@@ -1005,7 +1529,12 @@ export function CommunityHub({ user, onSignIn }) {
                               .toFormat("d LLL, h:mm a")}
                           </small>
                         </div>
-                        <span className="ch-cat-badge">{p.category}</span>
+                        <span
+                          className="ch-cat-badge"
+                          title={p.aiVerified ? "Verified by Gemini AI" : "Smart street tag"}
+                        >
+                          {p.category}
+                        </span>
                       </div>
                       <p>{p.body}</p>
                       <div className="ch-post-actions">
@@ -1016,7 +1545,6 @@ export function CommunityHub({ user, onSignIn }) {
                         >
                           <ThumbsUp size={13} /> Helpful ({p.helpfulCount})
                         </button>
-                        <a href="/explore">Plan safe route →</a>
                         {isMine && (
                           <button
                             type="button"
@@ -1063,6 +1591,7 @@ export function CommunityHub({ user, onSignIn }) {
                 })
               )}
             </div>
+          </div>
           </div>
         </section>
       )}

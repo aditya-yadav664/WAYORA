@@ -9,6 +9,40 @@ export const COMMUNITY_CATEGORIES = [
   "Companion / Escort",
 ];
 
+export const COOLDOWN_MS = 2 * 60 * 60 * 1000;
+export const COOLDOWN_CATEGORIES = new Set([
+  "Active Crowd",
+  "Quiet / Dark Stretch",
+]);
+
+function cooldownKey(areaName = "", category = "") {
+  const area = String(areaName || "bengaluru").trim().toLowerCase();
+  const group = COOLDOWN_CATEGORIES.has(category) ? "crowd_or_dark" : String(category).toLowerCase();
+  return `${area}::${group}`;
+}
+
+export function checkPostCooldown(areaName, category, store = {}, now = Date.now()) {
+  if (!COOLDOWN_CATEGORIES.has(category)) {
+    return { blocked: false, remainingMin: 0, key: null };
+  }
+  const key = cooldownKey(areaName, category);
+  const until = Number(store?.[key] || 0);
+  if (until > now) {
+    return {
+      blocked: true,
+      remainingMin: Math.max(1, Math.ceil((until - now) / 60000)),
+      key,
+    };
+  }
+  return { blocked: false, remainingMin: 0, key };
+}
+
+export function recordPostCooldown(areaName, category, store = {}, now = Date.now()) {
+  if (!COOLDOWN_CATEGORIES.has(category)) return store;
+  const key = cooldownKey(areaName, category);
+  return { ...store, [key]: now + COOLDOWN_MS };
+}
+
 /**
  * Deterministic instant classifier so route advisories, dark-stretch warnings,
  * transit notes, and safe arrivals are never mis-tagged or spammed under wrong labels.

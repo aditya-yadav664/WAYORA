@@ -1108,3 +1108,69 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
     globalThis.fetch = origFetch;
   }
 });
+
+test("community post auto-tagging classifies advisories, dark stretches, transit, and check-ins accurately", async () => {
+  const { COMMUNITY_CATEGORIES, classifyCommunityPost } = await import(
+    "../src/explore/communityTagging.js"
+  );
+  assert.ok(COMMUNITY_CATEGORIES.includes("Route Advisory"));
+  assert.equal(
+    classifyCommunityPost(
+      "Preferring 80 Feet Road over the inner 4th Cross shortcut after 9:30 PM — much more footfall and well-occupied corners.",
+      "Safe Check-in",
+    ),
+    "Route Advisory",
+  );
+  assert.equal(
+    classifyCommunityPost(
+      "Inner sector lanes turn deserted and streetlights are broken after 10 PM.",
+      "Safe Check-in",
+    ),
+    "Quiet / Dark Stretch",
+  );
+  assert.equal(
+    classifyCommunityPost(
+      "Reached Indiranagar safely — main street shops are active.",
+      "Route Advisory",
+    ),
+    "Safe Check-in",
+  );
+  assert.equal(
+    classifyCommunityPost(
+      "Namma Metro Purple Line frequency is every 5 minutes and BMTC 335E bus is running.",
+      "Safe Check-in",
+    ),
+    "Transit / Metro",
+  );
+  assert.equal(
+    classifyCommunityPost(
+      "Walking toward CMH stop now, happy to walk alongside nearby commuters.",
+      "Safe Check-in",
+    ),
+    "Companion / Escort",
+  );
+
+  const { checkPostCooldown, recordPostCooldown } = await import(
+    "../src/explore/communityTagging.js"
+  );
+  const t0 = 1_700_000_000_000;
+  let store = {};
+  assert.equal(checkPostCooldown("Koramangala", "Active Crowd", store, t0).blocked, false);
+  store = recordPostCooldown("Koramangala", "Active Crowd", store, t0);
+  // Blocked for 2 hours for Active Crowd / Quiet / Dark Stretch at same spot
+  const cd1 = checkPostCooldown("Koramangala", "Active Crowd", store, t0 + 30 * 60000);
+  assert.equal(cd1.blocked, true);
+  assert.equal(cd1.remainingMin, 90);
+  assert.equal(
+    checkPostCooldown("Koramangala", "Quiet / Dark Stretch", store, t0 + 30 * 60000).blocked,
+    true,
+  );
+  // Route Advisory / different area are NOT blocked
+  assert.equal(checkPostCooldown("Koramangala", "Route Advisory", store, t0 + 60000).blocked, false);
+  assert.equal(checkPostCooldown("Indiranagar", "Active Crowd", store, t0 + 60000).blocked, false);
+  // Expires cleanly after 2 hours
+  assert.equal(
+    checkPostCooldown("Koramangala", "Active Crowd", store, t0 + 2 * 60 * 60000 + 1).blocked,
+    false,
+  );
+});
