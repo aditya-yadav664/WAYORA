@@ -4,21 +4,14 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 import {
-  Activity,
   ArrowUpRight,
-  Compass,
   LocateFixed,
-  Navigation,
-  Play,
   Radio,
-  ShieldAlert,
   ShieldCheck,
-  Square,
 } from "lucide-react";
 import { DateTime } from "luxon";
 import { mapStyle } from "./explore/style";
 import {
-  createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
   subscribeLiveTrack,
 } from "./explore/liveTracking";
@@ -53,7 +46,6 @@ export function LiveTrackView() {
     updatedAt: Date.now(),
   }));
   const [followCam, setFollowCam] = useState(true);
-  const [demoRunning, setDemoRunning] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
   const mapEl = useRef(null);
   const mapRef = useRef(null);
@@ -76,34 +68,6 @@ export function LiveTrackView() {
     });
     return unsub;
   }, [sid]);
-
-  // Built-in live movement simulator so guardians/testers can verify real-time map tracking anytime
-  useEffect(() => {
-    if (!demoRunning) return;
-    const broadcaster = createLiveTrackBroadcaster(sid);
-    let step = 0;
-    const base = snapshot.coords || [77.644897, 12.985931];
-    const timer = setInterval(() => {
-      step += 1;
-      const nextCoords = [
-        base[0] + step * 0.00052,
-        base[1] + Math.sin(step * 0.4) * 0.00028 - step * 0.00018,
-      ];
-      broadcaster.push({
-        travelerName: snapshot.travelerName,
-        destinationLabel: snapshot.destinationLabel,
-        coords: nextCoords,
-        offRouteMetres: snapshot.thresholdMeters + step * 35,
-        thresholdMeters: snapshot.thresholdMeters,
-        speedMs: 4.8,
-        accuracyM: 12,
-      });
-    }, 1500);
-    return () => {
-      clearInterval(timer);
-      broadcaster.stop();
-    };
-  }, [demoRunning, sid]);
 
   useEffect(() => {
     if (!mapEl.current) return;
@@ -259,15 +223,6 @@ export function LiveTrackView() {
             onClick={() => setFollowCam((v) => !v)}
           >
             <LocateFixed size={14} /> {followCam ? "Following Pin" : "Center on Pin"}
-          </button>
-
-          <button
-            type="button"
-            className={`lt-btn ${demoRunning ? "stop" : ""}`}
-            onClick={() => setDemoRunning((v) => !v)}
-          >
-            {demoRunning ? <Square size={13} /> : <Play size={13} />}
-            {demoRunning ? "Stop Motion Sim" : "Simulate Live Move"}
           </button>
 
           <a
