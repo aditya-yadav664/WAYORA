@@ -164,12 +164,18 @@ function App() {
     if (window.location.pathname === "/track") return;
 
     let watchId = null;
+    let heartbeatId = null;
     let broadcaster = null;
+    let lastPos = null;
 
     const stopStream = () => {
       if (watchId !== null) {
         navigator.geolocation.clearWatch(watchId);
         watchId = null;
+      }
+      if (heartbeatId !== null) {
+        clearInterval(heartbeatId);
+        heartbeatId = null;
       }
       broadcaster?.stop();
       broadcaster = null;
@@ -190,6 +196,7 @@ function App() {
         user.email?.split("@")[0] ||
         "Wayora Commuter";
       const pushPos = (pos) => {
+        lastPos = pos;
         broadcaster?.push({
           travelerName,
           destinationLabel: "Live Wayora Session",
@@ -210,6 +217,16 @@ function App() {
         () => {},
         { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
       );
+      // Periodic 3-minute GPS refresh/heartbeat so stationary users stay live
+      heartbeatId = setInterval(() => {
+        navigator.geolocation.getCurrentPosition(
+          pushPos,
+          () => {
+            if (lastPos) pushPos(lastPos);
+          },
+          { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 },
+        );
+      }, 3 * 60 * 1000);
     };
 
     syncStream();

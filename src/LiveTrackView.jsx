@@ -180,7 +180,15 @@ export function LiveTrackView() {
   const secsAgo = snapshot.updatedAt
     ? Math.max(0, Math.round((nowTick - snapshot.updatedAt) / 1000))
     : null;
-  const isWaitingForGps = !hasCoords || secsAgo === null || secsAgo > 15;
+  const isWaitingForGps = !hasCoords || secsAgo === null || secsAgo > 200;
+  const ageText =
+    secsAgo === null
+      ? "Waiting…"
+      : secsAgo < 3
+        ? "Live now"
+        : secsAgo >= 60
+          ? `${Math.floor(secsAgo / 60)}m ${secsAgo % 60}s ago`
+          : `${secsAgo}s ago`;
   const isDeviated = hasCoords && snapshot.offRouteMetres >= snapshot.thresholdMeters;
   const gMapsUrl = hasCoords
     ? `https://maps.google.com/?q=${snapshot.coords[1].toFixed(6)},${snapshot.coords[0].toFixed(6)}`
@@ -229,9 +237,7 @@ export function LiveTrackView() {
           </div>
           <div>
             <small>LAST GPS UPDATE</small>
-            <strong>
-              {secsAgo === null ? "Waiting…" : secsAgo < 3 ? "Live now" : `${secsAgo}s ago`}
-            </strong>
+            <strong>{ageText}</strong>
             <span>
               {snapshot.updatedAt
                 ? DateTime.fromMillis(snapshot.updatedAt)
