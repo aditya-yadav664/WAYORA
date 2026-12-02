@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   BellRing,
+  Check,
   CheckCircle2,
   Compass,
+  Copy,
   LocateFixed,
   Mail,
-  MapPin,
   MessageSquare,
   PhoneCall,
   Radio,
@@ -18,6 +20,10 @@ import {
   Sliders,
 } from "lucide-react";
 import { DateTime } from "luxon";
+import {
+  buildLiveTrackUrl,
+  getOrCreateSafetySessionId,
+} from "./explore/liveTracking";
 import {
   loadAlertLogs,
   loadSafetyConfig,
@@ -35,7 +41,9 @@ export function SafetyGuard({ user, sharedProfile }) {
   const [sendingTest, setSendingTest] = useState(false);
   const [testStatus, setTestStatus] = useState({ kind: "", text: "" });
   const [liveSampleCoords, setLiveSampleCoords] = useState(null);
-  const [locStatus, setLocStatus] = useState("Ready on demand");
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const sessionId = useMemo(() => getOrCreateSafetySessionId(), []);
 
   const travelerName =
     config.senderName?.trim() ||
@@ -50,20 +58,21 @@ export function SafetyGuard({ user, sharedProfile }) {
     return () => window.removeEventListener("storage", syncLogs);
   }, []);
 
+  const previewCoords = liveSampleCoords || [77.644897, 12.985931];
+  const liveTrackUrl = buildLiveTrackUrl({
+    sessionId,
+    travelerName,
+    destinationLabel: "Active Bengaluru Route",
+    coords: previewCoords,
+    offRouteMetres: config.deviationMeters + 45,
+    thresholdMeters: config.deviationMeters,
+  });
+
   function detectSampleGps() {
-    if (!navigator.geolocation) {
-      setLocStatus("GPS unavailable — fallback preview ready");
-      return;
-    }
-    setLocStatus("Acquiring GPS…");
+    if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLiveSampleCoords([pos.coords.longitude, pos.coords.latitude]);
-        setLocStatus(
-          `Locked (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`,
-        );
-      },
-      () => setLocStatus("GPS blocked — preview coordinates used for test"),
+      (pos) => setLiveSampleCoords([pos.coords.longitude, pos.coords.latitude]),
+      () => {},
       { enableHighAccuracy: false, maximumAge: 60000, timeout: 6000 },
     );
   }
@@ -82,21 +91,21 @@ export function SafetyGuard({ user, sharedProfile }) {
     setConfig(saved);
     setSendingTest(true);
     try {
-      const coords = liveSampleCoords || [77.644897, 12.985931];
       await sendBrevoDeviationAlert({
         config: saved,
         travelerName,
         destinationLabel: "Swami Vivekananda Road Metro Station",
-        plannedRouteLabel: "Safe Corridor Test · Wayora",
-        coords,
+        plannedRouteLabel: "Active Corridor · Wayora",
+        coords: previewCoords,
         offRouteMetres: saved.deviationMeters + 45,
         accuracyM: liveSampleCoords ? 18 : 35,
+        sessionId,
         isTest: true,
       });
       setLogs(loadAlertLogs());
       setTestStatus({
         kind: "ok",
-        text: `Test email dispatched via Brevo to ${saved.guardianEmail}!`,
+        text: `Live map link + Brevo alert sent to ${saved.guardianEmail}!`,
       });
     } catch (err) {
       setLogs(loadAlertLogs());
@@ -109,135 +118,216 @@ export function SafetyGuard({ user, sharedProfile }) {
     }
   }
 
+  function copyTrackerUrl() {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(liveTrackUrl).catch(() => {});
+    }
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  }
+
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
     String(config.guardianEmail || "").trim(),
   );
   const isArmed = Boolean(config.enabled && emailValid);
+  // Dynamic corridor envelope width for the visual HUD SVG (24px .. 64px)
+  const corridorBandWidth = Math.round(
+    22 + ((Math.min(2500, Math.max(100, config.deviationMeters)) - 100) / 2400) * 42,
+  );
 
   return (
     <main className="sg-shell">
-      <div className="wrap sg-container">
-        {/* TOP EXECUTIVE HEADER */}
-        <section className="sg-topbar">
-          <div>
-            <span className="sg-eyebrow">
-              <ShieldCheck size={14} /> WAYORA GUARDIAN SHIELD
-            </span>
-            <h1>Automated Route Deviation &amp; Guardian Alert Protocol</h1>
-            <p className="sg-subtitle">
-              Set a strict route corridor threshold. Whenever live turn-by-turn
-              navigation detects that you deviate past your limit, Wayora dispatches
-              an instant live-location email via Brevo to your appointed guardian.
+      <div className="wrap sg-stage">
+        {/* COMMAND DECK HERO WITH LIVE RADAR & INTERACTIVE CORRIDOR VISUALIZER */}
+        <section className="sg-command-deck">
+          <div className="sg-deck-left">
+            <div className="sg-deck-badge-row">
+              <span className={`sg-sentinel-pill ${isArmed ? "armed" : "idle"}`}>
+                <span className="sg-dot-pulse" />
+                {isArmed
+                  ? "SENTINEL ARMED · BREVO LIVE"
+                  : !config.enabled
+                    ? "SENTINEL PAUSED"
+                    : "NEEDS GUARDIAN EMAIL"}
+              </span>
+              <span className="sg-session-tag">SID · {sessionId.slice(0, 12)}</span>
+            </div>
+
+            <h1>Wayora Sentinel</h1>
+            <p className="sg-lead">
+              Precision off-route corridor guard. Stray beyond your{" "}
+              <strong>{config.deviationMeters} m</strong> envelope and Brevo automatically
+              beams a <strong>live moving-map Wayora stream</strong> to your guardian.
             </p>
+
+            <div className="sg-deck-controls">
+              <label className="sg-tactile-switch">
+                <input
+                  type="checkbox"
+                  checked={config.enabled}
+                  onChange={(e) => {
+                    const next = saveSafetyConfig({
+                      ...config,
+                      enabled: e.target.checked,
+                    });
+                    setConfig(next);
+                  }}
+                />
+                <span className="sg-switch-track">
+                  <span className="sg-switch-thumb" />
+                </span>
+                <span>{config.enabled ? "Auto-Guard On" : "Auto-Guard Paused"}</span>
+              </label>
+
+              <a className="sg-action-lime" href="/explore">
+                <Compass size={15} /> Start Guarded Navigation
+              </a>
+              <a className="sg-action-ghost" href={liveTrackUrl}>
+                <Radio size={15} /> Open Live Tracker View <ArrowUpRight size={14} />
+              </a>
+            </div>
           </div>
-          <div className="sg-topbar-actions">
-            <label className="sg-arm-switch">
-              <input
-                type="checkbox"
-                checked={config.enabled}
-                onChange={(e) => {
-                  const next = saveSafetyConfig({
-                    ...config,
-                    enabled: e.target.checked,
-                  });
-                  setConfig(next);
-                }}
+
+          {/* RIGHT OF HERO: ANIMATED RADAR & DYNAMIC CORRIDOR ENVELOPE VISUALIZER */}
+          <div className="sg-visualizer-frame">
+            <div className="sg-viz-header">
+              <span>CORRIDOR ENVELOPE · ±{config.deviationMeters}m</span>
+              <span className="sg-viz-sub">2-TICK GPS CONFIRM</span>
+            </div>
+            <svg
+              viewBox="0 0 420 200"
+              className="sg-corridor-svg"
+              role="img"
+              aria-label={`Corridor deviation visualizer set to ${config.deviationMeters} meters`}
+            >
+              <defs>
+                <pattern id="sg-blueprint" width="28" height="28" patternUnits="userSpaceOnUse">
+                  <path
+                    d="M 28 0 L 0 0 0 28"
+                    fill="none"
+                    stroke="rgba(148,163,184,0.08)"
+                    strokeWidth="1"
+                  />
+                </pattern>
+              </defs>
+              <rect width="420" height="200" rx="14" fill="url(#sg-blueprint)" />
+
+              {/* Safety envelope scaling live with custom deviationMeters */}
+              <path
+                d="M36 146 Q140 128 210 96 T384 56"
+                fill="none"
+                stroke="rgba(74, 222, 128, 0.14)"
+                strokeWidth={corridorBandWidth}
+                strokeLinecap="round"
               />
-              <span>{config.enabled ? "Shield Armed" : "Shield Paused"}</span>
-            </label>
-            <a className="sg-explore-cta" href="/explore">
-              <Compass size={15} /> Open Live Navigation
-            </a>
+              <path
+                d="M36 146 Q140 128 210 96 T384 56"
+                fill="none"
+                stroke="#22c55e"
+                strokeWidth="3.5"
+                strokeLinecap="round"
+              />
+
+              {/* Drift vector outside corridor */}
+              <path
+                d="M210 96 Q240 132 276 154"
+                fill="none"
+                stroke="#fb7185"
+                strokeWidth="2.5"
+                strokeDasharray="4 5"
+              />
+              {/* Pulsing drifted traveler dot */}
+              <circle cx="276" cy="154" r="14" fill="rgba(251,113,133,0.22)" />
+              <circle cx="276" cy="154" r="6" fill="#fb7185" stroke="#fff" strokeWidth="2" />
+
+              {/* Beacon Signal to Guardian node */}
+              <path
+                d="M282 148 Q330 128 362 146"
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="1.8"
+                strokeDasharray="3 4"
+              />
+              <rect
+                x="306"
+                y="136"
+                width="102"
+                height="34"
+                rx="8"
+                fill="rgba(11,19,23,0.92)"
+                stroke="rgba(56,189,248,0.45)"
+              />
+              <text x="316" y="151" fill="#7dd3fc" fontSize="9.5" fontWeight="700">
+                GUARDIAN ALERT
+              </text>
+              <text x="316" y="163" fill="#e2e8f0" fontSize="8.5" fontFamily="Consolas, monospace">
+                Brevo + Live /track
+              </text>
+
+              <circle cx="36" cy="146" r="5" fill="#c5f36a" />
+              <circle cx="384" cy="56" r="5" fill="#4ade80" />
+            </svg>
           </div>
         </section>
 
-        {/* TELEMETRY KPI STRIP */}
-        <section className="sg-kpi-strip" aria-label="Guardian Shield status summary">
-          <div className={`sg-kpi-card ${isArmed ? "armed" : "warn"}`}>
-            <small>ACTIVE MONITOR</small>
-            <strong>
-              {isArmed
-                ? "Armed for Navigation"
-                : !config.enabled
-                  ? "Paused by User"
-                  : "Needs Guardian Email"}
-            </strong>
-            <span>Auto-triggers during active Explore navigation</span>
-          </div>
-
-          <div className="sg-kpi-card">
-            <small>DEVIATION THRESHOLD</small>
-            <strong className="sg-num">{config.deviationMeters} m</strong>
-            <span>2-tick GPS confirmation + {config.cooldownMinutes}m cooldown</span>
-          </div>
-
-          <div className="sg-kpi-card">
-            <small>DISPATCH ENGINE</small>
-            <strong>Brevo Transactional Email</strong>
-            <span>Includes live Google Maps pin · SMS &amp; WhatsApp expandable</span>
-          </div>
-        </section>
-
-        {/* ASYMMETRIC BENTO GRID */}
-        <div className="sg-bento">
-          {/* LEFT: GUIDELINES & TRUSTED GUARDIAN FORM */}
-          <form className="sg-panel" onSubmit={handleSave}>
-            <div className="sg-panel-head">
+        {/* SCULPTED SPLIT WORKSPACE */}
+        <div className="sg-workspace-grid">
+          {/* LEFT: GUARDIAN POLICY & PRECISION THRESHOLD CONSOLE */}
+          <form className="sg-vault-card" onSubmit={handleSave}>
+            <div className="sg-section-head">
               <div>
                 <h2>
-                  <Sliders size={18} /> Route Deviation Guideline &amp; Guardian
+                  <Sliders size={17} /> Threshold &amp; Guardian Policy
                 </h2>
-                <small>Saved locally &amp; enforced live during navigation</small>
+                <small>Customize allowed drift before automatic dispatch</small>
               </div>
               {savedNotice && (
-                <span className="sg-saved-pill">
-                  <CheckCircle2 size={13} /> Guideline Saved
+                <span className="sg-saved-chip">
+                  <CheckCircle2 size={13} /> Saved
                 </span>
               )}
             </div>
 
-            <div className="sg-threshold-box">
-              <div className="sg-threshold-top">
-                <span>Maximum allowed off-route drift</span>
-                <strong className="sg-threshold-readout">
-                  {config.deviationMeters} m
-                </strong>
+            <div className="sg-dial-deck">
+              <div className="sg-dial-value">
+                <small>DRIFT LIMIT</small>
+                <strong>{config.deviationMeters}</strong>
+                <span>metres</span>
               </div>
-
-              <input
-                type="range"
-                min={100}
-                max={2500}
-                step={50}
-                value={Math.min(2500, Math.max(100, config.deviationMeters))}
-                onChange={(e) =>
-                  setConfig((c) => ({
-                    ...c,
-                    deviationMeters: Number(e.target.value),
-                  }))
-                }
-              />
-
-              <div className="sg-preset-row">
-                {PRESET_METERS.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={config.deviationMeters === m}
-                    onClick={() =>
-                      setConfig((c) => ({ ...c, deviationMeters: m }))
-                    }
-                  >
-                    {m >= 1000 ? `${m / 1000} km` : `${m} m`}
-                  </button>
-                ))}
-                <label className="sg-custom-m">
-                  Custom (m):
+              <div className="sg-dial-controls">
+                <input
+                  type="range"
+                  min={100}
+                  max={2500}
+                  step={50}
+                  value={Math.min(2500, Math.max(100, config.deviationMeters))}
+                  onChange={(e) =>
+                    setConfig((c) => ({
+                      ...c,
+                      deviationMeters: Number(e.target.value),
+                    }))
+                  }
+                />
+                <div className="sg-preset-strip">
+                  {PRESET_METERS.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={config.deviationMeters === m}
+                      onClick={() =>
+                        setConfig((c) => ({ ...c, deviationMeters: m }))
+                      }
+                    >
+                      {m >= 1000 ? `${m / 1000} km` : `${m}m`}
+                    </button>
+                  ))}
                   <input
                     type="number"
+                    className="sg-num-input"
                     min={50}
                     max={10000}
                     step={25}
+                    aria-label="Custom deviation threshold in meters"
                     value={config.deviationMeters}
                     onChange={(e) =>
                       setConfig((c) => ({
@@ -246,16 +336,16 @@ export function SafetyGuard({ user, sharedProfile }) {
                       }))
                     }
                   />
-                </label>
+                </div>
               </div>
             </div>
 
-            <div className="sg-form-grid">
+            <div className="sg-fields-row">
               <label>
-                Appointed Guardian Name
+                Guardian Name
                 <input
                   type="text"
-                  placeholder="e.g. Mom, Rahul, Sister"
+                  placeholder="e.g. Mom, Aarav"
                   value={config.guardianName}
                   onChange={(e) =>
                     setConfig((c) => ({ ...c, guardianName: e.target.value }))
@@ -264,7 +354,7 @@ export function SafetyGuard({ user, sharedProfile }) {
               </label>
 
               <label>
-                Appointed Guardian Email (Brevo target)
+                Guardian Email (Brevo target)
                 <input
                   type="email"
                   required
@@ -277,7 +367,7 @@ export function SafetyGuard({ user, sharedProfile }) {
               </label>
 
               <label>
-                Your Name on Alert Email
+                Your Alert Name
                 <input
                   type="text"
                   placeholder={travelerName}
@@ -289,7 +379,7 @@ export function SafetyGuard({ user, sharedProfile }) {
               </label>
 
               <label>
-                Alert Re-send Cooldown
+                Alert Cooldown
                 <select
                   value={config.cooldownMinutes}
                   onChange={(e) =>
@@ -299,65 +389,47 @@ export function SafetyGuard({ user, sharedProfile }) {
                     }))
                   }
                 >
-                  <option value={2}>Every 2 minutes</option>
-                  <option value={5}>Every 5 minutes</option>
-                  <option value={10}>Every 10 minutes</option>
-                  <option value={15}>Every 15 minutes</option>
+                  <option value={2}>2 min interval</option>
+                  <option value={5}>5 min interval</option>
+                  <option value={10}>10 min interval</option>
+                  <option value={15}>15 min interval</option>
                 </select>
               </label>
             </div>
 
-            <label className="sg-field-full">
-              Emergency Guideline Note for Guardian
+            <label className="sg-note-field">
+              Note Included in Guardian Dispatch
               <textarea
                 rows={2}
                 value={config.customNote}
                 onChange={(e) =>
                   setConfig((c) => ({ ...c, customNote: e.target.value }))
                 }
-                placeholder="Instructions shown inside the alert email…"
               />
             </label>
 
-            <label className="sg-checkbox-row">
-              <input
-                type="checkbox"
-                checked={config.includeLiveLocation}
-                onChange={(e) =>
-                  setConfig((c) => ({
-                    ...c,
-                    includeLiveLocation: e.target.checked,
-                  }))
-                }
-              />
-              <span>
-                Attach live GPS coordinates + direct Google Maps pin link in every
-                alert email
+            <div className="sg-channels-strip">
+              <span className="sg-chan active">
+                <Mail size={13} /> Brevo Live Email
               </span>
-            </label>
-
-            <div className="sg-channels-box">
-              <small>ALERT DELIVERY CHANNELS</small>
-              <div className="sg-channel-pills">
-                <span className="sg-ch active">
-                  <Mail size={13} /> Brevo Email · Active
-                </span>
-                <span className="sg-ch soon">
-                  <MessageSquare size={13} /> WhatsApp Alert · Extensible
-                </span>
-                <span className="sg-ch soon">
-                  <PhoneCall size={13} /> SMS Fallback · Extensible
-                </span>
-              </div>
+              <span className="sg-chan active">
+                <Radio size={13} /> Live Map Stream (/track)
+              </span>
+              <span className="sg-chan muted">
+                <MessageSquare size={13} /> WhatsApp (Extensible)
+              </span>
+              <span className="sg-chan muted">
+                <PhoneCall size={13} /> SMS (Extensible)
+              </span>
             </div>
 
-            <div className="sg-panel-footer">
-              <button type="submit" className="sg-btn-primary">
-                <Save size={15} /> Save Safety Guideline
+            <div className="sg-vault-actions">
+              <button type="submit" className="sg-action-lime">
+                <Save size={15} /> Save Policy
               </button>
               <button
                 type="button"
-                className="sg-btn-secondary"
+                className="sg-action-ghost"
                 disabled={sendingTest || !emailValid}
                 onClick={handleSendTest}
               >
@@ -367,7 +439,7 @@ export function SafetyGuard({ user, sharedProfile }) {
             </div>
 
             {testStatus.text && (
-              <div className={`sg-status-banner ${testStatus.kind}`}>
+              <div className={`sg-toast ${testStatus.kind}`}>
                 {testStatus.kind === "ok" ? (
                   <CheckCircle2 size={15} />
                 ) : (
@@ -378,97 +450,86 @@ export function SafetyGuard({ user, sharedProfile }) {
             )}
           </form>
 
-          {/* RIGHT: EMAIL TELEMETRY PREVIEW + GPS LOCK + AUDIT LOG */}
-          <div className="sg-right-stack">
-            <div className="sg-panel sg-preview-card">
-              <div className="sg-panel-head">
+          {/* RIGHT: LIVE MOVING TRACKER STREAM CARD & TIMELINE */}
+          <div className="sg-right-col">
+            <div className="sg-vault-card sg-stream-card">
+              <div className="sg-section-head">
                 <div>
                   <h2>
-                    <BellRing size={17} /> Guardian Email Dispatch Preview
+                    <Radio size={17} /> Wayora Live Tracker Link
                   </h2>
-                  <small>Exact live-location payload sent when off-route triggers</small>
+                  <small>Streams moving GPS coordinates in real time on our site</small>
                 </div>
                 <button
                   type="button"
-                  className="sg-mini-gps"
+                  className="sg-chip-btn"
                   onClick={detectSampleGps}
                 >
-                  <LocateFixed size={13} /> Lock GPS
+                  <LocateFixed size={13} /> Refresh GPS
                 </button>
               </div>
 
-              <div className="sg-email-mock">
-                <div className="sg-email-meta">
-                  <div>
-                    <strong>To:</strong>{" "}
-                    {config.guardianEmail || "Set guardian email on left"}
-                  </div>
-                  <div>
-                    <strong>Subject:</strong>{" "}
-                    <span className="sg-alert-text">
-                      [WAYORA ALERT] {travelerName} deviated{" "}
-                      {config.deviationMeters + 45}m off route
-                    </span>
-                  </div>
-                </div>
-                <div className="sg-email-body">
-                  <p>
-                    Route deviation detected past your{" "}
-                    <strong>{config.deviationMeters} m</strong> guideline.
-                  </p>
-                  <div className="sg-email-gps-pill">
-                    <MapPin size={14} />
-                    <span>
-                      {liveSampleCoords
-                        ? `${liveSampleCoords[1].toFixed(5)}, ${liveSampleCoords[0].toFixed(5)} · Google Maps Link`
-                        : `Live GPS Pin Included (${locStatus})`}
-                    </span>
-                  </div>
-                </div>
+              <div className="sg-url-bar">
+                <code>{liveTrackUrl}</code>
+                <button type="button" onClick={copyTrackerUrl} title="Copy live tracking link">
+                  {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                </button>
+              </div>
+
+              <div className="sg-stream-actions">
+                <a className="sg-action-lime" href={liveTrackUrl}>
+                  Open Live Moving Map in Wayora →
+                </a>
+                <a
+                  className="sg-action-ghost"
+                  href={`https://maps.google.com/?q=${previewCoords[1].toFixed(6)},${previewCoords[0].toFixed(6)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Google Maps Fallback <ArrowUpRight size={13} />
+                </a>
               </div>
             </div>
 
-            <div className="sg-panel sg-log-card">
-              <div className="sg-panel-head">
+            <div className="sg-vault-card">
+              <div className="sg-section-head">
                 <div>
                   <h2>
-                    <Activity size={17} /> Alert Dispatch Log
+                    <Activity size={17} /> Dispatch Audit Timeline
                   </h2>
-                  <small>Recent Brevo emails &amp; deviation triggers</small>
+                  <small>Real-time off-route &amp; test dispatches</small>
                 </div>
-                <span className="sg-count-pill">{logs.length}</span>
+                <span className="sg-count-chip">{logs.length}</span>
               </div>
 
               {logs.length === 0 ? (
-                <div className="sg-empty-log">
+                <div className="sg-empty-state">
                   <ShieldAlert size={18} />
                   <span>
-                    No deviation alerts dispatched yet. Use{" "}
-                    <strong>Send Live Test Email</strong> once your guardian email is
-                    entered to verify Brevo delivery.
+                    No dispatches yet. Save a guardian email and tap{" "}
+                    <strong>Send Live Test Email</strong> to test Brevo delivery + open
+                    the moving Wayora map stream.
                   </span>
                 </div>
               ) : (
-                <ul className="sg-log-list">
+                <ul className="sg-timeline">
                   {logs.map((entry) => (
                     <li key={entry.id} className={entry.status}>
-                      <div>
-                        <strong>
-                          {entry.type} · {entry.recipientEmail}
-                        </strong>
+                      <span className="sg-tl-dot" />
+                      <div className="sg-tl-body">
+                        <div className="sg-tl-top">
+                          <strong>{entry.type}</strong>
+                          <span>{entry.status === "sent" ? "Delivered ✓" : "Failed"}</span>
+                        </div>
                         <small>
+                          {entry.recipientEmail} ·{" "}
                           {DateTime.fromMillis(entry.createdAt)
                             .setZone("Asia/Kolkata")
                             .toFormat("d LLL, h:mm a")}{" "}
                           · Drift {entry.offRouteMetres}m / {entry.thresholdMeters}m
                         </small>
-                        {entry.detail && (
-                          <em className="sg-err-detail">{entry.detail}</em>
-                        )}
+                        {entry.detail && <em>{entry.detail}</em>}
                       </div>
-                      <span className={`sg-log-badge ${entry.status}`}>
-                        {entry.status === "sent" ? "Delivered ✓" : "Error"}
-                      </span>
                     </li>
                   ))}
                 </ul>
