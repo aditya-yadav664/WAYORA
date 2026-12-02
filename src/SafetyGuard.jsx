@@ -36,6 +36,9 @@ const PRESET_METERS = [200, 350, 500, 750, 1000, 1500];
 export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   const userId = user?.id || "";
   const [config, setConfig] = useState(() => loadSafetyConfig(userId));
+  const [driftDraft, setDriftDraft] = useState(() =>
+    String(loadSafetyConfig(userId).deviationMeters),
+  );
   const [logs, setLogs] = useState(() => loadAlertLogs(userId));
   const [savedNotice, setSavedNotice] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
@@ -50,9 +53,26 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   );
 
   useEffect(() => {
-    setConfig(loadSafetyConfig(userId));
+    const nextCfg = loadSafetyConfig(userId);
+    setConfig(nextCfg);
+    setDriftDraft(String(nextCfg.deviationMeters));
     setLogs(loadAlertLogs(userId));
   }, [userId]);
+
+  function applyDriftMeters(val) {
+    setConfig((c) => ({ ...c, deviationMeters: val }));
+    setDriftDraft(String(val));
+  }
+
+  function commitDriftDraft() {
+    const parsed = Number(driftDraft);
+    const clamped =
+      !driftDraft.trim() || !Number.isFinite(parsed) || parsed < 200
+        ? 200
+        : Math.min(10000, Math.round(parsed));
+    applyDriftMeters(clamped);
+    return clamped;
+  }
 
   useEffect(() => {
     if (!sessionId) return;
@@ -398,16 +418,11 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
               <div className="sg-dial-controls">
                 <input
                   type="range"
-                  min={100}
+                  min={200}
                   max={2500}
                   step={50}
-                  value={Math.min(2500, Math.max(100, config.deviationMeters))}
-                  onChange={(e) =>
-                    setConfig((c) => ({
-                      ...c,
-                      deviationMeters: Number(e.target.value),
-                    }))
-                  }
+                  value={Math.min(2500, Math.max(200, config.deviationMeters))}
+                  onChange={(e) => applyDriftMeters(Number(e.target.value))}
                 />
                 <div className="sg-preset-strip">
                   {PRESET_METERS.map((m) => (
@@ -415,27 +430,35 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                       key={m}
                       type="button"
                       aria-pressed={config.deviationMeters === m}
-                      onClick={() =>
-                        setConfig((c) => ({ ...c, deviationMeters: m }))
-                      }
+                      onClick={() => applyDriftMeters(m)}
                     >
                       {m >= 1000 ? `${m / 1000} km` : `${m}m`}
                     </button>
                   ))}
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
                     className="sg-num-input"
-                    min={50}
-                    max={10000}
-                    step={25}
                     aria-label="Custom deviation threshold in meters"
-                    value={config.deviationMeters}
-                    onChange={(e) =>
-                      setConfig((c) => ({
-                        ...c,
-                        deviationMeters: Number(e.target.value) || 500,
-                      }))
-                    }
+                    value={driftDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^\d]/g, "");
+                      setDriftDraft(raw);
+                      const num = Number(raw);
+                      if (raw && Number.isFinite(num) && num >= 200) {
+                        setConfig((c) => ({
+                          ...c,
+                          deviationMeters: Math.min(10000, Math.round(num)),
+                        }));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitDriftDraft();
+                      }
+                    }}
+                    onBlur={commitDriftDraft}
                   />
                 </div>
               </div>
