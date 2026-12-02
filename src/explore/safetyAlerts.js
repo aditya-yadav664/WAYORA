@@ -4,6 +4,9 @@ import { buildLiveTrackUrl, getOrCreateSafetySessionId } from "./liveTracking.js
 export const SAFETY_STORAGE_KEY = "wayora_safety_guard_v1";
 export const SAFETY_LOG_KEY = "wayora_safety_alert_logs_v1";
 
+const OLD_DEFAULT_NOTE =
+  "If I stray off route without answering, please check my live location pin.";
+
 export const DEFAULT_SAFETY_CONFIG = {
   enabled: true,
   guardianName: "",
@@ -12,7 +15,7 @@ export const DEFAULT_SAFETY_CONFIG = {
   deviationMeters: 500,
   cooldownMinutes: 5,
   includeLiveLocation: true,
-  customNote: "If I stray off route without answering, please check my live location pin.",
+  customNote: "Drift Limit Crosses...Track The Location Live",
 };
 
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -32,6 +35,10 @@ export function loadSafetyConfig(userId = "") {
     return {
       ...DEFAULT_SAFETY_CONFIG,
       ...raw,
+      customNote:
+        !raw.customNote || raw.customNote === OLD_DEFAULT_NOTE
+          ? DEFAULT_SAFETY_CONFIG.customNote
+          : raw.customNote,
       deviationMeters: Math.max(
         50,
         Math.min(10000, Number(raw.deviationMeters) || DEFAULT_SAFETY_CONFIG.deviationMeters),
