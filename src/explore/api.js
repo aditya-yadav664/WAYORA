@@ -7,8 +7,8 @@ import {
   mergeCatalogPlaces,
 } from "./supabaseCatalog.js";
 import { fetchLocalOvertureInBbox, searchLocalOverturePlaces } from "./overtureTiles.js";
-import { findMetroCorridor, findMetroCorridors, searchLocalMetroStations } from "./metroSearch.js";
-import { findNearbyBusSchedules, planBmtcBusRoutes } from "./busSchedule.js";
+import { evaluateMetroSchedule, findMetroCorridor, findMetroCorridors, searchLocalMetroStations } from "./metroSearch.js";
+import { findNearbyBusSchedules, getHubFrequencyMetrics, planBmtcBusRoutes } from "./busSchedule.js";
 import {
   fetchGooglePlaceCoords,
   searchGoogleAutocomplete,
@@ -148,13 +148,23 @@ export async function resolveSearchItem(item, signal) {
   if (!item) return null;
   if (validCoordinate(item.coords)) return item;
   if (item.placeId) {
-    const resolved = await fetchGooglePlaceCoords(item.placeId, signal);
+    const resolved = await fetchGooglePlaceCoords(item.placeId, signal).catch(() => null);
     if (resolved?.coords && validCoordinate(resolved.coords)) {
       return {
         ...item,
         coords: resolved.coords,
         label: resolved.label || item.label,
       };
+    }
+    // Fallback to Geoapify geocoding if Google Place Details connection fails
+    const geo = await request(
+      "v1/geocode/search",
+      { text: item.label, filter: "countrycode:in", limit: 1, lang: "en" },
+      signal,
+    ).catch(() => null);
+    const coords = geo?.features?.[0]?.geometry?.coordinates;
+    if (validCoordinate(coords)) {
+      return { ...item, coords };
     }
   }
   return item;
@@ -425,6 +435,12 @@ async function buildBusCandidate(plan, from, to, signal) {
     },
   ];
 
+  const busRoutesList = plan.altRouteNos?.length ? plan.altRouteNos : plan.routeNos;
+  const lateNightWarning =
+    plan.activeNow === false
+      ? `Scheduled BMTC service from ${plan.boardStop.name} has ended for the night (next bus ${plan.departureIst}).`
+      : null;
+
   return {
     ...busBase,
     id: plan.id,
@@ -437,7 +453,11 @@ async function buildBusCandidate(plan, from, to, signal) {
     steps: transitSteps,
     roadSteps,
     transitSegments,
-    busMeta: plan,
+    busMeta: {
+      ...plan,
+      altRouteNos: busRoutesList,
+      lateNightWarning,
+    },
   };
 }
 
@@ -500,16 +520,43 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
   );
   if (!access) return null;
 
-  const metroArrMs = passMillis + (access.totalMin + corridor.path.rideMin + 3) * 60000;
-  const egress = await resolveAccessOrEgress(
-    corridor.stationB.coords,
-    to,
-    corridor.walkToDestM,
-    metroArrMs,
-    signal,
-    true,
-  );
+  const accessArrMs = passMillis + (access.totalMin + 2) * 60000;
+  const metroArrMs = accessArrMs + (corridor.path.rideMin + 3) * 60000;
+
+  const [egress, hubA, hubB] = await Promise.all([
+    resolveAccessOrEgress(
+      corridor.stationB.coords,
+      to,
+      corridor.walkToDestM,
+      metroArrMs,
+      signal,
+      true,
+    ),
+    getHubFrequencyMetrics(corridor.stationA.coords, passMillis, 350, signal).catch(() => ({
+      routeCount: 0,
+      totalDailyTrips: 0,
+      departuresNext60m: 0,
+    })),
+    getHubFrequencyMetrics(corridor.stationB.coords, metroArrMs, 350, signal).catch(() => ({
+      routeCount: 0,
+      totalDailyTrips: 0,
+      departuresNext60m: 0,
+    })),
+  ]);
   if (!egress) return null;
+
+  const schedAtStationA = evaluateMetroSchedule(corridor.stationA, accessArrMs);
+  const accessRoutesList = (access.busPlan?.altRouteNos?.length ? access.busPlan.altRouteNos : access.busPlan?.routeNos || []).slice(0, 3);
+  const egressRoutesList = (egress.busPlan?.altRouteNos?.length ? egress.busPlan.altRouteNos : egress.busPlan?.routeNos || []).slice(0, 3);
+
+  let lateNightWarning = null;
+  if (access.busPlan && access.busPlan.activeNow === false) {
+    lateNightWarning = `Feeder BMTC service at ${access.busPlan.boardStop.name} has closed for the night (next ${access.busPlan.departureIst}).`;
+  } else if (schedAtStationA && !schedAtStationA.activeAtPass) {
+    lateNightWarning = `By the time you reach ${corridor.stationA.name} Metro, trains have ended (last train ${schedAtStationA.todayLast} IST).`;
+  } else if (egress.busPlan && egress.busPlan.activeNow === false) {
+    lateNightWarning = `By arrival at ${corridor.stationB.name} Metro, last-mile buses to destination have closed for the night.`;
+  }
 
   const transitSegments = [
     ...access.segments,
@@ -593,13 +640,26 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
 
   const totalMin = access.totalMin + 3 + corridor.path.rideMin + egress.totalMin;
   const totalWalkM = access.walkM + egress.walkM;
-  // Heavily penalize destination-end walking so exit Metro station + last mile are tight
+  const accessFreqBonus = Math.min(
+    20,
+    (access.busPlan?.corridorFreq60m || 0) * 3.5 + (hubA?.departuresNext60m || 0) * 0.12,
+  );
+  const egressFreqBonus = Math.min(
+    28,
+    (egress.busPlan?.corridorFreq60m || 0) * 4.5 + (hubB?.departuresNext60m || 0) * 0.18,
+  );
+  // Heavily penalize destination-end walking and reward Metro hubs with frequent BMTC feeders
   const walkScorePenalty =
     access.walkM / 42 +
     egress.walkM / 20 +
     corridor.walkToDestM / 220 +
     Math.max(0, totalWalkM - 850) / 14;
-  const rankScore = totalMin + walkScorePenalty;
+  const rankScore =
+    totalMin +
+    walkScorePenalty -
+    accessFreqBonus -
+    egressFreqBonus +
+    (lateNightWarning ? 240 : 0);
 
   return {
     _rankScore: rankScore,
@@ -622,17 +682,19 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
         isMetroCombo: true,
         source: "BMTC + Namma Metro",
         routeNos,
+        accessRoutes: accessRoutesList,
+        egressRoutes: egressRoutesList,
         headsign: `${corridor.stationA.name} → ${corridor.stationB.name}`,
         boardStop: {
           name: access.busPlan
-            ? `${access.busPlan.boardStop.name} (Bus ${access.busPlan.routeNos[0]})`
+            ? `${access.busPlan.boardStop.name} (${accessRoutesList.join("/")})`
             : `${corridor.stationA.name} Metro`,
           coords: access.busPlan?.boardStop?.coords || corridor.stationA.coords,
           walkM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
         },
         alightStop: {
           name: egress.busPlan
-            ? `${egress.busPlan.alightStop.name} (Bus ${egress.busPlan.routeNos[0]})`
+            ? `${egress.busPlan.alightStop.name} (${egressRoutesList.join("/")})`
             : `${corridor.stationB.name} Metro`,
           coords: egress.busPlan?.alightStop?.coords || corridor.stationB.coords,
           walkM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
@@ -640,35 +702,52 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
         metroStationA: corridor.stationA,
         metroStationB: corridor.stationB,
         metroSummary: `${corridor.stationA.name} → ${corridor.stationB.name} (${corridor.path.stopCount} stops)`,
-        departureIst: access.busPlan?.departureIst || corridor.schedule?.todayFirst || "",
+        hubFreqLabel:
+          hubB?.departuresNext60m > 0
+            ? `${hubB.departuresNext60m} buses/hr at ${corridor.stationB.name}`
+            : "",
+        departureIst: access.busPlan?.departureIst || schedAtStationA?.todayFirst || corridor.schedule?.todayFirst || "",
         waitMin: 3,
         rideMin: corridor.path.rideMin,
         walkToBoardM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
         walkFromAlightM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
         totalWalkM,
         estTotalMin: totalMin,
-        activeNow: corridor.schedule?.activeAtPass ?? true,
+        activeNow: !lateNightWarning,
+        lateNightWarning,
       },
     },
   };
 }
 
-async function planMetroTransitCandidate(from, to, passMillis, signal) {
-  if (distM(from, to) < 1800) return null;
-  const corridors = await findMetroCorridors(from, to, passMillis, 4);
-  if (!corridors.length) return null;
+async function planMetroTransitCandidates(from, to, passMillis, signal, maxResults = 3) {
+  if (distM(from, to) < 1800) return [];
+  const corridors = await findMetroCorridors(from, to, passMillis, 12);
+  if (!corridors.length) return [];
   const built = (
     await Promise.all(
-      corridors.map((c) => buildSingleMetroCorridor(c, from, to, passMillis, signal).catch(() => null)),
+      corridors.slice(0, 9).map((c) =>
+        buildSingleMetroCorridor(c, from, to, passMillis, signal).catch(() => null),
+      ),
     )
   ).filter(Boolean);
-  if (!built.length) return null;
+  if (!built.length) return [];
   built.sort((a, b) => a._rankScore - b._rankScore);
-  return built[0].candidate;
+
+  const chosen = [];
+  const seenKey = new Set();
+  for (const item of built) {
+    const id = item.candidate.id;
+    if (seenKey.has(id)) continue;
+    seenKey.add(id);
+    chosen.push(item.candidate);
+    if (chosen.length >= maxResults) break;
+  }
+  return chosen;
 }
 
 async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
-  const [initialPlans, metroCombo] = await Promise.all([
+  const [initialPlans, metroCombos] = await Promise.all([
     planBmtcBusRoutes({
       from,
       to,
@@ -677,11 +756,11 @@ async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
       limit: 3,
       signal,
     }),
-    planMetroTransitCandidate(from, to, passMillis, signal).catch(() => null),
+    planMetroTransitCandidates(from, to, passMillis, signal, 3).catch(() => []),
   ]);
 
   let plans = initialPlans;
-  if (!plans.length && !metroCombo) {
+  if (!plans.length && !metroCombos.length) {
     plans = await planBmtcBusRoutes({
       from,
       to,
@@ -693,12 +772,13 @@ async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
   }
 
   const out = [];
-  if (metroCombo) {
-    out.push(metroCombo);
-    if (onFirstRoute && !signal?.aborted) {
-      onFirstRoute(metroCombo);
+  for (const mc of metroCombos) {
+    out.push(mc);
+    if (out.length === 1 && onFirstRoute && !signal?.aborted) {
+      onFirstRoute(mc);
     }
   }
+
   if (plans.length) {
     const settled = await Promise.allSettled(
       plans.map((plan) =>
@@ -712,6 +792,45 @@ async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
     );
     for (const r of settled) {
       if (r.status === "fulfilled" && r.value?.km > 0) {
+        out.push(r.value);
+      }
+    }
+  }
+
+  // Keep open active transit ahead of late-night closed ones
+  out.sort((a, b) => {
+    const aClosed = a.busMeta?.lateNightWarning ? 1 : 0;
+    const bClosed = b.busMeta?.lateNightWarning ? 1 : 0;
+    if (aClosed !== bClosed) return aClosed - bClosed;
+    return 0;
+  });
+
+  // Late-night cutoff protection: if any/all transit options warn about closed timings,
+  // suggest always-open non-closing road/walk routes right away
+  const hasLateWarning = out.some((x) => x.busMeta?.lateNightWarning);
+  const allClosed = out.length > 0 && out.every((x) => x.busMeta?.lateNightWarning);
+  if (hasLateWarning) {
+    const openRoadModes = distM(from, to) <= 3200 ? ["motorcycle", "walk"] : ["motorcycle", "drive"];
+    const fallbackSettled = await Promise.allSettled(
+      openRoadModes.map((mMode) =>
+        fetchCandidateRoute([from, to], `always_open_${mMode}`, mMode, "balanced", signal).then((rt) => ({
+          ...rt,
+          mode: mMode,
+          isNoClosingFallback: true,
+          fallbackLabel:
+            mMode === "walk"
+              ? "Walk · Always open (no closing hours)"
+              : mMode === "motorcycle"
+                ? "2 Wheeler · Always open (no closing hours)"
+                : "Car / Cab · Always open (no closing hours)",
+        })),
+      ),
+    );
+    for (const r of fallbackSettled) {
+      if (r.status === "fulfilled" && r.value?.km > 0) {
+        if (allClosed && out.length === 0 && onFirstRoute && !signal?.aborted) {
+          onFirstRoute(r.value);
+        }
         out.push(r.value);
       }
     }

@@ -383,7 +383,7 @@ export function traceMetroPath(stations = [], stationA, stationB) {
  * origin stations so feeder bus planners can compare nearby hubs like Indiranagar
  * vs Baiyappanahalli) along with schedule status at `passMillis`.
  */
-export async function findMetroCorridors(from, to, passMillis = Date.now(), limit = 4) {
+export async function findMetroCorridors(from, to, passMillis = Date.now(), limit = 8) {
   if (!Array.isArray(from) || !Array.isArray(to)) return [];
   const stations = await loadMetroStations();
   if (!stations.length) return [];
@@ -391,45 +391,46 @@ export async function findMetroCorridors(from, to, passMillis = Date.now(), limi
   const nearestFrom = [...stations]
     .map((s) => ({ s, distM: approxMetres(from, s.coords) }))
     .sort((a, b) => a.distM - b.distM)
-    .slice(0, 5);
+    .slice(0, 7);
   const nearestToAll = [...stations]
     .map((s) => ({ s, distM: approxMetres(to, s.coords) }))
     .sort((a, b) => a.distM - b.distM);
   const minDestM = nearestToAll[0]?.distM ?? Infinity;
-  // Strictly anchor ending Metro station to the station(s) closest to destination
+  // Include top destination stations within ~950m of closest station so high-frequency bus hubs
+  // (e.g. Mysore Road Metro beside Pantharapalya/Deepanjali Nagar) are always compared directly
   const nearestTo = nearestToAll
-    .filter((b, idx) => idx === 0 || b.distM <= minDestM + 450)
-    .slice(0, 2);
+    .filter((b, idx) => idx === 0 || b.distM <= minDestM + 950)
+    .slice(0, 4);
 
-  const byOriginStation = new Map();
+  const pairs = [];
+  const seenPairs = new Set();
   for (const a of nearestFrom) {
     for (const b of nearestTo) {
       if (a.s.name === b.s.name) continue;
+      const pk = `${a.s.name}|${b.s.name}`;
+      if (seenPairs.has(pk)) continue;
+      seenPairs.add(pk);
       const path = traceMetroPath(stations, a.s, b.s);
       if (!path || path.distanceM < 850) continue;
-      // Strongly prioritize Metro exit closest to destination & avoid extra interchanges
+      // Score forward progress (path distance) + exit closeness + access distance
       const score =
-        b.distM * 3.0 +
-        a.distM * 0.7 +
-        (path.interchange ? 850 : 0) +
-        path.distanceM * 0.25;
-      const prev = byOriginStation.get(a.s.name);
-      if (!prev || score < prev.score) {
-        byOriginStation.set(a.s.name, {
-          stationA: a.s,
-          stationB: b.s,
-          walkFromOriginM: Math.round(a.distM),
-          walkToDestM: Math.round(b.distM),
-          path,
-          schedule: evaluateMetroSchedule(a.s, passMillis),
-          score,
-        });
-      }
+        b.distM * 2.1 +
+        a.distM * 0.45 +
+        (path.interchange ? 750 : 0) +
+        path.distanceM * 0.48;
+      pairs.push({
+        stationA: a.s,
+        stationB: b.s,
+        walkFromOriginM: Math.round(a.distM),
+        walkToDestM: Math.round(b.distM),
+        path,
+        schedule: evaluateMetroSchedule(a.s, passMillis),
+        score,
+      });
     }
   }
-  return [...byOriginStation.values()]
-    .sort((a, b) => a.score - b.score)
-    .slice(0, limit);
+  pairs.sort((a, b) => a.score - b.score);
+  return pairs.slice(0, limit);
 }
 
 /**

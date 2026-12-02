@@ -454,6 +454,51 @@ function pickMonotonicTrip(minsA, minsB, passMin, busDistM, allowNextDay = true)
 }
 
 /**
+ * Evaluates BMTC bus hub frequency around `coords` at `passMillis` (IST),
+ * returning active routes, daily scheduled trips, and departures within the next 60 min.
+ */
+export async function getHubFrequencyMetrics(
+  coords,
+  passMillis = Date.now(),
+  radiusM = 350,
+  signal,
+) {
+  if (!coords || coords.length < 2) {
+    return { routeCount: 0, totalDailyTrips: 0, departuresNext60m: 0 };
+  }
+  const padDeg = radiusM / 111195;
+  const rows = await loadStopsInBbox(
+    coords[0] - padDeg,
+    coords[1] - padDeg,
+    coords[0] + padDeg,
+    coords[1] + padDeg,
+    9,
+    signal,
+  );
+  const dt = DateTime.fromMillis(
+    Number.isFinite(passMillis) ? passMillis : Date.now(),
+    { zone: "Asia/Kolkata" },
+  );
+  const passMin = dt.hour * 60 + dt.minute;
+  const routeSet = new Set();
+  let totalDailyTrips = 0;
+  let departuresNext60m = 0;
+
+  for (const r of rows) {
+    if (approxMetres(coords, [r[2], r[3]]) > radiusM) continue;
+    for (const [rn, , mins] of r[4] || []) {
+      if (!mins?.length) continue;
+      routeSet.add(rn);
+      totalDailyTrips += mins.length;
+      for (const m of mins) {
+        if (m >= passMin - 2 && m <= passMin + 60) departuresNext60m += 1;
+      }
+    }
+  }
+  return { routeCount: routeSet.size, totalDailyTrips, departuresNext60m };
+}
+
+/**
  * Plans direct and 1-transfer BMTC bus journeys between `from` and `to` using the
  * local Bengaluru BMTC GTFS stop/timetable dataset (`public/data/blr/bus`).
  */
@@ -538,13 +583,16 @@ export async function planBmtcBusRoutes({
         if (!trip) continue;
 
         const walkMin = Math.round((os.walkM + ds.walkM) / (1.35 * 60));
-        const score =
+        const freqIn60m = minsA.filter((m) => m >= passMin - 2 && m <= passMin + 60).length;
+        const dailyTrips = minsA.length;
+        const baseScore =
           walkPenaltyScore(os.walkM, ds.walkM) +
           Math.min(20, trip.waitMin) * 0.45 +
-          trip.rideMin * 0.65 +
+          trip.rideMin * 0.65 -
+          Math.min(10, freqIn60m * 2.5) +
           (trip.activeNow ? 0 : 120);
         const prev = bestByRouteNo.get(routeNo);
-        if (!prev || score < prev._score) {
+        if (!prev || baseScore < prev._score) {
           bestByRouteNo.set(routeNo, {
             id: `bmtc-direct-${routeNo}-${os.stopId}-${ds.stopId}`,
             kind: "direct",
@@ -564,14 +612,38 @@ export async function planBmtcBusRoutes({
             totalWalkM: os.walkM + ds.walkM,
             estTotalMin: Math.max(4, walkMin + trip.waitMin + trip.rideMin),
             activeNow: trip.activeNow,
-            _score: score,
+            freqIn60m,
+            dailyTrips,
+            _score: baseScore,
           });
         }
       }
     }
   }
 
-  for (const c of bestByRouteNo.values()) candidates.push(c);
+  // Enrich each candidate with parallel BMTC routes serving the same stop pair / corridor
+  const allDirect = [...bestByRouteNo.values()];
+  for (const c of allDirect) {
+    const siblings = allDirect.filter(
+      (other) =>
+        approxMetres(other.boardStop.coords, c.boardStop.coords) <= 220 &&
+        approxMetres(other.alightStop.coords, c.alightStop.coords) <= 260,
+    );
+    const altRouteNos = [...new Set(siblings.flatMap((s) => s.routeNos))];
+    const corridorFreq60m = siblings.reduce((acc, s) => acc + (s.freqIn60m || 0), 0);
+    const corridorDailyTrips = siblings.reduce((acc, s) => acc + (s.dailyTrips || 0), 0);
+    if (!c.activeNow && siblings.length > 0) {
+      const earliestMin = Math.min(...siblings.map((s) => s.departureMin));
+      c.departureMin = earliestMin;
+      c.departureIst = formatMinutesIst(earliestMin);
+    }
+    c.altRouteNos = altRouteNos;
+    c.corridorFreq60m = corridorFreq60m;
+    c.corridorDailyTrips = corridorDailyTrips;
+    // Favor corridors backed by high bus frequency around departure time
+    c._score -= Math.min(18, corridorFreq60m * 2.8) + Math.min(6, corridorDailyTrips / 80);
+    candidates.push(c);
+  }
   candidates.sort((a, b) => a._score - b._score);
 
   // 1-transfer hub fallback if fewer than 2 direct BMTC options were found
@@ -580,7 +652,7 @@ export async function planBmtcBusRoutes({
     const corrMaxLng = Math.max(from[0], to[0]) + 0.015;
     const corrMinLat = Math.min(from[1], to[1]) - 0.015;
     const corrMaxLat = Math.max(from[1], to[1]) + 0.015;
-    const midRows = await loadStopsInBbox(corrMinLng, corrMinLat, corrMaxLng, corrMaxLat, 16, signal);
+    const midRows = await loadStopsInBbox(corrMinLng, corrMinLat, corrMaxLng, corrMaxLat, 48, signal);
 
     const routeToStops = new Map();
     for (const r of midRows) {

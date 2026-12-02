@@ -174,6 +174,7 @@ export default function Explorer({ user, login }) {
   const [width, setWidth] = useState(300),
     [position, setPosition] = useState(null),
     [recenterSeq, setRecenterSeq] = useState(0),
+    [transitFilter, setTransitFilter] = useState("all"),
     [geo, setGeo] = useState(""),
     [segment, setSegment] = useState(null),
     [pages, setPages] = useState(6);
@@ -578,6 +579,7 @@ export default function Explorer({ user, login }) {
     controller.current = c;
     work(true);
     pick("");
+    setTransitFilter("all");
     setRoutes([]);
     note("Finding fastest & safest routes…");
     try {
@@ -1892,151 +1894,280 @@ export default function Explorer({ user, login }) {
             ? message
             : "Geoapify key missing. Configure VITE_GEOAPIFY_API_KEY."}
         </p>
-        {routes.map((x, i) => {
-          const m = metrics(x).values;
-          const isFastest = x.time === Math.min(...routes.map((y) => y.time));
-          const displayScore =
-            x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
-          const isTopActivity =
-            routes.length > 1 &&
-            displayScore ===
-              Math.max(
-                ...routes.map(
-                  (y) =>
-                    y.score ??
-                    y.estimatedScore ??
-                    Math.round((y.raw / (y.maxPoints || 90)) * 100),
-                ),
-              );
-          const scoreBandAttr =
-            displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
-          const shortBand =
-            displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
-          const scoreLabel =
-            x.score === null
-              ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
-              : `${x.score}/100 · ${shortBand}`;
-          return (
-            <button
-              className="route-card"
-              aria-pressed={selected === x.id}
-              key={x.id}
-              onClick={() => {
-                stopNavigation();
-                setSegment(null);
-                select(x.id);
-                pick("");
-              }}
-            >
-              <div className="route-card-top">
-                <strong className="route-card-title">
-                  Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
-                </strong>
-                <span className="route-score-pill" data-band={scoreBandAttr}>
-                  {x.scoringPending
-                    ? x.places.length > 0
-                      ? `Scoring… (~${displayScore})`
-                      : "Scoring…"
-                    : scoreLabel}
-                </span>
-              </div>
-              <div className="route-badges">
-                <span className="route-badge">
-                  {(x.distance / 1000).toFixed(2)} km
-                </span>
-                {x.busMeta ? (
-                  <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
-                    {x.busMeta.isMetroCombo ? "Metro + Bus" : `BMTC ${x.busMeta.routeNos.join(" → ")}`}
+        {(() => {
+          const isTransitView =
+            routes.length > 0 &&
+            (mode === "bus" || routes.some((x) => x.busMeta || x.isNoClosingFallback));
+          const metroRoutes = routes
+            .map((x, idx) => ({ x, idx }))
+            .filter(({ x }) => x.busMeta?.isMetroCombo);
+          const busOnlyRoutes = routes
+            .map((x, idx) => ({ x, idx }))
+            .filter(({ x }) => x.busMeta && !x.busMeta.isMetroCombo);
+          const fallbackRoutes = routes
+            .map((x, idx) => ({ x, idx }))
+            .filter(({ x }) => x.isNoClosingFallback);
+          const firstWarning =
+            routes.find((x) => x.busMeta?.lateNightWarning)?.busMeta?.lateNightWarning || "";
+
+          const renderCard = (x, i) => {
+            const m = metrics(x).values;
+            const isFastest = x.time === Math.min(...routes.map((y) => y.time));
+            const displayScore =
+              x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+            const isTopActivity =
+              routes.length > 1 &&
+              displayScore ===
+                Math.max(
+                  ...routes.map(
+                    (y) =>
+                      y.score ??
+                      y.estimatedScore ??
+                      Math.round((y.raw / (y.maxPoints || 90)) * 100),
+                  ),
+                );
+            const scoreBandAttr =
+              displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
+            const shortBand =
+              displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
+            const scoreLabel =
+              x.score === null
+                ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
+                : `${x.score}/100 · ${shortBand}`;
+            const altBusesText =
+              !x.busMeta?.isMetroCombo && x.busMeta?.altRouteNos?.length > 1
+                ? x.busMeta.altRouteNos.slice(0, 3).join(" / ")
+                : null;
+            return (
+              <button
+                className="route-card"
+                aria-pressed={selected === x.id}
+                key={x.id}
+                onClick={() => {
+                  stopNavigation();
+                  setSegment(null);
+                  select(x.id);
+                  pick("");
+                }}
+              >
+                <div className="route-card-top">
+                  <strong className="route-card-title">
+                    Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
+                  </strong>
+                  <span className="route-score-pill" data-band={scoreBandAttr}>
+                    {x.scoringPending
+                      ? x.places.length > 0
+                        ? `Scoring… (~${displayScore})`
+                        : "Scoring…"
+                      : scoreLabel}
                   </span>
-                ) : (
-                  <span
-                    className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
-                  >
-                    {x.id.replace("_", " ")}
+                </div>
+                <div className="route-badges">
+                  <span className="route-badge">
+                    {(x.distance / 1000).toFixed(2)} km
                   </span>
-                )}
-                {isFastest && <span className="route-badge fastest">Fastest</span>}
-                {isTopActivity && (
-                  <span className="route-badge active">Best activity</span>
-                )}
-              </div>
-              {x.busMeta && (
-                <div className="route-leg-chips">
-                  {x.busMeta.isMetroCombo ? (
-                    <>
-                      <span className="leg-chip walk">
-                        <i /> {x.busMeta.boardStop?.name}
-                      </span>
-                      <span className="leg-arrow">→</span>
-                      <span className="leg-chip metro">
-                        <i /> {x.busMeta.metroSummary}
-                      </span>
-                      <span className="leg-arrow">→</span>
-                      <span className="leg-chip bus">
-                        <i /> {x.busMeta.alightStop?.name}
-                      </span>
-                      {x.busMeta.totalWalkM > 0 && (
-                        <span className="leg-chip muted">Walk {x.busMeta.totalWalkM} m</span>
-                      )}
-                    </>
+                  {x.busMeta ? (
+                    <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
+                      {x.busMeta.isMetroCombo
+                        ? "Metro + Bus"
+                        : `BMTC ${altBusesText || x.busMeta.routeNos.join(" → ")}`}
+                    </span>
+                  ) : x.isNoClosingFallback ? (
+                    <span className="route-badge custom">{x.fallbackLabel}</span>
                   ) : (
-                    <>
-                      <span className="leg-chip bus">
-                        <i /> Board {x.busMeta.boardStop?.name}
-                        {x.busMeta.departureIst ? ` · ${x.busMeta.departureIst}` : ""}
-                      </span>
-                      {x.busMeta.transferStop && (
-                        <>
-                          <span className="leg-arrow">→</span>
-                          <span className="leg-chip xfer">{x.busMeta.transferStop.name}</span>
-                        </>
-                      )}
-                      <span className="leg-arrow">→</span>
-                      <span className="leg-chip walk">
-                        <i /> {x.busMeta.alightStop?.name}
-                      </span>
-                      {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM > 0 && (
-                        <span className="leg-chip muted">
-                          Walk {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m
-                        </span>
-                      )}
-                    </>
+                    <span
+                      className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
+                    >
+                      {x.id.replace("_", " ")}
+                    </span>
+                  )}
+                  {isFastest && <span className="route-badge fastest">Fastest</span>}
+                  {isTopActivity && (
+                    <span className="route-badge active">Best activity</span>
                   )}
                 </div>
+                {x.busMeta?.lateNightWarning && (
+                  <div className="route-warning-pill" role="alert">
+                    ⚠ {x.busMeta.lateNightWarning}
+                  </div>
+                )}
+                {x.busMeta && (
+                  <div className="route-leg-chips">
+                    {x.busMeta.isMetroCombo ? (
+                      <>
+                        <span className="leg-chip walk">
+                          <i /> {x.busMeta.boardStop?.name}
+                        </span>
+                        <span className="leg-arrow">→</span>
+                        <span className="leg-chip metro">
+                          <i /> {x.busMeta.metroSummary}
+                        </span>
+                        <span className="leg-arrow">→</span>
+                        <span className="leg-chip bus">
+                          <i /> {x.busMeta.alightStop?.name}
+                        </span>
+                        {x.busMeta.totalWalkM > 0 && (
+                          <span className="leg-chip muted">Walk {x.busMeta.totalWalkM} m</span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="leg-chip bus">
+                          <i /> Board {x.busMeta.boardStop?.name}
+                          {x.busMeta.departureIst ? ` · ${x.busMeta.departureIst}` : ""}
+                        </span>
+                        {x.busMeta.transferStop && (
+                          <>
+                            <span className="leg-arrow">→</span>
+                            <span className="leg-chip xfer">{x.busMeta.transferStop.name}</span>
+                          </>
+                        )}
+                        <span className="leg-arrow">→</span>
+                        <span className="leg-chip walk">
+                          <i /> {x.busMeta.alightStop?.name}
+                        </span>
+                        {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM > 0 && (
+                          <span className="leg-chip muted">
+                            Walk {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className="route-stat-grid">
+                  <div>
+                    <strong>{m[0]}</strong>
+                    <small>open shops</small>
+                  </div>
+                  <div>
+                    <strong>{m[1]}</strong>
+                    <small>main roads</small>
+                  </div>
+                  <div>
+                    <strong>{m[3]}</strong>
+                    <small>{x.metroExcludedKm > 0 ? "street gap" : "max gap"}</small>
+                  </div>
+                  <div>
+                    <strong>{m[4]}</strong>
+                    <small>{x.metroExcludedKm > 0 ? "street turns" : "turns"}</small>
+                  </div>
+                </div>
+                <div className="route-card-foot">
+                  <small>
+                    {x.known.length}/{x.places.length} known schedules
+                    {x.busMeta ? ` · Wait ${x.busMeta.waitMin ?? 0}m · Ride ${x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m` : ""}
+                    {x.busMeta?.hubFreqLabel ? ` · ${x.busMeta.hubFreqLabel}` : ""}
+                  </small>
+                </div>
+                <div className="route-score-meter" aria-hidden="true">
+                  <span
+                    data-band={scoreBandAttr}
+                    style={{ width: `${Math.max(8, Math.min(100, displayScore || 0))}%` }}
+                  />
+                </div>
+              </button>
+            );
+          };
+
+          if (!isTransitView) {
+            return routes.map((x, i) => renderCard(x, i));
+          }
+
+          return (
+            <>
+              {firstWarning && (
+                <div className="late-night-banner" role="alert">
+                  <strong>⚠ Late-night timing warning</strong>
+                  <p>{firstWarning}</p>
+                  <div className="late-night-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        invalidate();
+                        setMode("motorcycle");
+                        compare(null, "motorcycle");
+                      }}
+                    >
+                      Switch to 2 Wheeler
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        invalidate();
+                        setMode("drive");
+                        compare(null, "drive");
+                      }}
+                    >
+                      Switch to Car / Cab
+                    </button>
+                  </div>
+                </div>
               )}
-              <div className="route-stat-grid">
-                <div>
-                  <strong>{m[0]}</strong>
-                  <small>open shops</small>
+              {(metroRoutes.length > 0 || busOnlyRoutes.length > 0) && (
+                <div className="transit-section-tabs" role="tablist" aria-label="Transit option filter">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={transitFilter === "all"}
+                    onClick={() => setTransitFilter("all")}
+                  >
+                    All ({routes.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={transitFilter === "metro"}
+                    onClick={() => setTransitFilter("metro")}
+                  >
+                    Metro + Bus ({metroRoutes.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={transitFilter === "bus"}
+                    onClick={() => setTransitFilter("bus")}
+                  >
+                    Bus only ({busOnlyRoutes.length})
+                  </button>
                 </div>
-                <div>
-                  <strong>{m[1]}</strong>
-                  <small>main roads</small>
-                </div>
-                <div>
-                  <strong>{m[3]}</strong>
-                  <small>{x.metroExcludedKm > 0 ? "street gap" : "max gap"}</small>
-                </div>
-                <div>
-                  <strong>{m[4]}</strong>
-                  <small>{x.metroExcludedKm > 0 ? "street turns" : "turns"}</small>
-                </div>
-              </div>
-              <div className="route-card-foot">
-                <small>
-                  {x.known.length}/{x.places.length} known schedules
-                  {x.busMeta ? ` · Wait ${x.busMeta.waitMin ?? 0}m · Ride ${x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m` : ""}
-                </small>
-              </div>
-              <div className="route-score-meter" aria-hidden="true">
-                <span
-                  data-band={scoreBandAttr}
-                  style={{ width: `${Math.max(8, Math.min(100, displayScore || 0))}%` }}
-                />
-              </div>
-            </button>
+              )}
+              {metroRoutes.length > 0 && transitFilter !== "bus" && (
+                <section className="transit-group" aria-label="Metro with bus routes">
+                  <div className="transit-section-head">
+                    <span>
+                      <i className="dot metro" /> Metro with Bus
+                    </span>
+                    <small>{metroRoutes.length} {metroRoutes.length === 1 ? "option" : "options"} · high-freq hubs</small>
+                  </div>
+                  {metroRoutes.map(({ x, idx }) => renderCard(x, idx))}
+                </section>
+              )}
+              {busOnlyRoutes.length > 0 && transitFilter !== "metro" && (
+                <section className="transit-group" aria-label="Bus only routes">
+                  <div className="transit-section-head">
+                    <span>
+                      <i className="dot bus" /> Bus only
+                    </span>
+                    <small>{busOnlyRoutes.length} {busOnlyRoutes.length === 1 ? "option" : "options"} · BMTC direct/transfer</small>
+                  </div>
+                  {busOnlyRoutes.map(({ x, idx }) => renderCard(x, idx))}
+                </section>
+              )}
+              {fallbackRoutes.length > 0 && transitFilter === "all" && (
+                <section className="transit-group" aria-label="Always open alternatives without closing timings">
+                  <div className="transit-section-head">
+                    <span>
+                      <i className="dot open" /> No closing-time alternatives
+                    </span>
+                    <small>Open 24/7 road routes</small>
+                  </div>
+                  {fallbackRoutes.map(({ x, idx }) => renderCard(x, idx))}
+                </section>
+              )}
+            </>
           );
-        })}
+        })()}
         {r && (
           <>
             <button

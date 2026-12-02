@@ -551,6 +551,105 @@
   background: #ef4444;
 }
 
+.transit-section-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 0 6px;
+}
+.transit-section-tabs button {
+  padding: 6px 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid #2e423d;
+  background: #121d20;
+  color: #a9c2b8;
+  white-space: nowrap;
+}
+.transit-section-tabs button[aria-selected="true"] {
+  background: #233828;
+  border-color: #a4d862;
+  color: #e4f9bf;
+}
+.transit-group {
+  margin-top: 8px;
+}
+.transit-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 2px 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #dbe8df;
+}
+.transit-section-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.transit-section-head small {
+  color: #84a89e;
+  font-weight: 500;
+  font-size: 10.5px;
+}
+.transit-section-head .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.transit-section-head .dot.metro {
+  background: #c084fc;
+}
+.transit-section-head .dot.bus {
+  background: #c5f36a;
+}
+.transit-section-head .dot.open {
+  background: #67e8f9;
+}
+.route-warning-pill {
+  margin: 4px 0 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fde68a;
+  text-align: left;
+}
+.late-night-banner {
+  margin: 8px 0 6px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 12px;
+}
+.late-night-banner p {
+  margin: 4px 0 8px;
+  font-size: 11.5px;
+  color: #fef3c7;
+}
+.late-night-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.late-night-actions button {
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid rgba(253, 230, 138, 0.45);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fef3c7;
+}
+
 .start-nav-cta {
   width: 100%;
   display: flex;

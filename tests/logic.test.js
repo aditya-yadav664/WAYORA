@@ -1051,7 +1051,9 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
       `Expected nearest boarding stop <=550m, got ${feeders[0].boardStop.name} at ${feeders[0].walkToBoardM}m`,
     );
 
-    const { findMetroCorridors } = await import("../src/explore/metroSearch.js");
+    const { findMetroCorridors, evaluateMetroSchedule } = await import("../src/explore/metroSearch.js");
+    const { getHubFrequencyMetrics } = await import("../src/explore/busSchedule.js");
+
     const metroCorrs = await findMetroCorridors(
       [77.672132, 12.976735],
       [77.5655, 12.9410], // BMSCE
@@ -1060,9 +1062,45 @@ test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roa
     );
     assert.ok(metroCorrs.length >= 1);
     assert.ok(
-      metroCorrs.every((c) => ["National College", "Lalbagh"].includes(c.stationB.name)),
-      `Expected Metro exit strictly closest to destination (National College / Lalbagh), got ${metroCorrs.map((c) => c.stationB.name)}`,
+      metroCorrs.some((c) => ["National College", "Lalbagh"].includes(c.stationB.name)),
+      `Expected Metro exit near destination (National College / Lalbagh), got ${metroCorrs.map((c) => c.stationB.name)}`,
     );
+
+    // GM Palya -> PES University should surface Indiranagar -> Mysore Road and quantify bus frequency
+    const pesCorrs = await findMetroCorridors(
+      [77.672132, 12.976735],
+      [77.5345, 12.9345], // PES University
+      passAt7Pm,
+      10,
+    );
+    assert.ok(
+      pesCorrs.some((c) => c.stationA.name === "Indiranagar" && c.stationB.name === "Mysore Road"),
+      `Expected Indiranagar -> Mysore Road among top corridors, got ${pesCorrs.slice(0, 5).map((c) => `${c.stationA.name}->${c.stationB.name}`)}`,
+    );
+    const mysoreStation = pesCorrs.find((c) => c.stationB.name === "Mysore Road")?.stationB;
+    const mysoreHub = await getHubFrequencyMetrics(mysoreStation.coords, passAt7Pm, 350);
+    assert.ok(mysoreHub.departuresNext60m >= 50, `Expected high bus frequency at Mysore Road Metro, got ${mysoreHub.departuresNext60m}`);
+
+    // Parallel BMTC route enrichment + late-night cutoff detection (11:45 PM IST)
+    const indiFeeders = await planBmtcBusRoutes({
+      from: [77.672132, 12.976735],
+      to: [77.638661, 12.978333],
+      passMillis: passAt7Pm,
+      maxWalkM: 1000,
+      limit: 3,
+    });
+    assert.ok(indiFeeders[0].altRouteNos?.length >= 2, "Expected parallel BMTC routes in altRouteNos");
+
+    const lateNightMs = Date.parse("2026-12-02T23:45:00+05:30");
+    assert.equal(evaluateMetroSchedule(mysoreStation, lateNightMs).activeAtPass, false);
+    const lateBuses = await planBmtcBusRoutes({
+      from: [77.672132, 12.976735],
+      to: [77.638661, 12.978333],
+      passMillis: lateNightMs,
+      maxWalkM: 1000,
+      limit: 2,
+    });
+    assert.ok(lateBuses.every((b) => b.activeNow === false));
   } finally {
     if (origWindow === undefined) delete globalThis.window;
     else globalThis.window = origWindow;
