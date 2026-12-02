@@ -212,40 +212,63 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
       )}
       {stretchBuckets.length > 0 && (
         <>
-          <div className="kicker" style={{ marginTop: 10 }}>Activity by stretch</div>
-          <div className="profile-strip clean-5">
-            {stretchBuckets.map((b) => (
-              <button
-                key={b.idx}
-                type="button"
-                title={`Inspect ${Math.round(b.start * 100)}–${Math.round(b.end * 100)}% stretch on map`}
-                onClick={() =>
-                  onSegment({
-                    start: b.start,
-                    end: b.end,
-                    places: b.places,
-                    open: b.open,
-                    reports: reports.filter((report) => {
-                      const snap = nearest(r.line, [
-                        report.longitude,
-                        report.latitude,
-                      ]).properties;
-                      return (
-                        snap.dist <= 0.12 &&
-                        snap.location / r.km >= b.start &&
-                        snap.location / r.km <= b.end
-                      );
-                    }),
-                    coords: b.coords.length >= 2 ? b.coords : b.firstSection.coords,
-                    geometry: b.firstSection.geometry,
-                  })
-                }
-              >
-                <strong>{r.failed ? "—" : b.open}</strong>
-                <span aria-hidden="true">✚ {b.help}</span>
-                <small>{Math.round(b.start * 100)}–{Math.round(b.end * 100)}%</small>
-              </button>
-            ))}
+          <div className="kicker" style={{ marginTop: 10 }}>
+            Open shops &amp; help across trip
+          </div>
+          <div className="stretch-list-clean">
+            {(() => {
+              const stretchNames = ["Start", "Early", "Midway", "Late", "Finish"];
+              const maxOpen = Math.max(1, ...stretchBuckets.map((x) => x.open));
+              return stretchBuckets.map((b) => {
+                const fillPct = Math.max(8, Math.round((b.open / maxOpen) * 100));
+                const tone = b.open >= 8 ? "#c5f36a" : b.open >= 3 ? "#38bdf8" : "#f59e0b";
+                return (
+                  <button
+                    key={b.idx}
+                    type="button"
+                    className="stretch-clean-row"
+                    title="Click to highlight this stretch on the map"
+                    onClick={() =>
+                      onSegment({
+                        start: b.start,
+                        end: b.end,
+                        places: b.places,
+                        open: b.open,
+                        reports: reports.filter((report) => {
+                          const snap = nearest(r.line, [
+                            report.longitude,
+                            report.latitude,
+                          ]).properties;
+                          return (
+                            snap.dist <= 0.12 &&
+                            snap.location / r.km >= b.start &&
+                            snap.location / r.km <= b.end
+                          );
+                        }),
+                        coords: b.coords.length >= 2 ? b.coords : b.firstSection.coords,
+                        geometry: b.firstSection.geometry,
+                      })
+                    }
+                  >
+                    <span className="stretch-label">
+                      <strong>{stretchNames[b.idx] || `Part ${b.idx + 1}`}</strong>
+                      <small>
+                        {Math.round(b.start * 100)}–{Math.round(b.end * 100)}%
+                      </small>
+                    </span>
+                    <span className="stretch-bar-bg">
+                      <span
+                        className="stretch-bar-fill"
+                        style={{ width: `${fillPct}%`, background: tone }}
+                      />
+                    </span>
+                    <small className="stretch-counts">
+                      {r.failed ? "—" : `${b.open} open · ${b.help} help`}
+                    </small>
+                  </button>
+                );
+              });
+            })()}
           </div>
         </>
       )}

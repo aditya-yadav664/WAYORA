@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowUpRight, Menu, X } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, ChevronDown, LogOut, Menu, X } from "lucide-react";
 const Explorer = React.lazy(() => import("./explore/Explorer"));
 const TrafficDemo = React.lazy(() =>
   import("./TrafficDemo").then((m) => ({ default: m.TrafficDemo })),
@@ -47,8 +47,83 @@ function App() {
     [modal, show] = useState(""),
     [status, message] = useState(""),
     [user, setUser] = useState(null),
-    [busy, working] = useState(false);
+    [busy, working] = useState(false),
+    [profileOpen, setProfileOpen] = useState(false),
+    [savingProfile, setSavingProfile] = useState(false),
+    [profileSaved, setProfileSaved] = useState(false),
+    [profile, setProfile] = useState(() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem("wayora_comm_profile_v1") || "null");
+        if (saved) return saved;
+      } catch {
+        /* ignore */
+      }
+      return {
+        fullName: "",
+        email: "",
+        gender: "Prefer not to say",
+        commuterTag: "Daily Commuter",
+      };
+    });
   const dialog = useRef(null);
+  const profileWrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setProfile((prev) => ({
+      ...prev,
+      fullName: prev.fullName || user.user_metadata?.full_name || user.email?.split("@")[0] || "",
+      email: user.email || prev.email || "",
+      gender: user.user_metadata?.gender || prev.gender || "Prefer not to say",
+      commuterTag: prev.commuterTag || user.user_metadata?.commuter_tag || "Daily Commuter",
+    }));
+  }, [user]);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onDocDown = (e) => {
+      if (profileWrapRef.current && !profileWrapRef.current.contains(e.target)) {
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [profileOpen]);
+
+  const profileDisplayName =
+    profile.fullName?.trim() ||
+    user?.user_metadata?.full_name ||
+    user?.email?.split("@")[0] ||
+    "Wayora Commuter";
+  const profileAvatar = user?.user_metadata?.avatar_url || user?.user_metadata?.picture || "";
+
+  async function saveTopProfile(e) {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const next = { ...profile, fullName: profileDisplayName, email: user?.email || profile.email };
+      setProfile(next);
+      localStorage.setItem("wayora_comm_profile_v1", JSON.stringify(next));
+      if (supabase && user) {
+        await supabase
+          .from("community_profiles")
+          .upsert({
+            user_id: user.id,
+            full_name: next.fullName,
+            email: next.email,
+            avatar_url: profileAvatar,
+            gender: next.gender,
+            commuter_tag: next.commuterTag,
+            updated_at: new Date().toISOString(),
+          })
+          .catch(() => {});
+      }
+      setProfileSaved(true);
+      setTimeout(() => setProfileSaved(false), 2200);
+    } finally {
+      setSavingProfile(false);
+    }
+  }
   useEffect(() => {
     const sub = supabase?.auth.onAuthStateChange((_, s) => setUser(s?.user));
     const onScroll = () =>
@@ -110,12 +185,92 @@ function App() {
             <NavLinks />
           </nav>
           <div className="actions">
-            <button className="login" onClick={() => show("Log in")}>
-              {user ? "Account" : "Log in"}
-            </button>
             <a className="primary compact" href="/explore">
               Explore WAYORA <ArrowUpRight />
             </a>
+            {user ? (
+              <div className="top-profile-wrap" ref={profileWrapRef}>
+                <button
+                  type="button"
+                  className="top-profile-pill"
+                  aria-expanded={profileOpen}
+                  onClick={() => setProfileOpen((v) => !v)}
+                >
+                  {profileAvatar ? (
+                    <img src={profileAvatar} alt={profileDisplayName} className="top-avatar" />
+                  ) : (
+                    <span className="top-avatar-fallback">{profileDisplayName[0]?.toUpperCase()}</span>
+                  )}
+                  <span className="top-pill-meta">
+                    <strong>{profileDisplayName}</strong>
+                    <small>{profile.commuterTag}</small>
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+                {profileOpen && (
+                  <form className="top-profile-popover" onSubmit={saveTopProfile}>
+                    <div className="top-pop-head">
+                      <div>
+                        <strong>{profileDisplayName}</strong>
+                        <small>{profile.email || user.email}</small>
+                      </div>
+                      <span className="top-verified-pill">
+                        <CheckCircle2 size={12} /> Google
+                      </span>
+                    </div>
+                    <label>
+                      Display Name
+                      <input
+                        type="text"
+                        value={profile.fullName}
+                        onChange={(e) => setProfile((p) => ({ ...p, fullName: e.target.value }))}
+                      />
+                    </label>
+                    <label>
+                      Safety Circle Tag (optional)
+                      <select
+                        value={profile.gender}
+                        onChange={(e) => setProfile((p) => ({ ...p, gender: e.target.value }))}
+                      >
+                        <option value="Prefer not to say">Prefer not to say</option>
+                        <option value="Woman">Woman</option>
+                        <option value="Man">Man</option>
+                        <option value="Non-binary">Non-binary</option>
+                      </select>
+                    </label>
+                    <label>
+                      Travel Style
+                      <select
+                        value={profile.commuterTag}
+                        onChange={(e) => setProfile((p) => ({ ...p, commuterTag: e.target.value }))}
+                      >
+                        <option value="Daily Commuter">Daily Commuter</option>
+                        <option value="Evening Walker">Evening Walker</option>
+                        <option value="Two-Wheeler Rider">Two-Wheeler Rider</option>
+                        <option value="Student">Student</option>
+                        <option value="Metro / BMTC Rider">Metro / BMTC Rider</option>
+                      </select>
+                    </label>
+                    <div className="top-pop-footer">
+                      <button type="submit" className="primary compact" disabled={savingProfile}>
+                        {savingProfile ? "Saving…" : profileSaved ? "Saved ✓" : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        className="top-signout-btn"
+                        onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
+                      >
+                        <LogOut size={13} /> Sign out
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <button className="login" onClick={() => show("Log in")}>
+                Log in
+              </button>
+            )}
             <button
               className="hamb"
               aria-label="Toggle navigation"
@@ -139,6 +294,8 @@ function App() {
         <React.Suspense fallback={<p>Loading community hub…</p>}>
           <CommunityHub
             user={user}
+            sharedProfile={profile}
+            onSharedProfileChange={setProfile}
             onSignIn={() => signWithGoogle("/community")}
           />
         </React.Suspense>

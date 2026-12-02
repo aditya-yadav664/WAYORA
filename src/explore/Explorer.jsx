@@ -1,5 +1,4 @@
 import { streetSections } from "./streetActivity";
-import { PlaceSuggestion } from "./PlaceSuggestion";
 import { Overview, PlaceList, km, metrics } from "./Overview";
 import { placeGroups } from "./discovery";
 import { browserCoordinate } from "./geometry";
@@ -2272,22 +2271,6 @@ export default function Explorer({ user, login }) {
               Google Places around route ↗
             </button>
           )}
-          <PlaceSuggestion
-            user={user}
-            login={login}
-            map={community}
-            active={suggesting && !!user}
-            start={() => {
-              setSuggesting(true);
-              community.mark(null);
-              community.pick(true);
-            }}
-            finish={() => {
-              setSuggesting(false);
-              community.mark(null);
-              community.pick(false);
-            }}
-          />
           <Community
             key={user?.id || "guest"}
             map={community}

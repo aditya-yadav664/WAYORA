@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from "react";
 import nearest from "@turf/nearest-point-on-line";
+import { Flag } from "lucide-react";
 import { supabase } from "../supabase";
+import { reverse } from "./api";
+import { classifyCommunityPost } from "./communityTagging";
+import { placeGroups } from "./discovery";
 export const categories = {
   lighting: "Streetlight not working",
   footpath: "Blocked footpath",
@@ -165,7 +169,9 @@ export function ReportInfo({ r, close }) {
   );
 }
 export function Community({ map, route, user, login }) {
-  const [form, show] = useState(false),
+  const [openPanel, setOpenPanel] = useState(false),
+    [reportKind, setReportKind] = useState("issue"),
+    [form, show] = useState(false),
     [confirmed, confirm] = useState(false),
     [message, note] = useState(""),
     [busy, work] = useState(false),
@@ -201,37 +207,112 @@ export function Community({ map, route, user, login }) {
       active = false;
     };
   }, [user?.id, map.revision]);
+  async function publishReportToCommunity({ user, coords, categoryLabel, bodyText }) {
+    let areaName = `Near ${coords[1].toFixed(3)}, ${coords[0].toFixed(3)}`;
+    try {
+      const rev = await reverse(coords);
+      const parts = String(rev || "")
+        .split(",")
+        .map((p) => p.trim())
+        .filter((p) => p && !/^(bengaluru|bangalore|karnataka|india|\d{6})$/i.test(p));
+      if (parts.length >= 2) areaName = `${parts[0]}, ${parts[1]}`;
+      else if (parts[0]) areaName = parts[0];
+    } catch {
+      /* keep coordinate fallback */
+    }
+    const authorName =
+      user?.user_metadata?.full_name ||
+      user?.email?.split("@")[0] ||
+      "Wayora Commuter";
+    const category = classifyCommunityPost(bodyText, "Route Advisory");
+    const postEntry = {
+      id: `report-${Date.now()}`,
+      userId: user?.id || "guest",
+      authorName,
+      authorGender:
+        user?.user_metadata?.gender && user.user_metadata.gender !== "Prefer not to say"
+          ? user.user_metadata.gender
+          : "",
+      areaName,
+      category,
+      body: `[${categoryLabel}] ${bodyText}`,
+      helpfulCount: 1,
+      replies: [],
+      createdAt: Date.now(),
+      fromStreetReport: true,
+    };
+    try {
+      const existing = JSON.parse(localStorage.getItem("wayora_comm_posts_v2") || "[]");
+      const next = [postEntry, ...(Array.isArray(existing) ? existing : [])].slice(0, 80);
+      localStorage.setItem("wayora_comm_posts_v2", JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+    if (supabase && user) {
+      supabase
+        .from("community_posts")
+        .insert({
+          user_id: user.id,
+          author_name: postEntry.authorName,
+          author_gender: postEntry.authorGender || "Commuter",
+          area_name: postEntry.areaName,
+          category: postEntry.category,
+          body: postEntry.body,
+          helpful_count: 1,
+        })
+        .catch(() => {});
+    }
+  }
+
   async function submit(e) {
     e.preventDefault();
     if (!confirmed || !map.draft || !user || busy) return;
     const target = e.currentTarget,
       f = new FormData(target);
+    const catKey = f.get("category");
+    const catLabel = categories[catKey] || "Street issue";
+    const desc = f.get("description").trim();
+    const coords = map.draft;
     work(true);
     try {
       const file = f.get("photo");
       let path = null;
       if (file?.size) {
-        const blob = await stripPhoto(file);
-        path = crypto.randomUUID() + ".jpg";
-        const u = await supabase.storage
-          .from(bucket)
-          .upload(path, blob, { contentType: "image/jpeg" });
-        if (u.error) throw u.error;
+        try {
+          const blob = await stripPhoto(file);
+          path = crypto.randomUUID() + ".jpg";
+          const u = await supabase.storage
+            .from(bucket)
+            .upload(path, blob, { contentType: "image/jpeg" });
+          if (u.error) path = null;
+        } catch {
+          path = null;
+        }
       }
-      const { error } = await supabase.from("street_reports").insert({
-        category: f.get("category"),
-        description: f.get("description").trim(),
-        longitude: map.draft[0],
-        latitude: map.draft[1],
-        photo_path: path,
+      if (supabase) {
+        const { error } = await supabase.from("street_reports").insert({
+          category: catKey,
+          description: desc,
+          longitude: coords[0],
+          latitude: coords[1],
+          photo_path: path,
+        });
+        if (error && !/schema cache|could not find the table/i.test(error.message || "")) {
+          throw error;
+        }
+      }
+      await publishReportToCommunity({
+        user,
+        coords,
+        categoryLabel: catLabel,
+        bodyText: desc,
       });
-      if (error) throw error;
       target.reset();
       map.mark(null);
       map.pick(false);
       show(false);
       map.refresh();
-      note("Submitted for moderation. Your report is pending review.");
+      note("Street report published and added to Community updates.");
     } catch (e) {
       note(e.message || "Submission failed. Try again.");
     } finally {
@@ -257,205 +338,315 @@ export function Community({ map, route, user, login }) {
       work(false);
     }
   }
-  const nearby = route
-    ? map.reports
-        .map((r) => ({
-          r,
-          snap: nearest(route.line, [r.longitude, r.latitude]).properties,
-        }))
-        .filter(({ snap }) => snap.dist <= 0.12)
-        .sort((a, b) => a.snap.location - b.snap.location)
-    : [];
+  async function submitMissingPlace(e) {
+    e.preventDefault();
+    if (!confirmed || !map.draft || busy) return;
+    const target = e.currentTarget;
+    const f = new FormData(target);
+    const placeName = f.get("name").trim();
+    const cat = f.get("category");
+    const notes = f.get("notes").trim();
+    const coords = map.draft;
+    work(true);
+    try {
+      if (supabase) {
+        const { error } = await supabase
+          .from("place_suggestions")
+          .insert({
+            name: placeName,
+            category: cat,
+            longitude: coords[0],
+            latitude: coords[1],
+            notes,
+          });
+        if (error && !/schema cache|could not find the table/i.test(error.message || "")) {
+          throw error;
+        }
+      }
+      await publishReportToCommunity({
+        user,
+        coords,
+        categoryLabel: "Missing place added",
+        bodyText: `${placeName}${notes ? ` — ${notes}` : ""}`,
+      });
+      target.reset();
+      show(false);
+      map.pick(false);
+      map.mark(null);
+      note("Establishment added and shared in Community updates.");
+    } catch {
+      note("Could not submit suggestion right now. Try again later.");
+    } finally {
+      work(false);
+    }
+  }
+
   return (
-    <details className="community-panel">
-      <summary>Community street observations</summary>
-      <label>
-        <input
-          type="checkbox"
-          checked={map.visible}
-          onChange={(e) => {
-            map.toggle(e.target.checked);
-            map.select(null);
-          }}
-        />
-        Verified reports on map
-      </label>
-      {map.error && <p>{map.error}</p>}
-      {route && (
-        <section>
-          <strong>Community observations along this route</strong>
-          {nearby.length ? (
-            nearby.map(({ r, snap }) => (
-              <button
-                key={r.id}
-                className="poi-entry"
-                onClick={() => map.select(r)}
-              >
-                {categories[r.category]} · {snap.location.toFixed(1)} km from
-                start · Verified · {new Date(r.created_at).toLocaleDateString()}
-              </button>
-            ))
-          ) : (
-            <p>
-              {map.error
-                ? "Report coverage unavailable."
-                : "No current verified observations within 120 m."}
-            </p>
-          )}
-        </section>
-      )}
+    <section className="report-street-card">
       <button
-        className="secondary"
+        type="button"
+        className="report-street-cta"
+        aria-expanded={openPanel}
         onClick={() => {
-          if (!user) {
-            login();
-            return;
+          const next = !openPanel;
+          setOpenPanel(next);
+          if (next) {
+            show(true);
+            map.pick(true);
+            map.select(null);
+            map.mark(null);
+            note("Click the point on the map to pin this location.");
+          } else {
+            show(false);
+            map.pick(false);
+            map.mark(null);
+            note("");
           }
-          show(true);
-          map.pick(true);
-          map.select(null);
-          map.mark(null);
-          note("Choose the affected point on the map.");
         }}
       >
-        Report a street condition
+        <Flag size={14} />
+        <span>Report a street condition</span>
       </button>
-      {form && user && (
-        <form onSubmit={submit}>
-          <label>
-            Category
-            <select name="category">
-              {Object.entries(categories).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Description
-            <textarea
-              name="description"
-              required
-              minLength={8}
-              maxLength={400}
-              placeholder="Describe the infrastructure issue. Leave out names and personal details."
-            />
-          </label>
-          <label>
-            Optional photo
-            <input
-              type="file"
-              name="photo"
-              accept="image/jpeg,image/png,image/webp"
-            />
-          </label>
-          <small>
-            Photograph the street feature. Avoid faces and number plates.
-          </small>
-          {map.draft && (
-            <label>
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => confirm(e.target.checked)}
-              />
-              Confirm location {map.draft.map((n) => n.toFixed(5)).join(", ")}
-            </label>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              confirm(false);
-              map.pick(true);
-            }}
-          >
-            Choose point on map
-          </button>
-          <button
-            className="primary"
-            disabled={!confirmed || map.picking || busy}
-          >
-            Submit for review
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              show(false);
-              map.pick(false);
-              map.mark(null);
-            }}
-          >
-            Cancel
-          </button>
-        </form>
-      )}
-      {mine.length > 0 && (
-        <details>
-          <summary>My report statuses</summary>
-          {mine.map((r) => (
-            <p key={r.id}>
-              {categories[r.category]} · {r.status.replace("_", " ")}
-            </p>
-          ))}
-        </details>
-      )}
-      {mod && (
-        <details onToggle={(e) => manage(e.currentTarget.open)}>
-          <summary>Moderator review</summary>
-          {moderating &&
-            queue
-              .filter((r) => ["verified", "pending_review"].includes(r.status))
-              .map((r) => (
-                <button
-                  key={r.id}
-                  className="poi-entry"
-                  onClick={() => {
-                    show(false);
-                    map.pick(false);
-                    review(r);
-                    approve(r.photo_approved);
-                    map.mark([r.longitude, r.latitude]);
-                  }}
-                >
-                  {categories[r.category]} · {r.status}
-                </button>
-              ))}
-          {reviewing && (
-            <section>
-              <p>{reviewing.description}</p>
-              <small>
-                Map point {reviewing.latitude}, {reviewing.longitude}
-              </small>
-              <Photo path={reviewing.photo_path} />
-              {reviewing.photo_path && (
-                <label>
+
+      {openPanel && (
+        <div className="report-street-drawer">
+          <div className="report-kind-tabs" role="tablist" aria-label="Report type">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={reportKind === "issue"}
+              onClick={() => setReportKind("issue")}
+            >
+              Street issue
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={reportKind === "place"}
+              onClick={() => setReportKind("place")}
+            >
+              Missing shop / place
+            </button>
+          </div>
+
+          {reportKind === "issue" ? (
+            <form onSubmit={submit}>
+              <label>
+                Category
+                <select name="category">
+                  {Object.entries(categories).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Description
+                <textarea
+                  name="description"
+                  required
+                  minLength={8}
+                  maxLength={400}
+                  placeholder="Describe the street issue (dark stretch, broken light, blocked path). No names or personal details."
+                />
+              </label>
+              <label>
+                Optional photo
+                <input
+                  type="file"
+                  name="photo"
+                  accept="image/jpeg,image/png,image/webp"
+                />
+              </label>
+              {map.draft && (
+                <label className="confirm-pin-check">
                   <input
                     type="checkbox"
-                    checked={photoOK}
-                    onChange={(e) => approve(e.target.checked)}
+                    checked={confirmed}
+                    onChange={(e) => confirm(e.target.checked)}
                   />
-                  Approve this photo for public display
+                  Confirm pin ({map.draft.map((n) => n.toFixed(4)).join(", ")})
                 </label>
               )}
-              {["verified", "resolved", "rejected"].map((status) => (
+              <div className="report-btn-row">
                 <button
-                  key={status}
-                  disabled={busy}
-                  onClick={() => decide(status)}
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    confirm(false);
+                    map.pick(true);
+                  }}
                 >
-                  {status === "verified"
-                    ? "Verify"
-                    : status === "resolved"
-                      ? "Resolve"
-                      : "Reject"}
+                  Choose point on map
                 </button>
-              ))}
-            </section>
+                {user ? (
+                  <button
+                    className="primary"
+                    disabled={!confirmed || map.picking || busy}
+                  >
+                    Submit report
+                  </button>
+                ) : (
+                  <button type="button" className="primary" onClick={login}>
+                    Log in to submit
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenPanel(false);
+                    show(false);
+                    map.pick(false);
+                    map.mark(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={submitMissingPlace}>
+              <label>
+                Establishment name
+                <input name="name" minLength={2} maxLength={120} required placeholder="e.g. Sri Lakshmi Medicals" />
+              </label>
+              <label>
+                Category
+                <select name="category">
+                  {placeGroups.map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Opening hours or notes
+                <input name="notes" maxLength={400} placeholder="e.g. Open till 11 PM daily" />
+              </label>
+              {map.draft && (
+                <label className="confirm-pin-check">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(e) => confirm(e.target.checked)}
+                  />
+                  Confirm pin ({map.draft.map((n) => n.toFixed(4)).join(", ")})
+                </label>
+              )}
+              <div className="report-btn-row">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    confirm(false);
+                    map.pick(true);
+                  }}
+                >
+                  Choose point on map
+                </button>
+                <button
+                  className="primary"
+                  disabled={!confirmed || map.picking || busy}
+                >
+                  Submit place
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenPanel(false);
+                    show(false);
+                    map.pick(false);
+                    map.mark(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           )}
-        </details>
+
+          <label className="pin-visibility-row">
+            <input
+              type="checkbox"
+              checked={map.visible}
+              onChange={(e) => {
+                map.toggle(e.target.checked);
+                map.select(null);
+              }}
+            />
+            Show verified reports on map
+          </label>
+
+          {mine.length > 0 && (
+            <details>
+              <summary>My report statuses ({mine.length})</summary>
+              {mine.map((r) => (
+                <p key={r.id}>
+                  {categories[r.category]} · {r.status.replace("_", " ")}
+                </p>
+              ))}
+            </details>
+          )}
+          {mod && (
+            <details onToggle={(e) => manage(e.currentTarget.open)}>
+              <summary>Moderator review</summary>
+              {moderating &&
+                queue
+                  .filter((r) => ["verified", "pending_review"].includes(r.status))
+                  .map((r) => (
+                    <button
+                      key={r.id}
+                      className="poi-entry"
+                      onClick={() => {
+                        show(false);
+                        map.pick(false);
+                        review(r);
+                        approve(r.photo_approved);
+                        map.mark([r.longitude, r.latitude]);
+                      }}
+                    >
+                      {categories[r.category]} · {r.status}
+                    </button>
+                  ))}
+              {reviewing && (
+                <section>
+                  <p>{reviewing.description}</p>
+                  <small>
+                    Map point {reviewing.latitude}, {reviewing.longitude}
+                  </small>
+                  <Photo path={reviewing.photo_path} />
+                  {reviewing.photo_path && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={photoOK}
+                        onChange={(e) => approve(e.target.checked)}
+                      />
+                      Approve this photo for public display
+                    </label>
+                  )}
+                  {["verified", "resolved", "rejected"].map((status) => (
+                    <button
+                      key={status}
+                      disabled={busy}
+                      onClick={() => decide(status)}
+                    >
+                      {status === "verified"
+                        ? "Verify"
+                        : status === "resolved"
+                          ? "Resolve"
+                          : "Reject"}
+                    </button>
+                  ))}
+                </section>
+              )}
+            </details>
+          )}
+          {message && <p role="status">{message}</p>}
+        </div>
       )}
-      <p role="status">{message}</p>
-    </details>
+    </section>
   );
 }
