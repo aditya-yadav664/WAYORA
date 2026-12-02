@@ -121,22 +121,24 @@ export function analyse(r, data, start) {
   const help = open.filter((p) =>
     ["clinic", "hospital", "support"].includes(p.group),
   );
+  const roadSteps =
+    Array.isArray(r.roadSteps) && r.roadSteps.length ? r.roadSteps : r.steps || [];
   const km = r.distance / 1000,
-    major = r.steps
+    major = roadSteps
       .filter(
         (s) =>
           rules.major.includes(s.road_class) && Number.isFinite(s.distance),
       )
       .reduce((n, s) => n + s.distance, 0);
-  const classifiedDistance = r.steps
+  const classifiedDistance = roadSteps
     .filter((s) => s.road_class && Number.isFinite(s.distance))
     .reduce((sum, s) => sum + s.distance, 0);
   const road =
-    classifiedDistance >= r.distance * 0.95 && r.distance > 0
-      ? Math.min(1, major / r.distance)
+    classifiedDistance >= r.distance * 0.90 && r.distance > 0
+      ? Math.min(1, major / classifiedDistance)
       : null;
-  const turns = r.steps.some((s) => s.instruction?.type)
-    ? r.steps.filter((s) =>
+  const turns = roadSteps.some((s) => s.instruction?.type)
+    ? roadSteps.filter((s) =>
         /^(?:Slight|Sharp|Uturn|Ramp|Exit|Stay)?(?:Right|Left)$|^RoundaboutEnter$/i.test(
           s.instruction?.type || "",
         ),
@@ -183,6 +185,24 @@ export function analyse(r, data, start) {
     raw = available.reduce((n, c) => n + c.value, 0),
     possible = available.reduce((n, c) => n + c.max, 0);
   measure("scoring ms", performance.now() - started);
+  const score =
+    possible === maxPoints && maxPoints > 0 ? Math.round((raw / maxPoints) * 100) : null;
+  const estimatedScore =
+    score !== null
+      ? score
+      : possible > 0
+        ? Math.round((raw / possible) * 100)
+        : null;
+  const scoreCoveragePct =
+    maxPoints > 0 ? Math.round((possible / maxPoints) * 100) : 0;
+  const scoreBand =
+    estimatedScore === null
+      ? "Limited data"
+      : estimatedScore >= 70
+        ? "High activity"
+        : estimatedScore >= 50
+          ? "Moderate activity"
+          : "Quiet stretches";
   return {
     ...r,
     analysisVersion: "osm-activity-v3-google",
@@ -205,7 +225,10 @@ export function analyse(r, data, start) {
     maxPoints,
     raw,
     possible,
-    score: possible === maxPoints && maxPoints > 0 ? Math.round((raw / maxPoints) * 100) : null,
+    score,
+    estimatedScore,
+    scoreCoveragePct,
+    scoreBand,
     ...{ issues: data.issues, failed: data.failed },
   };
 }

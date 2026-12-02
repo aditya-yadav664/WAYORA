@@ -179,6 +179,7 @@ export default function Atlas({
             "chosen",
             "transit-metro",
             "transit-walk",
+            "transit-stops",
             "places",
             "footprints",
             "segment",
@@ -251,6 +252,17 @@ export default function Atlas({
             },
           });
           map.addLayer({
+            id: "transit-metro-casing",
+            type: "line",
+            source: "transit-metro",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": "#091114",
+              "line-width": 10,
+              "line-opacity": 0.9,
+            },
+          });
+          map.addLayer({
             id: "transit-metro-line",
             type: "line",
             source: "transit-metro",
@@ -262,15 +274,55 @@ export default function Atlas({
             },
           });
           map.addLayer({
+            id: "transit-walk-casing",
+            type: "line",
+            source: "transit-walk",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": "#081216",
+              "line-width": 7,
+              "line-opacity": 0.72,
+            },
+          });
+          map.addLayer({
             id: "transit-walk-line",
             type: "line",
             source: "transit-walk",
             layout: { "line-cap": "round", "line-join": "round" },
             paint: {
               "line-color": "#7dd3fc",
-              "line-width": 4.5,
-              "line-dasharray": [0.15, 1.85],
-              "line-opacity": 0.96,
+              "line-width": 4.2,
+              "line-dasharray": [0.22, 1.75],
+              "line-opacity": 0.98,
+            },
+          });
+          map.addLayer({
+            id: "transit-stop-dots",
+            type: "circle",
+            source: "transit-stops",
+            paint: {
+              "circle-radius": 6.5,
+              "circle-color": ["coalesce", ["get", "color"], "#c5f36a"],
+              "circle-stroke-width": 2.2,
+              "circle-stroke-color": "#0a1417",
+            },
+          });
+          map.addLayer({
+            id: "transit-stop-labels",
+            type: "symbol",
+            source: "transit-stops",
+            minzoom: 11,
+            layout: {
+              "text-field": ["get", "label"],
+              "text-size": 11,
+              "text-offset": [0, 1.35],
+              "text-anchor": "top",
+              "text-optional": true,
+            },
+            paint: {
+              "text-color": "#f1f9ee",
+              "text-halo-color": "#0c1618",
+              "text-halo-width": 1.8,
             },
           });
           map.addLayer({
@@ -702,9 +754,9 @@ export default function Atlas({
                 layout: { "line-cap": "round", "line-join": "round" },
                 paint: {
                   "line-color": ["get", "color"],
-                  "line-width": 7,
-                  "line-opacity": 0.92,
-                  "line-offset": 7,
+                  "line-width": 4,
+                  "line-opacity": 0.6,
+                  "line-offset": 8,
                 },
               },
               "points",
@@ -866,6 +918,8 @@ export default function Atlas({
     m.easeTo({ center: community.draft });
     return () => marker.remove();
   }, [ready, community.draft]);
+  const r = routes.find((x) => x.id === selected);
+  latest.current.route = r;
   useEffect(() => {
     selectActivity(null);
     popup.current?.remove();
@@ -873,7 +927,7 @@ export default function Atlas({
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    const rows = new Map(pulse.rows.map((r) => [r.segment, r]));
+    const rows = new Map(pulse.rows.map((row) => [row.segment, row]));
     const typicalColors = {
       "Incomplete information": "#697988",
       "Quiet stretch (no open shops)": "#ef4444",
@@ -881,13 +935,14 @@ export default function Atlas({
       "Moderate listed business activity": "#38bdf8",
       "More listed business activity": "#39e75f",
     };
+    const suppressForTransit = Boolean(r?.transitSegments?.length);
     for (const [mode, id] of [
       ["live", "live-pulse"],
       ["typical", "typical-activity"],
     ]) {
       map.getSource(id)?.setData(
         fc(
-          activityMode !== mode
+          activityMode !== mode || suppressForTransit
             ? []
             : sections.map((section) => {
                 const row = rows.get(section.key);
@@ -906,9 +961,7 @@ export default function Atlas({
         ),
       );
     }
-  }, [activityMode, sections, pulse.rows, ready]);
-  const r = routes.find((x) => x.id === selected);
-  latest.current.route = r;
+  }, [activityMode, sections, pulse.rows, ready, r?.transitSegments?.length]);
   useEffect(() => {
     livePopup.current?.remove();
     livePopup.current = null;
@@ -1039,6 +1092,46 @@ export default function Atlas({
           : [],
       ),
     );
+    const transitStopFeatures = [];
+    if (hasTransitSegs && r?.busMeta) {
+      const bm = r.busMeta;
+      if (bm.boardStop?.coords) {
+        transitStopFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: bm.boardStop.coords },
+          properties: { label: `Board: ${bm.boardStop.name}`, color: "#c5f36a" },
+        });
+      }
+      if (bm.transferStop?.coords) {
+        transitStopFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: bm.transferStop.coords },
+          properties: { label: `Change (${bm.transferStop.routeNo2}): ${bm.transferStop.name}`, color: "#fbbf24" },
+        });
+      }
+      if (bm.metroStationA?.coords) {
+        transitStopFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: bm.metroStationA.coords },
+          properties: { label: `Metro: ${bm.metroStationA.name}`, color: "#c084fc" },
+        });
+      }
+      if (bm.metroStationB?.coords) {
+        transitStopFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: bm.metroStationB.coords },
+          properties: { label: `Metro Exit: ${bm.metroStationB.name}`, color: "#c084fc" },
+        });
+      }
+      if (bm.alightStop?.coords) {
+        transitStopFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: bm.alightStop.coords },
+          properties: { label: `Alight: ${bm.alightStop.name}`, color: "#38bdf8" },
+        });
+      }
+    }
+    m.getSource("transit-stops")?.setData(fc(transitStopFeatures));
     m.getSource("transit-metro")?.setData(
       fc(
         hasTransitSegs
@@ -1484,6 +1577,24 @@ export default function Atlas({
             user={user}
             login={login}
           />
+          {r && (
+            <div className="map-route-legend" aria-label="Route legend">
+              {r.transitSegments?.length > 0 ? (
+                <>
+                  <span><i className="dotted" /> Walk</span>
+                  <span><i style={{ background: "#c5f36a" }} /> Bus</span>
+                  {r.transitSegments.some((s) => s.kind === "metro") && (
+                    <span><i style={{ background: "#c084fc" }} /> Metro</span>
+                  )}
+                </>
+              ) : (
+                <span><i style={{ background: "#c5f36a" }} /> Chosen route</span>
+              )}
+              {alternatives && routes.length > 1 && (
+                <span><i style={{ background: "#ed938a" }} /> Alt route</span>
+              )}
+            </div>
+          )}
           <div className="map-quick-toggles" role="group" aria-label="Live map overlays">
             {onToggleTraffic && (
               <button

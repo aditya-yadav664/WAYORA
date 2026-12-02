@@ -379,32 +379,34 @@ export function traceMetroPath(stations = [], stationA, stationB) {
 }
 
 /**
- * Finds the best Namma Metro station pair connecting `from` and `to` along with
- * schedule status at `passMillis`.
+ * Finds the top Namma Metro station pairs connecting `from` and `to` (distinct
+ * origin stations so feeder bus planners can compare nearby hubs like Indiranagar
+ * vs Baiyappanahalli) along with schedule status at `passMillis`.
  */
-export async function findMetroCorridor(from, to, passMillis = Date.now()) {
-  if (!Array.isArray(from) || !Array.isArray(to)) return null;
+export async function findMetroCorridors(from, to, passMillis = Date.now(), limit = 4) {
+  if (!Array.isArray(from) || !Array.isArray(to)) return [];
   const stations = await loadMetroStations();
-  if (!stations.length) return null;
+  if (!stations.length) return [];
 
   const nearestFrom = [...stations]
     .map((s) => ({ s, distM: approxMetres(from, s.coords) }))
     .sort((a, b) => a.distM - b.distM)
-    .slice(0, 3);
+    .slice(0, 5);
   const nearestTo = [...stations]
     .map((s) => ({ s, distM: approxMetres(to, s.coords) }))
     .sort((a, b) => a.distM - b.distM)
     .slice(0, 3);
 
-  let best = null;
+  const byOriginStation = new Map();
   for (const a of nearestFrom) {
     for (const b of nearestTo) {
       if (a.s.name === b.s.name) continue;
       const path = traceMetroPath(stations, a.s, b.s);
       if (!path || path.distanceM < 850) continue;
       const score = a.distM + b.distM + path.distanceM * 0.45;
-      if (!best || score < best.score) {
-        best = {
+      const prev = byOriginStation.get(a.s.name);
+      if (!prev || score < prev.score) {
+        byOriginStation.set(a.s.name, {
           stationA: a.s,
           stationB: b.s,
           walkFromOriginM: Math.round(a.distM),
@@ -412,9 +414,19 @@ export async function findMetroCorridor(from, to, passMillis = Date.now()) {
           path,
           schedule: evaluateMetroSchedule(a.s, passMillis),
           score,
-        };
+        });
       }
     }
   }
-  return best;
+  return [...byOriginStation.values()]
+    .sort((a, b) => a.score - b.score)
+    .slice(0, limit);
+}
+
+/**
+ * Finds the closest Namma Metro station pair connecting `from` and `to`.
+ */
+export async function findMetroCorridor(from, to, passMillis = Date.now()) {
+  const corridors = await findMetroCorridors(from, to, passMillis, 1);
+  return corridors[0] || null;
 }

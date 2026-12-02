@@ -478,7 +478,7 @@ export async function planBmtcBusRoutes({
     loadStopsInBbox(to[0] - padDeg, to[1] - padDeg, to[0] + padDeg, to[1] + padDeg, 16, signal),
   ]);
 
-  const origStops = origRows
+  const allOrigStops = origRows
     .map((r) => ({
       stopId: r[0],
       name: r[1],
@@ -487,10 +487,12 @@ export async function planBmtcBusRoutes({
       walkM: Math.round(approxMetres(from, [r[2], r[3]])),
     }))
     .filter((s) => s.walkM <= maxWalkM)
-    .sort((a, b) => a.walkM - b.walkM)
-    .slice(0, 22);
+    .sort((a, b) => a.walkM - b.walkM);
 
-  const destStops = destRows
+  const nearbyOrig = allOrigStops.filter((s) => s.walkM <= 580);
+  const origStops = (nearbyOrig.length >= 2 ? nearbyOrig : allOrigStops).slice(0, 22);
+
+  const allDestStops = destRows
     .map((r) => ({
       stopId: r[0],
       name: r[1],
@@ -499,8 +501,16 @@ export async function planBmtcBusRoutes({
       walkM: Math.round(approxMetres(to, [r[2], r[3]])),
     }))
     .filter((s) => s.walkM <= maxWalkM)
-    .sort((a, b) => a.walkM - b.walkM)
-    .slice(0, 22);
+    .sort((a, b) => a.walkM - b.walkM);
+
+  const nearbyDest = allDestStops.filter((s) => s.walkM <= 620);
+  const destStops = (nearbyDest.length >= 2 ? nearbyDest : allDestStops).slice(0, 22);
+
+  const walkPenaltyScore = (wOrig, wDest) =>
+    wOrig / 45 +
+    wDest / 55 +
+    (wOrig > 420 ? (wOrig - 420) / 16 : 0) +
+    (wDest > 500 ? (wDest - 500) / 24 : 0);
 
   if (!origStops.length || !destStops.length) return [];
 
@@ -528,7 +538,11 @@ export async function planBmtcBusRoutes({
         if (!trip) continue;
 
         const walkMin = Math.round((os.walkM + ds.walkM) / (1.35 * 60));
-        const score = walkMin + Math.min(25, trip.waitMin) + trip.rideMin + (trip.activeNow ? 0 : 120);
+        const score =
+          walkPenaltyScore(os.walkM, ds.walkM) +
+          Math.min(20, trip.waitMin) * 0.45 +
+          trip.rideMin * 0.65 +
+          (trip.activeNow ? 0 : 120);
         const prev = bestByRouteNo.get(routeNo);
         if (!prev || score < prev._score) {
           bestByRouteNo.set(routeNo, {
@@ -605,7 +619,11 @@ export async function planBmtcBusRoutes({
                 8,
                 walkMin + trip1.waitMin + trip1.rideMin + trip2.waitMin + trip2.rideMin,
               );
-              const score = totalMin + (trip1.activeNow ? 10 : 130);
+              const score =
+                walkPenaltyScore(os.walkM, ds.walkM) +
+                (trip1.waitMin + trip2.waitMin) * 0.45 +
+                (trip1.rideMin + trip2.rideMin) * 0.65 +
+                (trip1.activeNow ? 10 : 130);
               const sigKey = `${r1}>${r2}`;
               const prev = bestTransfers.get(sigKey);
               if (!prev || score < prev._score) {

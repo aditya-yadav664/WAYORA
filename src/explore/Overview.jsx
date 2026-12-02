@@ -77,7 +77,16 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
   const comparesRoads =
     comparison?.road != null && r.road != null && r.road > comparison.road;
   const score = r.score,
-    radial = score ?? 0;
+    displayScore = score ?? r.estimatedScore ?? null,
+    radial = displayScore ?? 0,
+    gaugeColor =
+      displayScore === null
+        ? "#64748b"
+        : displayScore >= 70
+          ? "#c5f36a"
+          : displayScore >= 50
+            ? "#f59e0b"
+            : "#ef4444";
   const summaries = [
     `${r.activity} retrieved everyday places listed open · ${closed} places listed closed overall · ${missing} missing schedules.`,
     r.road === null
@@ -126,14 +135,54 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
               r="17"
               pathLength="100"
               strokeDasharray={radial + " 100"}
+              style={{ stroke: gaugeColor }}
             />
           </svg>
           <b>
-            {score ?? "—"}
-            <small>{score === null ? "Partial" : "/100"}</small>
+            {score !== null ? score : displayScore !== null ? `~${displayScore}` : "—"}
+            <small>
+              {score === null
+                ? r.scoreCoveragePct
+                  ? `${r.scoreCoveragePct}% data`
+                  : "Partial"
+                : "/100"}
+            </small>
           </b>
         </div>
       </div>
+      {r.scoreBand && (
+        <div className="overview-tier-pill" data-band={displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low"}>
+          {r.scoreBand} · {r.raw.toFixed(1)} / {r.possible || 0} assessed pts ({r.maxPoints || 90} max)
+        </div>
+      )}
+      {Array.isArray(r.components) && r.components.some((c) => c.max > 0) && (
+        <div className="factor-bars" aria-label="Score factor breakdown">
+          {r.components
+            .filter((c) => c.max > 0)
+            .map((c, idx) => {
+              const shortLabel =
+                factors[r.components.indexOf(c)]?.[0] || c.name;
+              const pct = c.value === null ? 0 : Math.round((c.value / c.max) * 100);
+              return (
+                <div className="factor-bar-row" key={c.name || idx}>
+                  <span title={c.name}>{shortLabel}</span>
+                  <div className="factor-bar-track">
+                    <div
+                      className="factor-bar-fill"
+                      style={{
+                        width: `${pct}%`,
+                        background: c.value === null ? "#475569" : pct >= 70 ? "#c5f36a" : pct >= 45 ? "#38bdf8" : "#f59e0b",
+                      }}
+                    />
+                  </div>
+                  <small>
+                    {c.value === null ? "N/A" : `${c.value.toFixed(1)}/${c.max}`}
+                  </small>
+                </div>
+              );
+            })}
+        </div>
+      )}
       <small>
         Route Activity Estimate. An estimate based on available street-level
         activity indicators. It is not a personal-safety rating or a guarantee.

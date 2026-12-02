@@ -1757,18 +1757,25 @@ export default function Explorer({ user, login }) {
         {routes.map((x, i) => {
           const m = metrics(x).values;
           const isFastest = x.time === Math.min(...routes.map((y) => y.time));
+          const displayScore =
+            x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
           const isTopActivity =
             routes.length > 1 &&
-            (x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100)) ===
+            displayScore ===
               Math.max(
                 ...routes.map(
-                  (y) => y.score ?? Math.round((y.raw / (y.maxPoints || 90)) * 100),
+                  (y) =>
+                    y.score ??
+                    y.estimatedScore ??
+                    Math.round((y.raw / (y.maxPoints || 90)) * 100),
                 ),
               );
+          const scoreBandAttr =
+            displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
           const scoreLabel =
             x.score === null
-              ? `${Math.round((x.raw / 90) * 100)}–${Math.ceil(((x.raw + 90 - x.possible) / 90) * 100)}/100`
-              : `${x.score}/100`;
+              ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
+              : `${x.score}/100 · ${x.scoreBand || "Score"}`;
           return (
             <button
               className="route-card"
@@ -1786,14 +1793,12 @@ export default function Explorer({ user, login }) {
                   Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)}{" "}
                   min
                 </strong>
-                <span className="route-score-pill">
+                <span className="route-score-pill" data-band={scoreBandAttr}>
                   {x.scoringPending
                     ? x.places.length > 0
-                      ? `Scoring… (${scoreLabel})`
+                      ? `Scoring… (~${displayScore})`
                       : "Scoring…"
-                    : x.score === null
-                      ? `Partial ${scoreLabel}`
-                      : scoreLabel}
+                    : scoreLabel}
                 </span>
               </div>
               <div className="route-badges">
@@ -1841,9 +1846,17 @@ export default function Explorer({ user, login }) {
               )}
               <span>{x.known.length}/{x.places.length} known hours</span>
               <span className="route-comparison">
-                {m[0]} open shops · {m[1]} major roads
+                {x.busMeta ? (
+                  <>
+                    Wait {x.busMeta.waitMin ?? 0}m · Ride {x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m · {m[0]} open shops
+                  </>
+                ) : (
+                  <>
+                    {m[0]} open shops · {m[1]} major roads
+                  </>
+                )}
                 <br />
-                {m[3]} gap · {m[4]} turns
+                {m[3]} gap · {m[4] === "Unknown" && x.busMeta ? `${x.places.length} places nearby` : `${m[4]} turns`}
               </span>
               <meter
                 aria-label="Travel time relative to longest option"

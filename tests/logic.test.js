@@ -995,3 +995,64 @@ test("traceMetroPath builds direct and Majestic-interchange Namma Metro paths cl
   assert.deepEqual(xfer.linesUsed, ["Purple Line", "Green Line"]);
   assert.ok(xfer.coords.length >= 8);
 });
+
+test("planBmtcBusRoutes prioritizes nearest boarding stop and analyse() uses roadSteps & score bands", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { planBmtcBusRoutes } = await import("../src/explore/busSchedule.js");
+
+  // Transit candidate with synthetic UI steps + detailed roadSteps for scoring
+  const transitAnalysed = analyse(
+    {
+      mode: "bus",
+      distance: 1000,
+      time: 600,
+      steps: [{ distance: 1000, time: 600, instruction: { text: "Board BMTC Bus" } }],
+      roadSteps: [
+        { distance: 800, time: 400, road_class: "primary", instruction: { type: "Right" } },
+        { distance: 200, time: 200, road_class: "residential", instruction: { type: "Continue" } },
+      ],
+    },
+    {
+      places: [
+        { id: "s1", group: "activity", progress: 0.3, coords: [77.6, 12.97], p: { opening_hours: "24/7" } },
+      ],
+      issues: [],
+    },
+    Date.parse("2026-12-02T19:00:00+05:30"),
+  );
+  assert.equal(transitAnalysed.road, 0.8);
+  assert.equal(transitAnalysed.turns, 1);
+  assert.ok(Number.isFinite(transitAnalysed.estimatedScore));
+  assert.ok(transitAnalysed.scoreCoveragePct > 50 && transitAnalysed.scoreCoveragePct < 100);
+  assert.ok(["High activity", "Moderate activity", "Quiet stretches"].includes(transitAnalysed.scoreBand));
+
+  // Verify GM Palya -> SV Road Metro prioritizes nearby Malleshpalya/Byrasandra (<550m), never 922m Bagmane
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  globalThis.window = {};
+  globalThis.fetch = async (url) => {
+    const clean = String(url).replace(/^\/+/, "");
+    const raw = await fs.readFile(path.join(process.cwd(), "public", clean), "utf8");
+    return new Response(raw, { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const passAt7Pm = Date.parse("2026-12-02T19:00:00+05:30");
+    const feeders = await planBmtcBusRoutes({
+      from: [77.672132, 12.976735],
+      to: [77.6448, 12.9859], // SV Road Metro
+      passMillis: passAt7Pm,
+      maxWalkM: 1000,
+      limit: 3,
+    });
+    assert.ok(feeders.length >= 1);
+    assert.ok(
+      feeders[0].walkToBoardM <= 550,
+      `Expected nearest boarding stop <=550m, got ${feeders[0].boardStop.name} at ${feeders[0].walkToBoardM}m`,
+    );
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    globalThis.fetch = origFetch;
+  }
+});

@@ -652,3 +652,107 @@
   flex: 1 0 57px;
   scroll-snap-align: start;
 }
+.route-score-pill[data-band="high"] {
+  background: rgba(197, 243, 106, 0.16);
+  color: #cdf58b;
+  border-color: rgba(197, 243, 106, 0.45);
+}
+.route-score-pill[data-band="mid"] {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.route-score-pill[data-band="low"] {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.overview-tier-pill {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  margin-bottom: 8px;
+  background: #1d2f30;
+  color: #d8f7b8;
+  border: 1px solid #3c5d54;
+}
+.overview-tier-pill[data-band="mid"] {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.overview-tier-pill[data-band="low"] {
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.factor-bars {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 10px;
+}
+.factor-bar-row {
+  display: grid;
+  grid-template-columns: 102px 1fr 48px;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+}
+.factor-bar-row span {
+  color: #cddbd4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.factor-bar-row small {
+  text-align: right;
+  color: #9dc5ba;
+}
+.factor-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #233436;
+  overflow: hidden;
+}
+.factor-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.map-route-legend {
+  position: absolute;
+  bottom: 80px;
+  left: 12px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  background: rgba(14, 24, 27, 0.92);
+  border: 1px solid #41645c;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: #e6f4df;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.map-route-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.map-route-legend i {
+  display: inline-block;
+  width: 16px;
+  height: 3px;
+  border-radius: 2px;
+}
+.map-route-legend i.dotted {
+  background: repeating-linear-gradient(
+    90deg,
+    #7dd3fc 0 4px,
+    transparent 4px 8px
+  );
+  height: 3px;
+}

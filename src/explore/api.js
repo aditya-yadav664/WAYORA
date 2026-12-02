@@ -7,7 +7,7 @@ import {
   mergeCatalogPlaces,
 } from "./supabaseCatalog.js";
 import { fetchLocalOvertureInBbox, searchLocalOverturePlaces } from "./overtureTiles.js";
-import { findMetroCorridor, searchLocalMetroStations } from "./metroSearch.js";
+import { findMetroCorridor, findMetroCorridors, searchLocalMetroStations } from "./metroSearch.js";
 import { findNearbyBusSchedules, planBmtcBusRoutes } from "./busSchedule.js";
 import {
   fetchGooglePlaceCoords,
@@ -321,15 +321,27 @@ async function fetchCandidateRoute(waypoints, id, mode, type, signal) {
   };
 }
 
-async function safeSegmentCoords(a, b, mode, signal) {
-  if (!validCoordinate(a) || !validCoordinate(b)) return [a, b].filter(validCoordinate);
-  if (distM(a, b) < 25) return [a, b];
+async function safeSegmentLeg(a, b, mode, signal) {
+  if (!validCoordinate(a) || !validCoordinate(b)) {
+    const clean = [a, b].filter(validCoordinate);
+    return { coords: clean, steps: [] };
+  }
+  const d = distM(a, b);
+  const fallbackStep = {
+    distance: d,
+    time: Math.round(d / (mode === "walk" ? 1.35 : 6.0)),
+    road_class: "residential",
+    instruction: { type: "Continue" },
+  };
+  if (d < 25) return { coords: [a, b], steps: [fallbackStep] };
   try {
     const leg = await fetchCandidateRoute([a, b], `seg_${mode}`, mode, "balanced", signal);
-    return leg?.line?.coordinates?.length >= 2 ? leg.line.coordinates : [a, b];
+    return leg?.line?.coordinates?.length >= 2
+      ? { coords: leg.line.coordinates, steps: leg.steps || [fallbackStep] }
+      : { coords: [a, b], steps: [fallbackStep] };
   } catch (err) {
     if (signal?.aborted) throw err;
-    return [a, b];
+    return { coords: [a, b], steps: [fallbackStep] };
   }
 }
 
@@ -352,11 +364,13 @@ async function buildBusCandidate(plan, from, to, signal) {
     ? [plan.boardStop.coords, plan.transferStop.coords, plan.alightStop.coords]
     : [plan.boardStop.coords, plan.alightStop.coords];
 
-  const [w1Coords, busBase, w2Coords] = await Promise.all([
-    safeSegmentCoords(from, plan.boardStop.coords, "walk", signal),
+  const [w1Leg, busBase, w2Leg] = await Promise.all([
+    safeSegmentLeg(from, plan.boardStop.coords, "walk", signal),
     fetchCandidateRoute(busWaypoints, plan.id, "drive", "balanced", signal),
-    safeSegmentCoords(plan.alightStop.coords, to, "walk", signal),
+    safeSegmentLeg(plan.alightStop.coords, to, "walk", signal),
   ]);
+  const w1Coords = w1Leg.coords;
+  const w2Coords = w2Leg.coords;
 
   const transitSegments = [
     ...(w1Coords.length >= 2 ? [{ kind: "walk", coordinates: w1Coords }] : []),
@@ -364,6 +378,7 @@ async function buildBusCandidate(plan, from, to, signal) {
     ...(w2Coords.length >= 2 ? [{ kind: "walk", coordinates: w2Coords }] : []),
   ];
   const { line, km, distance } = stitchSegments(transitSegments);
+  const roadSteps = [...w1Leg.steps, ...(busBase.steps || []), ...w2Leg.steps];
 
   const busLabel = plan.routeNos.join(" → ");
   const transitSteps = [
@@ -420,19 +435,21 @@ async function buildBusCandidate(plan, from, to, signal) {
     distance,
     time: Math.max(60, Math.round((plan.estTotalMin || 10) * 60)),
     steps: transitSteps,
+    roadSteps,
     transitSegments,
     busMeta: plan,
   };
 }
 
 async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, signal) {
-  if (directDistM <= 900) {
-    const coords = await safeSegmentCoords(startPt, endPt, "walk", signal);
+  if (directDistM <= 850) {
+    const leg = await safeSegmentLeg(startPt, endPt, "walk", signal);
     return {
       kind: "walk",
       walkM: Math.round(directDistM),
       totalMin: Math.max(1, Math.round(directDistM / (1.35 * 60))),
-      segments: [{ kind: "walk", coordinates: coords }],
+      segments: [{ kind: "walk", coordinates: leg.coords }],
+      roadSteps: leg.steps,
       busPlan: null,
     };
   }
@@ -452,28 +469,26 @@ async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, si
         walkM: busPlan.totalWalkM || 0,
         totalMin: busPlan.estTotalMin || 10,
         segments: built.transitSegments,
+        roadSteps: built.roadSteps || [],
         busPlan,
       };
     }
   }
   if (directDistM <= 2400) {
-    const coords = await safeSegmentCoords(startPt, endPt, "walk", signal);
+    const leg = await safeSegmentLeg(startPt, endPt, "walk", signal);
     return {
       kind: "walk",
       walkM: Math.round(directDistM),
       totalMin: Math.max(2, Math.round(directDistM / (1.35 * 60))),
-      segments: [{ kind: "walk", coordinates: coords }],
+      segments: [{ kind: "walk", coordinates: leg.coords }],
+      roadSteps: leg.steps,
       busPlan: null,
     };
   }
   return null;
 }
 
-async function planMetroTransitCandidate(from, to, passMillis, signal) {
-  if (distM(from, to) < 1800) return null;
-  const corridor = await findMetroCorridor(from, to, passMillis);
-  if (!corridor) return null;
-
+async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) {
   const access = await resolveAccessOrEgress(
     from,
     corridor.stationA.coords,
@@ -504,6 +519,17 @@ async function planMetroTransitCandidate(from, to, passMillis, signal) {
   ];
   const { line, km, distance } = stitchSegments(transitSegments);
   if (km <= 0) return null;
+
+  const roadSteps = [
+    ...(access.roadSteps || []),
+    {
+      distance: corridor.path.distanceM,
+      time: corridor.path.rideMin * 60,
+      road_class: "primary",
+      instruction: { type: "Continue" },
+    },
+    ...(egress.roadSteps || []),
+  ];
 
   const routeNos = [];
   if (access.busPlan) routeNos.push(...access.busPlan.routeNos);
@@ -551,46 +577,70 @@ async function planMetroTransitCandidate(from, to, passMillis, signal) {
 
   const totalMin = access.totalMin + 3 + corridor.path.rideMin + egress.totalMin;
   const totalWalkM = access.walkM + egress.walkM;
+  const walkScorePenalty = totalWalkM / 38 + Math.max(0, totalWalkM - 900) / 16;
+  const rankScore = totalMin + walkScorePenalty;
 
   return {
-    id: `transit-metro-${corridor.stationA.name.toLowerCase().replace(/\W+/g, "_")}-${corridor.stationB.name.toLowerCase().replace(/\W+/g, "_")}`,
-    mode: "bus",
-    line,
-    sourceGeometry: line,
-    km,
-    distance,
-    time: Math.max(180, totalMin * 60),
-    steps,
-    transitSegments,
-    busMeta: {
-      kind: "metro-combo",
-      isMetroCombo: true,
-      source: "BMTC + Namma Metro",
-      routeNos,
-      headsign: `${corridor.stationA.name} → ${corridor.stationB.name}`,
-      boardStop: {
-        name: access.busPlan
-          ? `${access.busPlan.boardStop.name} (Bus ${access.busPlan.routeNos[0]})`
-          : `${corridor.stationA.name} Metro`,
-        walkM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
+    _rankScore: rankScore,
+    candidate: {
+      id: `transit-metro-${corridor.stationA.name.toLowerCase().replace(/\W+/g, "_")}-${corridor.stationB.name.toLowerCase().replace(/\W+/g, "_")}`,
+      mode: "bus",
+      line,
+      sourceGeometry: line,
+      km,
+      distance,
+      time: Math.max(180, totalMin * 60),
+      steps,
+      roadSteps,
+      transitSegments,
+      busMeta: {
+        kind: "metro-combo",
+        isMetroCombo: true,
+        source: "BMTC + Namma Metro",
+        routeNos,
+        headsign: `${corridor.stationA.name} → ${corridor.stationB.name}`,
+        boardStop: {
+          name: access.busPlan
+            ? `${access.busPlan.boardStop.name} (Bus ${access.busPlan.routeNos[0]})`
+            : `${corridor.stationA.name} Metro`,
+          coords: access.busPlan?.boardStop?.coords || corridor.stationA.coords,
+          walkM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
+        },
+        alightStop: {
+          name: egress.busPlan
+            ? `${egress.busPlan.alightStop.name} (Bus ${egress.busPlan.routeNos[0]})`
+            : `${corridor.stationB.name} Metro`,
+          coords: egress.busPlan?.alightStop?.coords || corridor.stationB.coords,
+          walkM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
+        },
+        metroStationA: corridor.stationA,
+        metroStationB: corridor.stationB,
+        metroSummary: `${corridor.stationA.name} → ${corridor.stationB.name} (${corridor.path.stopCount} stops)`,
+        departureIst: access.busPlan?.departureIst || corridor.schedule?.todayFirst || "",
+        waitMin: 3,
+        rideMin: corridor.path.rideMin,
+        walkToBoardM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
+        walkFromAlightM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
+        totalWalkM,
+        estTotalMin: totalMin,
+        activeNow: corridor.schedule?.activeAtPass ?? true,
       },
-      alightStop: {
-        name: egress.busPlan
-          ? `${egress.busPlan.alightStop.name} (Bus ${egress.busPlan.routeNos[0]})`
-          : `${corridor.stationB.name} Metro`,
-        walkM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
-      },
-      metroSummary: `${corridor.stationA.name} → ${corridor.stationB.name} (${corridor.path.stopCount} stops)`,
-      departureIst: access.busPlan?.departureIst || corridor.schedule?.todayFirst || "",
-      waitMin: 3,
-      rideMin: corridor.path.rideMin,
-      walkToBoardM: access.busPlan ? access.busPlan.walkToBoardM : access.walkM,
-      walkFromAlightM: egress.busPlan ? egress.busPlan.walkFromAlightM : egress.walkM,
-      totalWalkM,
-      estTotalMin: totalMin,
-      activeNow: corridor.schedule?.activeAtPass ?? true,
     },
   };
+}
+
+async function planMetroTransitCandidate(from, to, passMillis, signal) {
+  if (distM(from, to) < 1800) return null;
+  const corridors = await findMetroCorridors(from, to, passMillis, 4);
+  if (!corridors.length) return null;
+  const built = (
+    await Promise.all(
+      corridors.map((c) => buildSingleMetroCorridor(c, from, to, passMillis, signal).catch(() => null)),
+    )
+  ).filter(Boolean);
+  if (!built.length) return null;
+  built.sort((a, b) => a._rankScore - b._rankScore);
+  return built[0].candidate;
 }
 
 async function planBusCandidates(from, to, passMillis, signal, onFirstRoute) {
