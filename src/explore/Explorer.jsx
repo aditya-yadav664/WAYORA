@@ -68,6 +68,10 @@ import {
   sendBrevoDeviationAlert,
   shouldTriggerDeviationAlert,
 } from "./safetyAlerts";
+import {
+  createLiveTrackBroadcaster,
+  getOrCreateSafetySessionId,
+} from "./liveTracking";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
@@ -834,6 +838,22 @@ export default function Explorer({ user, login }) {
   const guardianDriftTicksRef = useRef(0);
   const guardianLastAlertRef = useRef(0);
   const guardianSendingRef = useRef(false);
+  const liveBroadcasterRef = useRef(null);
+  const safetySessionId = useMemo(() => getOrCreateSafetySessionId(), []);
+
+  useEffect(() => {
+    if (!navActive || !r) {
+      liveBroadcasterRef.current?.stop();
+      liveBroadcasterRef.current = null;
+      return;
+    }
+    const broadcaster = createLiveTrackBroadcaster(safetySessionId);
+    liveBroadcasterRef.current = broadcaster;
+    return () => {
+      broadcaster.stop();
+      liveBroadcasterRef.current = null;
+    };
+  }, [navActive, r, safetySessionId]);
 
   useEffect(() => {
     if (!navActive || !r || !navProgress || simActive) {
@@ -841,6 +861,21 @@ export default function Explorer({ user, login }) {
       return;
     }
     const cfg = loadSafetyConfig();
+    const liveCoords = activeNavSample?.coords || position?.coords;
+    if (cfg.enabled && cfg.includeLiveLocation && liveCoords) {
+      liveBroadcasterRef.current?.push({
+        travelerName:
+          user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter",
+        destinationLabel: to.label || "Planned destination",
+        coords: liveCoords,
+        routeCoords: r.line?.coordinates,
+        offRouteMetres: navProgress.offRouteMetres,
+        thresholdMeters: cfg.deviationMeters,
+        speedMs: activeNavSample?.speed,
+        accuracyM: activeNavSample?.accuracy,
+      });
+    }
+
     const verdict = shouldTriggerDeviationAlert(
       navProgress.offRouteMetres,
       cfg,
@@ -864,9 +899,10 @@ export default function Explorer({ user, login }) {
       travelerName,
       destinationLabel: to.label || "Planned destination",
       plannedRouteLabel: `Route ${String.fromCharCode(65 + Math.max(0, routes.findIndex((x) => x.id === r.id)))} (${mode})`,
-      coords: activeNavSample?.coords || position?.coords,
+      coords: liveCoords,
       offRouteMetres: navProgress.offRouteMetres,
       accuracyM: activeNavSample?.accuracy,
+      sessionId: safetySessionId,
     })
       .then(() => {
         setGeo(

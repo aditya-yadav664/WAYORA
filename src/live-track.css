@@ -1,0 +1,203 @@
+.lt-shell {
+  position: relative;
+  height: calc(100dvh - 70px);
+  width: 100%;
+  overflow: hidden;
+  background: #070b0d;
+}
+
+.lt-map {
+  position: absolute;
+  inset: 0;
+}
+
+.lt-hud {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  width: min(440px, calc(100vw - 36px));
+  z-index: 20;
+  background: rgba(10, 17, 20, 0.78);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  padding: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  display: grid;
+  gap: 12px;
+  color: #f8fafc;
+}
+
+.lt-hud-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.lt-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.lt-status-pill.ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.lt-status-pill.alert {
+  background: rgba(251, 113, 133, 0.2);
+  color: #fda4af;
+  border: 1px solid rgba(251, 113, 133, 0.45);
+}
+
+.lt-sid {
+  font-size: 11px;
+  color: #94a3b8;
+  font-family: Consolas, monospace;
+}
+
+.lt-hud h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.lt-dest {
+  margin: 0;
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.lt-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lt-telemetry-grid > div {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: grid;
+  gap: 3px;
+}
+
+.lt-telemetry-grid small {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.lt-telemetry-grid strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lt-telemetry-grid .lt-coords {
+  font-size: 11.5px;
+  font-family: Consolas, monospace;
+}
+
+.lt-telemetry-grid span {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.lt-danger {
+  color: #fda4af;
+}
+
+.lt-ok {
+  color: #86efac;
+}
+
+.lt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.lt-btn.active {
+  border-color: #38bdf8;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.lt-btn.stop {
+  border-color: #fb7185;
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.16);
+}
+
+.lt-btn.primary {
+  background: #c5f36a;
+  color: #13200f;
+  border-color: transparent;
+}
+
+/* Pulsing Live GPS Beacon */
+.lt-pulse-pin {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.lt-pin-ring {
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+  background: rgba(251, 113, 133, 0.35);
+  animation: lt-beacon 1.6s ease-out infinite;
+}
+
+.lt-pin-core {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fb7185;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 12px rgba(251, 113, 133, 0.85);
+}
+
+@keyframes lt-beacon {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .lt-telemetry-grid {
+    grid-template-columns: 1fr;
+  }
+}

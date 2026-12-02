@@ -1,4 +1,5 @@
 import { DateTime } from "luxon";
+import { buildLiveTrackUrl, getOrCreateSafetySessionId } from "./liveTracking.js";
 
 export const SAFETY_STORAGE_KEY = "wayora_safety_guard_v1";
 export const SAFETY_LOG_KEY = "wayora_safety_alert_logs_v1";
@@ -142,6 +143,7 @@ export async function sendBrevoDeviationAlert({
   coords = null,
   offRouteMetres = 0,
   accuracyM = null,
+  sessionId = "",
   isTest = false,
   apiKeyOverride = "",
 } = {}) {
@@ -170,29 +172,35 @@ export async function sendBrevoDeviationAlert({
     Number.isFinite(coords[1]);
   const latStr = hasCoords ? coords[1].toFixed(6) : null;
   const lngStr = hasCoords ? coords[0].toFixed(6) : null;
+  const sid = sessionId || getOrCreateSafetySessionId();
+  const wayoraLiveUrl = buildLiveTrackUrl({
+    sessionId: sid,
+    travelerName: traveler,
+    destinationLabel,
+    coords: hasCoords ? coords : null,
+    offRouteMetres,
+    thresholdMeters: cleanCfg.deviationMeters,
+  });
   const googleMapsUrl = hasCoords
     ? `https://maps.google.com/?q=${latStr},${lngStr}`
     : null;
-  const osmUrl = hasCoords
-    ? `https://www.openstreetmap.org/?mlat=${latStr}&mlon=${lngStr}#map=17/${latStr}/${lngStr}`
-    : null;
 
   const subject = isTest
-    ? `[Wayora Test Alert] Guardian Shield Check for ${traveler}`
-    : `[WAYORA ALERT] ${traveler} deviated ${Math.round(offRouteMetres)}m off route`;
+    ? `[Wayora Live Track Test] Guardian Shield Check for ${traveler}`
+    : `[WAYORA LIVE ALERT] ${traveler} deviated ${Math.round(offRouteMetres)}m off route`;
 
   const htmlContent = `
   <div style="font-family:Inter,Segoe UI,Arial,sans-serif;background:#0a0f12;color:#f1f5f9;padding:24px;border-radius:12px;max-width:560px;margin:auto;border:1px solid #1e293b;">
     <div style="font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:${isTest ? "#22c55e" : "#fb7185"};font-weight:700;">
-      ${isTest ? "WAYORA GUARDIAN SHIELD · TEST SIGNAL" : "WAYORA GUARDIAN SHIELD · ROUTE DEVIATION ALERT"}
+      ${isTest ? "WAYORA GUARDIAN SHIELD · LIVE TRACK TEST" : "WAYORA GUARDIAN SHIELD · ROUTE DEVIATION ALERT"}
     </div>
     <h2 style="margin:8px 0 6px;color:#ffffff;font-size:20px;">
-      ${isTest ? `Safety Guard Test from ${traveler}` : `${traveler} has deviated from the planned route`}
+      ${isTest ? `Live Map Stream Test from ${traveler}` : `${traveler} has deviated from the planned route`}
     </h2>
     <p style="margin:0 0 16px;color:#94a3b8;font-size:14px;line-height:1.5;">
       Hi ${guardian}, ${
         isTest
-          ? `this is a test verification triggered in Wayora Guardian Shield to confirm instant email alerts are working.`
+          ? `this test links directly to your real-time updating map stream on Wayora.`
           : `Wayora detected that <strong>${traveler}</strong> moved <strong>${Math.round(offRouteMetres)} m</strong> off their planned route (exceeding their <strong>${cleanCfg.deviationMeters} m</strong> guideline).`
       }
     </p>
@@ -203,19 +211,21 @@ export async function sendBrevoDeviationAlert({
       <div><strong style="color:#cbd5e1;">Deviation:</strong> ${Math.round(offRouteMetres)} m (Threshold: ${cleanCfg.deviationMeters} m)</div>
       ${cleanCfg.customNote ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;color:#e2e8f0;"><em>"${cleanCfg.customNote}"</em></div>` : ""}
     </div>
-    ${
-      hasCoords
-        ? `<div style="background:#0f1f18;border:1px solid #22c55e55;border-radius:10px;padding:14px;margin-bottom:16px;">
-            <div style="font-size:12px;color:#86efac;font-weight:700;margin-bottom:6px;">LIVE LOCATION TELEMETRY</div>
-            <div style="font-size:13px;color:#e2e8f0;margin-bottom:10px;">
-              Coordinates: <code>${latStr}, ${lngStr}</code>${accuracyM ? ` (±${Math.round(accuracyM)}m)` : ""}
-            </div>
-            <a href="${googleMapsUrl}" style="display:inline-block;background:#c5f36a;color:#111c0d;font-weight:700;text-decoration:none;padding:9px 14px;border-radius:8px;font-size:13px;margin-right:8px;">Open Live Location on Google Maps</a>
-            <a href="${osmUrl}" style="display:inline-block;color:#7dd3fc;text-decoration:underline;font-size:12px;">View on OpenStreetMap</a>
-          </div>`
-        : `<p style="color:#94a3b8;font-size:12px;">Live GPS coordinates were unavailable when this alert triggered.</p>`
-    }
-    <div style="font-size:11px;color:#64748b;">Sent automatically by Wayora Guardian Shield · Future alerts can extend to SMS & WhatsApp.</div>
+    <div style="background:#0f1f18;border:1px solid #22c55e55;border-radius:10px;padding:16px;margin-bottom:16px;">
+      <div style="font-size:12px;color:#86efac;font-weight:700;margin-bottom:6px;">REAL-TIME MOVING MAP STREAM</div>
+      ${
+        hasCoords
+          ? `<div style="font-size:13px;color:#e2e8f0;margin-bottom:12px;">Latest GPS: <code>${latStr}, ${lngStr}</code>${accuracyM ? ` (±${Math.round(accuracyM)}m)` : ""}</div>`
+          : ""
+      }
+      <a href="${wayoraLiveUrl}" style="display:inline-block;background:#c5f36a;color:#111c0d;font-weight:800;text-decoration:none;padding:11px 16px;border-radius:9px;font-size:13.5px;margin-right:10px;">Watch Live Moving Map on WAYORA →</a>
+      ${
+        googleMapsUrl
+          ? `<a href="${googleMapsUrl}" style="display:inline-block;color:#7dd3fc;text-decoration:underline;font-size:12px;margin-top:8px;">Open Static Snapshot in Google Maps</a>`
+          : ""
+      }
+    </div>
+    <div style="font-size:11px;color:#64748b;">The Wayora live link continuously updates the user's moving location on the map.</div>
   </div>`;
 
   const res = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -233,8 +243,8 @@ export async function sendBrevoDeviationAlert({
       to: [{ email: recipientEmail, name: guardian }],
       subject,
       htmlContent,
-      textContent: `${subject}\nTime: ${timeIst}\nDestination: ${destinationLabel}\nDeviation: ${Math.round(offRouteMetres)}m (Guideline: ${cleanCfg.deviationMeters}m)${
-        hasCoords ? `\nLive GPS: ${googleMapsUrl}` : ""
+      textContent: `${subject}\nTime: ${timeIst}\nDestination: ${destinationLabel}\nDeviation: ${Math.round(offRouteMetres)}m (Guideline: ${cleanCfg.deviationMeters}m)\nWatch Live Moving Map on WAYORA: ${wayoraLiveUrl}${
+        googleMapsUrl ? `\nGoogle Maps Snapshot: ${googleMapsUrl}` : ""
       }`,
     }),
   });

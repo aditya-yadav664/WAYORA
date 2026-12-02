@@ -11,6 +11,9 @@ const CommunityHub = React.lazy(() =>
 const SafetyGuard = React.lazy(() =>
   import("./SafetyGuard").then((m) => ({ default: m.SafetyGuard })),
 );
+const LiveTrackView = React.lazy(() =>
+  import("./LiveTrackView").then((m) => ({ default: m.LiveTrackView })),
+);
 import { DemoLanding } from "./DemoLanding";
 import { supabase } from "./supabase";
 import "./styles.css";
@@ -181,6 +184,7 @@ function App() {
   const isTrafficDemo = path === "/traffic-demo";
   const isCommunity = path === "/community";
   const isSafety = path === "/safety";
+  const isTrack = path === "/track";
   return (
     <>
       <header>
@@ -307,6 +311,10 @@ function App() {
       ) : isSafety ? (
         <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
           <SafetyGuard user={user} sharedProfile={profile} />
+        </React.Suspense>
+      ) : isTrack ? (
+        <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
+          <LiveTrackView />
         </React.Suspense>
       ) : (
         <DemoLanding
