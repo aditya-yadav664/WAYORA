@@ -1111,7 +1111,7 @@ export function CommunityHub({
               </span>
             </div>
 
-            <div className="ch-live-hero-grid">
+            <div className="ch-live-hero-grid ch-live-hero-grid-2">
               <label>
                 Share duration (30-min intervals)
                 <select
@@ -1128,19 +1128,7 @@ export function CommunityHub({
               </label>
 
               <label>
-                Current street activity
-                <select
-                  value={liveGpsIntensity}
-                  onChange={(e) => setLiveGpsIntensity(Number(e.target.value))}
-                >
-                  <option value={3}>High human presence</option>
-                  <option value={2}>Steady footfall</option>
-                  <option value={1}>Quiet stretch</option>
-                </select>
-              </label>
-
-              <label>
-                Detected live street
+                Detected live street (traffic telemetry)
                 <input
                   type="text"
                   readOnly
@@ -1148,19 +1136,8 @@ export function CommunityHub({
                   value={
                     liveGpsActive && liveGpsArea
                       ? liveGpsArea
-                      : "Detected automatically on GPS approval"
+                      : "Detected automatically from live GPS on approval"
                   }
-                />
-              </label>
-
-              <label>
-                Optional live note
-                <input
-                  type="text"
-                  maxLength={90}
-                  value={liveGpsNote}
-                  onChange={(e) => setLiveGpsNote(e.target.value)}
-                  placeholder="e.g. Walking near main metro exit"
                 />
               </label>
             </div>

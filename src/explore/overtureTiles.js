@@ -257,6 +257,18 @@ export async function searchLocalOverturePlaces(
       const [id, name, category, displayGroup, , address, lng, lat] = row;
       if (!name || seen.has(id)) continue;
       const nLower = name.toLowerCase();
+      // Exclude duplicate Overture subway/metro station POIs (often misplaced by 0.6-13 km); canonical BMRCL stations come from metro.json
+      if (
+        (category === "subway_station" ||
+          category === "train_station" ||
+          /\b(metro station|namma metro)\b/i.test(nLower)) &&
+        !/\b(hotel|oyo|townhouse|flagship|collection|inn|suites|workspace|bhive|santhe|parking|hospital|college)\b/i.test(
+          nLower,
+        ) &&
+        /\bmetro\b/i.test(nLower)
+      ) {
+        continue;
+      }
       const aLower = String(address || "").toLowerCase();
       const cLower = String(category || "").toLowerCase();
       const hay = `${nLower} ${aLower} ${cLower}`;

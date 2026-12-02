@@ -964,6 +964,31 @@ test("rankSearchResults prioritizes Bengaluru local colleges/places over distant
     const localHits = await searchLocalOverturePlaces("apollo", bias, 5);
     assert.ok(localHits.length >= 1, "Expected local Overture places near GM Palya for 'apollo'");
     assert.ok(localHits[0].distanceM <= 6500);
+
+    // Corrupt Overture metro station POIs (e.g. SV Road Metro placed at 77.6554, 12.99166) must be filtered out
+    const ovSv = await searchLocalOverturePlaces("Swami Vivekananda Road metro station", bias, 6);
+    assert.equal(
+      ovSv.some((h) => /swami vivekananda road metro station/i.test(h.label)),
+      false,
+    );
+
+    const { searchLocalMetroStations } = await import("../src/explore/metroSearch.js");
+    const metroSv = await searchLocalMetroStations("Swami Vivekananda Road metro station", bias, 3);
+    const rankedSv = rankSearchResults(
+      "Swami Vivekananda Road metro station",
+      [
+        {
+          label: "Swami Vivekananda Road metro station, Bengaluru",
+          coords: [77.6554, 12.99166],
+          source: "Local POI",
+          feature: { properties: { address_line1: "Swami Vivekananda Road metro station" } },
+        },
+        ...metroSv,
+      ],
+      bias,
+    );
+    assert.equal(rankedSv[0].isMetro, true);
+    assert.deepEqual(rankedSv[0].coords, [77.644897, 12.985931]);
   } finally {
     if (origWindow === undefined) delete globalThis.window;
     else globalThis.window = origWindow;

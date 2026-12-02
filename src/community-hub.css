@@ -14,7 +14,7 @@
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   position: relative;
-  z-index: 25;
+  z-index: 5;
 }
 
 .ch-header-inner {
@@ -390,6 +390,10 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+}
+
+.ch-live-hero-grid-2 {
+  grid-template-columns: minmax(220px, 1fr) 1.5fr;
 }
 
 .ch-live-hero-grid label {

@@ -213,6 +213,15 @@ export function matchMetroStationsFromList(stations = [], text = "", bias = null
     lines: s.lines || [],
     formatted: s.formatted,
     isMetro: true,
+    source: "Namma Metro",
+    feature: {
+      properties: {
+        place_id: `metro:${s.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+        address_line1: `${s.name} Metro Station`,
+        address_line2: s.formatted,
+        result_type: "subway station",
+      },
+    },
   });
 
   if (!coreTokens.length && mentionsMetro) {

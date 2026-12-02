@@ -7,7 +7,7 @@ import {
   mergeCatalogPlaces,
 } from "./supabaseCatalog.js";
 import { fetchLocalOvertureInBbox, searchLocalOverturePlaces } from "./overtureTiles.js";
-import { evaluateMetroSchedule, findMetroCorridor, findMetroCorridors, searchLocalMetroStations } from "./metroSearch.js";
+import { evaluateMetroSchedule, findMetroCorridor, findMetroCorridors, loadMetroStations, searchLocalMetroStations } from "./metroSearch.js";
 import { findNearbyBusSchedules, getHubFrequencyMetrics, planBmtcBusRoutes } from "./busSchedule.js";
 import {
   fetchGooglePlaceCoords,
@@ -83,14 +83,24 @@ export function rankSearchResults(query, items = [], bias = [77.5946, 12.9716]) 
       ) {
         return true;
       }
+      if (
+        (existing.isMetro || item.isMetro) &&
+        exName.replace(/\b(metro|station|namma)\b/g, "").trim() ===
+          mainName.replace(/\b(metro|station|namma)\b/g, "").trim() &&
+        !/\b(hotel|oyo|townhouse|parking|santhe|atm|stores|shoes)\b/i.test(item.label)
+      ) {
+        return true;
+      }
       if (normalizeSearchText(existing.label) === normalizeSearchText(item.label)) {
         return true;
       }
       return false;
     });
     if (dupIdx !== -1) {
-      // Keep item with resolved coords or Google/Metro richer metadata
-      if (!deduped[dupIdx].coords && item.coords && item.source !== "Geoapify") {
+      // Canonical Namma Metro station coordinates always override Overture/Geoapify approximations
+      if (item.isMetro && !deduped[dupIdx].isMetro) {
+        deduped[dupIdx] = item;
+      } else if (!deduped[dupIdx].coords && item.coords && item.source !== "Geoapify") {
         deduped[dupIdx] = item;
       }
       continue;
@@ -112,8 +122,8 @@ export function rankSearchResults(query, items = [], bias = [77.5946, 12.9716]) 
       else if (labelNorm.includes(qNorm)) score += 45;
       else if (qTokens.length && qTokens.every((t) => labelNorm.includes(t))) score += 35;
 
-      if (item.source === "Google Maps") score += 42 - Math.min(18, idx * 3);
-      else if (item.isMetro) score += 36;
+      if (item.isMetro) score += 56;
+      else if (item.source === "Google Maps") score += 42 - Math.min(18, idx * 3);
       else if (item.source === "Local POI") score += 26;
       else if (item.source === "BMTC Bus Stop") score += 18;
 

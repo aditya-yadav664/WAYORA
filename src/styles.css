@@ -41,7 +41,7 @@ input:focus-visible {
 header {
   position: sticky;
   top: 0;
-  z-index: 8;
+  z-index: 9999;
   background: #0c1112f2;
   border-bottom: 1px solid #ffffff12;
   transition: background 0.3s;
@@ -729,7 +729,7 @@ dialog [role="status"] {
   top: calc(100% + 8px);
   right: 0;
   width: 290px;
-  z-index: 60;
+  z-index: 10000;
   background: #10191d;
   border: 1px solid #3b554e;
   border-radius: 14px;
