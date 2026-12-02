@@ -37,13 +37,13 @@ export function LiveTrackView() {
     sid,
     travelerName: params.get("name") || "Wayora Commuter",
     destinationLabel: params.get("dest") || "Planned Bengaluru Route",
-    coords: hasQueryCoords ? [initialLng, initialLat] : [77.644897, 12.985931],
-    trail: hasQueryCoords ? [[initialLng, initialLat]] : [[77.644897, 12.985931]],
+    coords: hasQueryCoords ? [initialLng, initialLat] : null,
+    trail: hasQueryCoords ? [[initialLng, initialLat]] : [],
     offRouteMetres: Number(params.get("drift")) || 0,
     thresholdMeters: Number(params.get("threshold")) || 500,
     speedMs: null,
     accuracyM: null,
-    updatedAt: Date.now(),
+    updatedAt: hasQueryCoords ? Date.now() : null,
   }));
   const [followCam, setFollowCam] = useState(true);
   const [nowTick, setNowTick] = useState(Date.now());
@@ -80,8 +80,8 @@ export function LiveTrackView() {
         m = new maplibregl.Map({
           container: mapEl.current,
           style,
-          center: snapshot.coords || [77.644897, 12.985931],
-          zoom: 15,
+          center: snapshot.coords || [77.5946, 12.9716],
+          zoom: snapshot.coords ? 15 : 12,
           attributionControl: false,
         });
         mapRef.current = m;
@@ -130,9 +130,11 @@ export function LiveTrackView() {
           const el = document.createElement("div");
           el.className = "lt-pulse-pin";
           el.innerHTML = '<span class="lt-pin-ring"></span><span class="lt-pin-core"></span>';
-          markerRef.current = new maplibregl.Marker({ element: el })
-            .setLngLat(snapshot.coords)
-            .addTo(m);
+          const marker = new maplibregl.Marker({ element: el });
+          if (snapshot.coords) {
+            marker.setLngLat(snapshot.coords).addTo(m);
+          }
+          markerRef.current = marker;
           setMapReady(true);
         });
       } catch {
@@ -149,9 +151,16 @@ export function LiveTrackView() {
 
   useEffect(() => {
     if (!mapReady || !mapRef.current || !snapshot.coords) return;
-    markerRef.current?.setLngLat(snapshot.coords);
+    if (markerRef.current) {
+      markerRef.current.setLngLat(snapshot.coords);
+      if (!markerRef.current._map) markerRef.current.addTo(mapRef.current);
+    }
     if (followCam) {
-      mapRef.current.easeTo({ center: snapshot.coords, duration: 750 });
+      mapRef.current.easeTo({
+        center: snapshot.coords,
+        zoom: Math.max(15, mapRef.current.getZoom()),
+        duration: 750,
+      });
     }
     if (snapshot.trail?.length >= 2) {
       mapRef.current.getSource("live-trail")?.setData({
@@ -167,9 +176,14 @@ export function LiveTrackView() {
     }
   }, [mapReady, snapshot, followCam]);
 
-  const secsAgo = Math.max(0, Math.round((nowTick - (snapshot.updatedAt || nowTick)) / 1000));
+  const hasCoords = Array.isArray(snapshot.coords) && snapshot.coords.length >= 2;
+  const secsAgo = snapshot.updatedAt
+    ? Math.max(0, Math.round((nowTick - snapshot.updatedAt) / 1000))
+    : null;
   const isDeviated = snapshot.offRouteMetres >= snapshot.thresholdMeters;
-  const gMapsUrl = `https://maps.google.com/?q=${snapshot.coords[1].toFixed(6)},${snapshot.coords[0].toFixed(6)}`;
+  const gMapsUrl = hasCoords
+    ? `https://maps.google.com/?q=${snapshot.coords[1].toFixed(6)},${snapshot.coords[0].toFixed(6)}`
+    : null;
 
   return (
     <main className="lt-shell">
@@ -180,7 +194,11 @@ export function LiveTrackView() {
         <div className="lt-hud-head">
           <span className={`lt-status-pill ${isDeviated ? "alert" : "ok"}`}>
             <Radio size={13} />
-            {isDeviated ? "ROUTE DEVIATION LIVE" : "LIVE STREAM ACTIVE"}
+            {!hasCoords
+              ? "WAITING FOR LIVE GPS"
+              : isDeviated
+                ? "ROUTE DEVIATION LIVE"
+                : "LIVE STREAM ACTIVE"}
           </span>
           <small className="lt-sid">Session {sid}</small>
         </div>
@@ -194,25 +212,31 @@ export function LiveTrackView() {
           <div>
             <small>OFF-ROUTE DRIFT</small>
             <strong className={isDeviated ? "lt-danger" : "lt-ok"}>
-              {snapshot.offRouteMetres} m
+              {hasCoords ? `${snapshot.offRouteMetres} m` : "—"}
             </strong>
             <span>Limit {snapshot.thresholdMeters} m</span>
           </div>
           <div>
             <small>LAST GPS UPDATE</small>
-            <strong>{secsAgo < 3 ? "Live now" : `${secsAgo}s ago`}</strong>
+            <strong>
+              {secsAgo === null ? "Waiting…" : secsAgo < 3 ? "Live now" : `${secsAgo}s ago`}
+            </strong>
             <span>
-              {DateTime.fromMillis(snapshot.updatedAt || Date.now())
-                .setZone("Asia/Kolkata")
-                .toFormat("h:mm:ss a")}
+              {snapshot.updatedAt
+                ? DateTime.fromMillis(snapshot.updatedAt)
+                    .setZone("Asia/Kolkata")
+                    .toFormat("h:mm:ss a")
+                : "Start Explore navigation"}
             </span>
           </div>
           <div>
             <small>LIVE COORDINATES</small>
             <strong className="lt-coords">
-              {snapshot.coords[1].toFixed(5)}, {snapshot.coords[0].toFixed(5)}
+              {hasCoords
+                ? `${snapshot.coords[1].toFixed(5)}, ${snapshot.coords[0].toFixed(5)}`
+                : "No GPS fix yet"}
             </strong>
-            <span>{snapshot.trail?.length || 1} track points</span>
+            <span>{snapshot.trail?.length || 0} track points</span>
           </div>
         </div>
 
@@ -225,14 +249,16 @@ export function LiveTrackView() {
             <LocateFixed size={14} /> {followCam ? "Following Pin" : "Center on Pin"}
           </button>
 
-          <a
-            className="lt-btn"
-            href={gMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Google Maps <ArrowUpRight size={13} />
-          </a>
+          {gMapsUrl && (
+            <a
+              className="lt-btn"
+              href={gMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google Maps <ArrowUpRight size={13} />
+            </a>
+          )}
 
           <a className="lt-btn primary" href="/safety">
             <ShieldCheck size={14} /> Safety Controls

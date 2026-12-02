@@ -52,6 +52,9 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   useEffect(() => {
     setConfig(loadSafetyConfig(userId));
     setLogs(loadAlertLogs(userId));
+    if (userId) {
+      requestLiveGpsCoords().catch(() => {});
+    }
   }, [userId]);
 
   useEffect(() => {
