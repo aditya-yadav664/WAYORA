@@ -1,18 +1,22 @@
 .ch-shell {
+  position: relative;
+  overflow-x: clip;
   min-height: calc(100dvh - 70px);
   background:
-    radial-gradient(600px circle at 12% 8%, rgba(197, 243, 106, 0.11), transparent 60%),
-    radial-gradient(720px circle at 88% 12%, rgba(56, 189, 248, 0.12), transparent 60%),
-    radial-gradient(650px circle at 50% 85%, rgba(45, 212, 191, 0.06), transparent 65%),
-    #080d0f;
-  padding-bottom: 56px;
+    radial-gradient(680px circle at 14% 6%, rgba(197, 243, 106, 0.22), transparent 58%),
+    radial-gradient(760px circle at 88% 14%, rgba(56, 189, 248, 0.24), transparent 58%),
+    radial-gradient(640px circle at 48% 58%, rgba(168, 85, 247, 0.14), transparent 62%),
+    radial-gradient(580px circle at 82% 88%, rgba(45, 212, 191, 0.16), transparent 58%),
+    #070d10;
+  padding-bottom: 64px;
 }
 
 .ch-header {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(11, 18, 21, 0.62);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(13, 22, 27, 0.48);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
   position: relative;
   z-index: 5;
 }
@@ -194,11 +198,15 @@
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
   gap: 28px;
-  padding: 34px;
-  border-radius: 22px;
-  border: 1px solid #2e4540;
-  background: linear-gradient(145deg, rgba(20, 34, 38, 0.96), rgba(12, 20, 22, 0.96));
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  padding: 36px;
+  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.095), rgba(14, 24, 30, 0.44));
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  box-shadow:
+    0 28px 70px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
 .ch-eyebrow {
@@ -280,15 +288,15 @@
 
 .ch-feature-tile,
 .ch-preview-feed {
-  background: rgba(14, 23, 27, 0.56);
-  backdrop-filter: blur(16px) saturate(145%);
-  -webkit-backdrop-filter: blur(16px) saturate(145%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(14, 24, 30, 0.36));
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  border-radius: 16px;
-  padding: 14px;
+    0 16px 38px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  border-radius: 18px;
+  padding: 15px;
   display: grid;
   gap: 8px;
 }
@@ -351,28 +359,30 @@
 }
 
 .ch-card {
-  background: rgba(14, 23, 27, 0.56);
-  backdrop-filter: blur(20px) saturate(155%);
-  -webkit-backdrop-filter: blur(20px) saturate(155%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.085), rgba(14, 24, 30, 0.42));
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 18px 46px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  border-radius: 20px;
-  padding: 18px;
+    0 22px 54px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  border-radius: 22px;
+  padding: 20px;
   display: grid;
-  gap: 13px;
+  gap: 14px;
 }
 
 .ch-live-activity-hero {
   background:
-    radial-gradient(500px circle at 10% 0%, rgba(197, 243, 106, 0.12), transparent 60%),
-    radial-gradient(460px circle at 90% 100%, rgba(56, 189, 248, 0.11), transparent 60%),
-    rgba(14, 24, 28, 0.66);
-  border: 1px solid rgba(197, 243, 106, 0.28);
+    radial-gradient(540px circle at 10% 0%, rgba(197, 243, 106, 0.2), transparent 62%),
+    radial-gradient(520px circle at 90% 100%, rgba(56, 189, 248, 0.18), transparent 62%),
+    linear-gradient(145deg, rgba(255, 255, 255, 0.11), rgba(12, 23, 28, 0.46));
+  backdrop-filter: blur(32px) saturate(195%);
+  -webkit-backdrop-filter: blur(32px) saturate(195%);
+  border: 1px solid rgba(197, 243, 106, 0.4);
   box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 28px 70px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .ch-hero-title-group {
@@ -499,18 +509,24 @@
 .ch-presence-post-box textarea,
 .ch-feed-toolbar select,
 .ch-reply-box input {
-  background: #0b1114;
-  color: #f1f5f9;
-  border: 1px solid #354944;
-  border-radius: 9px;
-  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(12px);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 9px 11px;
   font-size: 13px;
+  color-scheme: dark;
 }
 
 .ch-live-hero {
-  border-color: #38594f;
-  background: linear-gradient(180deg, #101d20 0%, #0d1619 100%);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  border-color: rgba(56, 189, 248, 0.28);
+  background:
+    radial-gradient(380px circle at 90% 10%, rgba(56, 189, 248, 0.14), transparent 60%),
+    linear-gradient(145deg, rgba(255, 255, 255, 0.09), rgba(14, 24, 30, 0.42));
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .ch-loc-search {
@@ -786,18 +802,19 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  background: #10191c;
-  border: 1px solid #2f433e;
-  border-radius: 10px;
-  padding: 0 11px;
-  color: #93a8a2;
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 11px;
+  padding: 0 12px;
+  color: #a8bbb6;
 }
 
 .ch-search-box input {
   width: 100%;
   background: transparent;
   border: 0;
-  color: #f1f5f9;
+  color: #f8fafc;
   padding: 9px 0;
   font-size: 13px;
   outline: none;
@@ -810,19 +827,20 @@
 }
 
 .ch-loc-filter-pills button {
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
-  border: 1px solid #2b3f3c;
-  background: #0e181b;
-  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(10px);
+  color: #e2e8f0;
   font-size: 11.5px;
   font-weight: 600;
 }
 
 .ch-loc-filter-pills button[aria-pressed="true"] {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: #38bdf8;
-  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
 }
 
 .ch-cat-pills {
@@ -832,19 +850,20 @@
 }
 
 .ch-cat-pills button {
-  padding: 6px 11px;
+  padding: 6px 12px;
   border-radius: 999px;
-  border: 1px solid #2f423e;
-  background: #10191c;
-  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(10px);
+  color: #e2e8f0;
   font-size: 12px;
   font-weight: 600;
 }
 
 .ch-cat-pills button[aria-pressed="true"] {
-  background: #223322;
-  border-color: #84cc16;
-  color: #c5f36a;
+  background: rgba(197, 243, 106, 0.22);
+  border-color: rgba(197, 243, 106, 0.55);
+  color: #ecfccb;
 }
 
 .ch-feed-list {
@@ -853,22 +872,26 @@
 }
 
 .ch-post-card {
-  background: rgba(14, 23, 27, 0.54);
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(14, 24, 30, 0.38));
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
   box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  border-radius: 18px;
-  padding: 16px;
+    0 16px 40px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  border-radius: 20px;
+  padding: 17px;
   display: grid;
   gap: 10px;
-  transition: border-color 0.18s ease, transform 0.18s ease;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
 .ch-post-card:hover {
-  border-color: rgba(197, 243, 106, 0.28);
+  border-color: rgba(197, 243, 106, 0.42);
+  transform: translateY(-2px);
+  box-shadow:
+    0 20px 46px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
 .ch-post-head {

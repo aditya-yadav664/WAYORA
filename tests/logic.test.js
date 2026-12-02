@@ -1217,4 +1217,19 @@ test("Guardian Shield route deviation alert evaluates threshold and cooldown cle
     shouldTriggerDeviationAlert(800, { ...cfg, guardianEmail: "" }, 0, now).reason,
     "missing_guardian_email",
   );
+
+  const { buildLiveTrackUrl } = await import("../src/explore/liveTracking.js");
+  const trackUrl = buildLiveTrackUrl({
+    sessionId: "ws-demo-123",
+    travelerName: "Aditya",
+    destinationLabel: "SV Road Metro",
+    coords: [77.644897, 12.985931],
+    offRouteMetres: 545,
+    thresholdMeters: 500,
+    originOverride: "https://wayora.app",
+  });
+  assert.ok(trackUrl.startsWith("https://wayora.app/track?"));
+  assert.ok(trackUrl.includes("sid=ws-demo-123"));
+  assert.ok(trackUrl.includes("lat=12.985931"));
+  assert.ok(trackUrl.includes("lng=77.644897"));
 });

@@ -1,4 +1,4 @@
-import { supabase } from "../supabase";
+import { supabase } from "../supabase.js";
 
 const TRACK_STORAGE_PREFIX = "wayora_live_track_";
 const SESSION_ID_KEY = "wayora_safety_session_id";
