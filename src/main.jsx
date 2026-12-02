@@ -15,6 +15,11 @@ const LiveTrackView = React.lazy(() =>
   import("./LiveTrackView").then((m) => ({ default: m.LiveTrackView })),
 );
 import { DemoLanding } from "./DemoLanding";
+import {
+  createLiveTrackBroadcaster,
+  getOrCreateSafetySessionId,
+} from "./explore/liveTracking";
+import { loadSafetyConfig } from "./explore/safetyAlerts";
 import { supabase } from "./supabase";
 import "./styles.css";
 const nav = [
@@ -152,6 +157,70 @@ function App() {
       window.removeEventListener("scroll", onScroll);
     };
   }, []);
+
+  // Continuous background SafeTrack GPS streaming whenever signed in & SafeTrack is ON
+  useEffect(() => {
+    if (!user?.id || typeof navigator === "undefined" || !navigator.geolocation) return;
+    if (window.location.pathname === "/track") return;
+
+    let watchId = null;
+    let broadcaster = null;
+
+    const stopStream = () => {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      broadcaster?.stop();
+      broadcaster = null;
+    };
+
+    const syncStream = () => {
+      const cfg = loadSafetyConfig(user.id);
+      if (!cfg.enabled || !cfg.includeLiveLocation) {
+        stopStream();
+        return;
+      }
+      if (broadcaster) return;
+      const sid = getOrCreateSafetySessionId(user.id);
+      broadcaster = createLiveTrackBroadcaster(sid);
+      const travelerName =
+        cfg.senderName?.trim() ||
+        user.user_metadata?.full_name ||
+        user.email?.split("@")[0] ||
+        "Wayora Commuter";
+      const pushPos = (pos) => {
+        broadcaster?.push({
+          travelerName,
+          destinationLabel: "Live Wayora Session",
+          coords: [pos.coords.longitude, pos.coords.latitude],
+          offRouteMetres: 0,
+          thresholdMeters: cfg.deviationMeters,
+          speedMs: pos.coords.speed,
+          accuracyM: pos.coords.accuracy,
+        });
+      };
+      navigator.geolocation.getCurrentPosition(
+        pushPos,
+        () => {},
+        { enableHighAccuracy: false, maximumAge: 30000, timeout: 7000 },
+      );
+      watchId = navigator.geolocation.watchPosition(
+        pushPos,
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
+      );
+    };
+
+    syncStream();
+    window.addEventListener("wayora-safety-config-changed", syncStream);
+    window.addEventListener("storage", syncStream);
+    return () => {
+      window.removeEventListener("wayora-safety-config-changed", syncStream);
+      window.removeEventListener("storage", syncStream);
+      stopStream();
+    };
+  }, [user?.id]);
   useEffect(() => {
     if (modal) {
       message("");

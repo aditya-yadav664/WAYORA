@@ -21,6 +21,7 @@ import { DateTime } from "luxon";
 import {
   buildLiveTrackUrl,
   getOrCreateSafetySessionId,
+  subscribeLiveTrack,
 } from "./explore/liveTracking";
 import {
   loadAlertLogs,
@@ -41,7 +42,6 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   const [testStatus, setTestStatus] = useState({ kind: "", text: "" });
   const [liveSampleCoords, setLiveSampleCoords] = useState(null);
   const [liveAccuracyM, setLiveAccuracyM] = useState(null);
-  const [locatingGps, setLocatingGps] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const sessionId = useMemo(
@@ -52,10 +52,17 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   useEffect(() => {
     setConfig(loadSafetyConfig(userId));
     setLogs(loadAlertLogs(userId));
-    if (userId) {
-      requestLiveGpsCoords().catch(() => {});
-    }
   }, [userId]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    return subscribeLiveTrack(sessionId, (snap) => {
+      if (Array.isArray(snap?.coords) && snap.coords.length >= 2) {
+        setLiveSampleCoords(snap.coords);
+        if (snap.accuracyM) setLiveAccuracyM(snap.accuracyM);
+      }
+    });
+  }, [sessionId]);
 
   useEffect(() => {
     const syncLogs = () => setLogs(loadAlertLogs(userId));
@@ -100,18 +107,6 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
     });
   }
 
-  async function detectSampleGps() {
-    setLocatingGps(true);
-    setTestStatus({ kind: "", text: "" });
-    try {
-      await requestLiveGpsCoords();
-    } catch (err) {
-      setTestStatus({ kind: "err", text: err.message });
-    } finally {
-      setLocatingGps(false);
-    }
-  }
-
   if (!user) {
     return (
       <main className="sg-shell">
@@ -124,12 +119,12 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                   PERSONAL SETTINGS · SIGN-IN REQUIRED
                 </span>
               </div>
-              <h1>Wayora Sentinel</h1>
+              <h1>Wayora SafeTrack</h1>
               <p className="sg-lead">
                 Guardian guidelines, drift thresholds, and your personal live-tracking
-                link are private to your account. Sign in with Google to configure your
-                Safety Sentinel — appointed guardians can open your shared{" "}
-                <code>/track</code> link without signing in.
+                link are private to your account. Sign in with Google to configure{" "}
+                <strong>Wayora SafeTrack</strong> — appointed guardians can open your
+                shared <code>/track</code> link without signing in.
               </p>
               <div className="sg-deck-controls">
                 <button
@@ -256,15 +251,15 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
               <span className={`sg-sentinel-pill ${isArmed ? "armed" : "idle"}`}>
                 <span className="sg-dot-pulse" />
                 {isArmed
-                  ? "SENTINEL ARMED · LIVE ALERTS ACTIVE"
+                  ? "SAFETRACK ARMED · LIVE ALERTS ACTIVE"
                   : !config.enabled
-                    ? "SENTINEL PAUSED"
+                    ? "SAFETRACK PAUSED"
                     : "NEEDS GUARDIAN EMAIL"}
               </span>
               <span className="sg-session-tag">SID · {sessionId.slice(0, 14)}</span>
             </div>
 
-            <h1>Wayora Sentinel</h1>
+            <h1>Wayora SafeTrack</h1>
             <p className="sg-lead">
               Precision off-route corridor guard. Deviation is measured strictly from your{" "}
               <strong>original planned route</strong> (even if the map reroutes) — stray
@@ -558,16 +553,14 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                   <h2>
                     <Radio size={17} /> Your Personal Live Tracker Link
                   </h2>
-                  <small>Accessible to anyone you share it with — updates live on Wayora</small>
+                  <small>
+                    Streams automatically whenever SafeTrack is ON and Wayora is open
+                  </small>
                 </div>
-                <button
-                  type="button"
-                  className="sg-chip-btn"
-                  disabled={locatingGps}
-                  onClick={detectSampleGps}
-                >
-                  <LocateFixed size={13} /> {locatingGps ? "Locating…" : "Lock Live GPS"}
-                </button>
+                <span className="sg-saved-chip">
+                  <LocateFixed size={12} />{" "}
+                  {liveSampleCoords ? "GPS Streaming" : config.enabled ? "Connecting GPS…" : "Paused"}
+                </span>
               </div>
 
               <div className="sg-url-bar">

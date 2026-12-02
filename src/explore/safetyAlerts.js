@@ -66,6 +66,9 @@ export function saveSafetyConfig(config, userId = "") {
       /* ignore */
     }
   }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("wayora-safety-config-changed"));
+  }
   return clean;
 }
 
@@ -186,13 +189,13 @@ export async function sendBrevoDeviationAlert({
     : null;
 
   const subject = isTest
-    ? `[Wayora Live Track Test] Guardian Shield Check for ${traveler}`
-    : `[WAYORA ALERT] ${traveler} deviated ${Math.round(offRouteMetres)}m from planned route`;
+    ? `[Wayora SafeTrack Test] Live Location Check for ${traveler}`
+    : `[WAYORA SAFETRACK] ${traveler} deviated ${Math.round(offRouteMetres)}m from planned route`;
 
   const htmlContent = `
   <div style="font-family:Inter,Segoe UI,Arial,sans-serif;background:#0a0f12;color:#f1f5f9;padding:24px;border-radius:12px;max-width:560px;margin:auto;border:1px solid #1e293b;">
     <div style="font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:${isTest ? "#22c55e" : "#fb7185"};font-weight:700;">
-      ${isTest ? "WAYORA GUARDIAN SHIELD · LIVE TRACK TEST" : "WAYORA GUARDIAN SHIELD · ROUTE DEVIATION ALERT"}
+      ${isTest ? "WAYORA SAFETRACK · LIVE TRACK TEST" : "WAYORA SAFETRACK · ROUTE DEVIATION ALERT"}
     </div>
     <h2 style="margin:8px 0 6px;color:#ffffff;font-size:20px;">
       ${isTest ? `Live Map Stream Test from ${traveler}` : `${traveler} has deviated from the planned route`}
@@ -241,7 +244,7 @@ export async function sendBrevoDeviationAlert({
     },
     body: JSON.stringify({
       sender: {
-        name: "Wayora Guardian Shield",
+        name: "Wayora SafeTrack",
         email: "adityadav664@gmail.com",
       },
       to: [{ email: recipientEmail, name: guardian }],
