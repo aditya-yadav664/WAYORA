@@ -243,6 +243,7 @@ export default function Explorer({ user, login }) {
     return navSpeakerRef.current;
   }
   function stopNavigation() {
+    window.WayoraNative?.stopNavigationTracking?.();
     rerouteAbortRef.current?.abort();
     navSpeakerRef.current?.destroy();
     originalNavRouteRef.current = null;
@@ -863,6 +864,40 @@ export default function Explorer({ user, login }) {
       speedMs: activeNavSample.speed,
     });
   }, [navActive, r, navSteps, activeNavSample]);
+
+  useEffect(() => {
+    const native = window.WayoraNative;
+    if (!navActive || !r?.line?.coordinates?.length || !native?.startNavigationTracking) return;
+    const routeSteps = normalizeNavSteps(r).map((step) => ({
+      startKm: step.startKm,
+      endKm: step.endKm,
+      maneuver: step.maneuver,
+      instruction: step.instruction,
+    }));
+    const title = `${from.label?.split(",")[0] || "Start"} → ${to.label?.split(",")[0] || "Destination"}`;
+    native.startNavigationTracking(JSON.stringify({
+      title,
+      mode,
+      totalKm: r.km || 0,
+      totalSeconds: r.time || 0,
+      coordinates: r.line.coordinates,
+      steps: routeSteps,
+    }));
+  }, [navActive, r?.id, r?.line?.coordinates, mode, from.label, to.label]);
+
+  useEffect(() => {
+    const native = window.WayoraNative;
+    if (!navActive || !navProgress || !native?.updateNavigationProgress) return;
+    const next = navProgress.nextStep || navProgress.activeStep;
+    native.updateNavigationProgress(JSON.stringify({
+      remainingKm: Math.max(0, navProgress.remainingMetres / 1000),
+      remainingSeconds: navProgress.remainingSec,
+      instruction: navProgress.arrived ? "You have arrived at your destination" : next?.instruction || "Continue along the route",
+      distanceToTurnMetres: navProgress.distanceToNextTurnM,
+      arrived: navProgress.arrived,
+      offRoute: navProgress.isOffRoute,
+    }));
+  }, [navActive, navProgress]);
 
   const guardianDriftTicksRef = useRef(0);
   const guardianLastAlertRef = useRef(0);

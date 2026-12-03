@@ -63,6 +63,7 @@ public final class WayoraActivity extends Activity {
     private static final int LOCATION_PERMISSION_REQUEST = 7101;
     private static final int MEDIA_PERMISSION_REQUEST = 7102;
     private static final int FILE_PICKER_REQUEST = 7103;
+    private static final int NAVIGATION_NOTIFICATION_PERMISSION_REQUEST = 7104;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
@@ -79,6 +80,8 @@ public final class WayoraActivity extends Activity {
     private final Map<Integer, NativeLocationRequest> activeNativeLocations = new HashMap<>();
     private final Map<Integer, NativeAudioCapture> activeNativeAudio = new HashMap<>();
     private int pendingMicPermissionId = -1;
+    private String pendingNavigationPayload;
+    private boolean navigationTrackingStarted;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -348,6 +351,15 @@ public final class WayoraActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NAVIGATION_NOTIFICATION_PERMISSION_REQUEST) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this,
+                        "Allow notifications to see live directions while WAYORA is minimized.",
+                        Toast.LENGTH_LONG).show();
+            }
+            startPendingNavigationService();
+            return;
+        }
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
             boolean granted = hasLocationPermission();
             if (pendingLocationCallback != null) {
@@ -377,6 +389,13 @@ public final class WayoraActivity extends Activity {
             for (NativeLocationSpec spec : pending.values()) {
                 if (hasLocationPermission()) beginNativeLocation(spec);
                 else notifyNativeLocationError(spec.id, 1, "Allow location access to use your live position.");
+            }
+            if (pendingNavigationPayload != null) {
+                if (hasLocationPermission()) requestNavigationNotificationPermissionOrStart();
+                else {
+                    pendingNavigationPayload = null;
+                    Toast.makeText(this, "Allow location access to start live directions.", Toast.LENGTH_LONG).show();
+                }
             }
         }
     }
@@ -433,6 +452,27 @@ public final class WayoraActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startNavigationTracking(String routeJson) {
+            runOnUiThread(() -> queueNavigationStart(routeJson));
+        }
+
+        @JavascriptInterface
+        public void updateNavigationProgress(String progressJson) {
+            runOnUiThread(() -> {
+                if (!navigationTrackingStarted) return;
+                Intent update = new Intent(WayoraActivity.this, NavigationTrackingService.class)
+                        .setAction(NavigationTrackingService.ACTION_UPDATE)
+                        .putExtra(NavigationTrackingService.EXTRA_PROGRESS, progressJson);
+                startService(update);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNavigationTracking() {
+            runOnUiThread(WayoraActivity.this::stopNavigationTrackingFromApp);
+        }
+
+        @JavascriptInterface
         public void getCurrentPosition(int id, boolean highAccuracy, int maximumAge, int timeout) {
             runOnUiThread(() -> requestNativeLocation(
                     new NativeLocationSpec(id, highAccuracy, maximumAge, timeout, 0, false)));
@@ -473,6 +513,69 @@ public final class WayoraActivity extends Activity {
         @JavascriptInterface
         public void stopMicrophone(int streamId) {
             runOnUiThread(() -> stopNativeMicrophone(streamId));
+        }
+    }
+
+    private void queueNavigationStart(String routeJson) {
+        if (routeJson == null || routeJson.length() > 500_000) {
+            Toast.makeText(this, "This route could not start background directions.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        pendingNavigationPayload = routeJson;
+        if (!hasLocationPermission()) {
+            if (!locationPermissionInFlight) {
+                locationPermissionInFlight = true;
+                requestPermissions(
+                        new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION},
+                        LOCATION_PERMISSION_REQUEST
+                );
+            }
+            return;
+        }
+        requestNavigationNotificationPermissionOrStart();
+    }
+
+    private void requestNavigationNotificationPermissionOrStart() {
+        if (pendingNavigationPayload == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    NAVIGATION_NOTIFICATION_PERMISSION_REQUEST
+            );
+            return;
+        }
+        startPendingNavigationService();
+    }
+
+    private void startPendingNavigationService() {
+        String routeJson = pendingNavigationPayload;
+        if (routeJson == null) return;
+        pendingNavigationPayload = null;
+        Intent start = new Intent(this, NavigationTrackingService.class)
+                .setAction(NavigationTrackingService.ACTION_START)
+                .putExtra(NavigationTrackingService.EXTRA_ROUTE, routeJson);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(start);
+            else startService(start);
+            navigationTrackingStarted = true;
+        } catch (RuntimeException failure) {
+            navigationTrackingStarted = false;
+            Log.e(TAG, "Could not start background navigation tracking.", failure);
+            Toast.makeText(this, "Background directions could not start. Keep WAYORA open and retry.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void stopNavigationTrackingFromApp() {
+        pendingNavigationPayload = null;
+        if (!navigationTrackingStarted) return;
+        navigationTrackingStarted = false;
+        Intent stop = new Intent(this, NavigationTrackingService.class)
+                .setAction(NavigationTrackingService.ACTION_STOP);
+        try {
+            startService(stop);
+        } catch (RuntimeException failure) {
+            stopService(new Intent(this, NavigationTrackingService.class));
         }
     }
 
