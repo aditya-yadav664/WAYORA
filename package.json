@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "android:build": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1",
     "preview": "vite preview",
     "test": "node --test tests/logic.test.js",
     "test:browser": "playwright test"

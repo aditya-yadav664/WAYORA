@@ -466,6 +466,7 @@ export class GeminiLiveSession {
 
     this.ws = null;
     this.micStream = null;
+    this.nativeAudioId = null;
     this.inCtx = null;
     this.outCtx = null;
     this.workletNode = null;
@@ -492,8 +493,10 @@ export class GeminiLiveSession {
     }
 
     // Start mic capture + model discovery in parallel so user can speak right away
+    const nativeAudioCapture = typeof window !== "undefined"
+      && Boolean(window.WayoraNative?.startMicrophone);
     const micPromise =
-      enableMic && typeof navigator !== "undefined" && navigator.mediaDevices
+      enableMic && !nativeAudioCapture && typeof navigator !== "undefined" && navigator.mediaDevices
         ? navigator.mediaDevices
             .getUserMedia({
               audio: {
@@ -570,7 +573,9 @@ export class GeminiLiveSession {
     });
 
     if (enableMic && !this.closed) {
-      if (streamOrErr?._micErr) {
+      if (nativeAudioCapture) {
+        this.startNativeMic();
+      } else if (streamOrErr?._micErr) {
         this.onError?.(
           streamOrErr._micErr?.message || "Microphone unavailable — you can still type any question below.",
         );
@@ -664,6 +669,48 @@ export class GeminiLiveSession {
     this.scriptNode.connect(this.silentGain);
     this.silentGain.connect(this.inCtx.destination);
     this.onState?.("listening");
+  }
+
+  startNativeMic() {
+    const bridge = window.WayoraNative;
+    const streamId = Math.floor(Math.random() * 0x7fffffff) + 1;
+    this.nativeAudioId = streamId;
+    window.WAYORA_NATIVE_AUDIO_FRAME = (id, data, rms) => {
+      if (id !== this.nativeAudioId || this.closed || !this.ws
+          || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return;
+      const level = Number(rms) || 0;
+      if (this.muted || ((this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) && level < 0.045)) {
+        this.onMicLevel?.(0);
+        return;
+      }
+      this.onMicLevel?.(Math.min(1, level * 12));
+      this.ws.send(JSON.stringify({
+        realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data } },
+      }));
+    };
+    window.WAYORA_NATIVE_AUDIO_ERROR = (id, message) => {
+      if (id !== this.nativeAudioId || this.closed) return;
+      this.onError?.(message || "Android could not start microphone capture.");
+      this.onState?.("ready");
+      this.stopNativeMic();
+    };
+    try {
+      bridge.startMicrophone(streamId);
+      this.onState?.("listening");
+    } catch (error) {
+      this.onError?.(error?.message || "Android could not start microphone capture.");
+      this.onState?.("ready");
+      this.stopNativeMic();
+    }
+  }
+
+  stopNativeMic() {
+    const streamId = this.nativeAudioId;
+    if (streamId === null) return;
+    this.nativeAudioId = null;
+    if (window.WAYORA_NATIVE_AUDIO_FRAME) window.WAYORA_NATIVE_AUDIO_FRAME = null;
+    if (window.WAYORA_NATIVE_AUDIO_ERROR) window.WAYORA_NATIVE_AUDIO_ERROR = null;
+    try { window.WayoraNative?.stopMicrophone(streamId); } catch {}
   }
 
   commitAudioTurn() {
@@ -824,6 +871,7 @@ export class GeminiLiveSession {
   stop() {
     this.closed = true;
     this.speechGate?.reset();
+    this.stopNativeMic();
     this.interruptPlayback();
     try {
       this.workletNode?.disconnect();

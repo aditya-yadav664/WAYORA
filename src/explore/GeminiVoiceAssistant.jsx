@@ -18,6 +18,40 @@ import {
 } from "./geminiLive";
 import "./gemini-voice.css";
 
+let nativePermissionRequestId = 1;
+const pendingNativePermissions = new Map();
+if (typeof window !== "undefined" && !window.WAYORA_NATIVE_PERMISSION) {
+  window.WAYORA_NATIVE_PERMISSION = (id, granted) => {
+    const resolve = pendingNativePermissions.get(id);
+    if (!resolve) return;
+    pendingNativePermissions.delete(id);
+    resolve(Boolean(granted));
+  };
+}
+
+function requestNativeMicrophonePermission() {
+  const bridge = typeof window !== "undefined" ? window.WayoraNative : null;
+  if (!bridge?.requestMicrophonePermission) return Promise.resolve(true);
+  const id = nativePermissionRequestId++;
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      pendingNativePermissions.delete(id);
+      resolve(false);
+    }, 65000);
+    pendingNativePermissions.set(id, (granted) => {
+      clearTimeout(timeout);
+      resolve(granted);
+    });
+    try {
+      bridge.requestMicrophonePermission(id);
+    } catch {
+      clearTimeout(timeout);
+      pendingNativePermissions.delete(id);
+      resolve(false);
+    }
+  });
+}
+
 export function GeminiVoiceAssistant({
   getContext,
   onToolCall,
@@ -108,6 +142,16 @@ export function GeminiVoiceAssistant({
       return;
     }
 
+    setOpen(true);
+    if (window.WayoraNative?.requestMicrophonePermission) {
+      const microphoneGranted = await requestNativeMicrophonePermission();
+      if (!microphoneGranted) {
+        setError("Microphone access is off. Allow it in Android app permissions, then try again.");
+        setState("idle");
+        return;
+      }
+    }
+
     sessionRef.current?.stop();
     const sess = new GeminiLiveSession({
       apiKey: credential,
@@ -120,7 +164,6 @@ export function GeminiVoiceAssistant({
     });
     sessionRef.current = sess;
     setMuted(false);
-    setOpen(true);
 
     try {
       if (!gpsReady && onRequestGps) {

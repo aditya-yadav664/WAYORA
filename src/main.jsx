@@ -25,7 +25,9 @@ const SafetyGuard = React.lazy(() =>
 const LiveTrackView = React.lazy(() =>
   import("./LiveTrackView").then((m) => ({ default: m.LiveTrackView })),
 );
-import { DemoLanding } from "./DemoLanding";
+const DemoLanding = React.lazy(() =>
+  import("./DemoLanding").then((m) => ({ default: m.DemoLanding })),
+);
 import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
@@ -41,8 +43,9 @@ const nav = [
   ["Honest evidence", "community"],
 ];
 function Brand() {
+  const href = typeof window !== "undefined" && window.WayoraNative ? "/explore" : "/#top";
   return (
-    <a className="brand" href="/#top" aria-label="Wayora home">
+    <a className="brand" href={href} aria-label="Wayora home">
       <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
         <path
           fill="#c5f36a"
@@ -67,6 +70,7 @@ function NavLinks() {
   );
 }
 function App() {
+  const isNativeApp = typeof window !== "undefined" && Boolean(window.WayoraNative);
   const [open, menu] = useState(false),
     [modal, show] = useState(""),
     [status, message] = useState(""),
@@ -170,6 +174,55 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!window.WayoraNative || !supabase) return;
+
+    window.WAYORA_COMPLETE_NATIVE_AUTH = async (callbackUrl) => {
+      try {
+        const callback = new URL(callbackUrl);
+        if (
+          callback.protocol !== "wayora:" ||
+          callback.hostname !== "auth" ||
+          callback.pathname !== "/callback"
+        ) {
+          throw new Error("The Google sign-in return link was not valid.");
+        }
+
+        const code = callback.searchParams.get("code");
+        if (!code) {
+          throw new Error(
+            callback.searchParams.get("error_description") ||
+              "Google sign-in did not return an authorization code.",
+          );
+        }
+
+        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) throw error;
+
+        const savedPath = localStorage.getItem("wayora_native_oauth_return_path_v1");
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        const requestedPath = callback.searchParams.get("returnTo") || savedPath || "/explore";
+        const returnPath =
+          requestedPath.startsWith("/") && !requestedPath.startsWith("//")
+            ? requestedPath
+            : "/";
+        window.location.replace(returnPath);
+      } catch (error) {
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        show("Log in");
+        message(
+          error instanceof Error
+            ? error.message
+            : "Google sign-in could not be completed.",
+        );
+      }
+    };
+
+    return () => {
+      delete window.WAYORA_COMPLETE_NATIVE_AUTH;
+    };
+  }, [supabase]);
+
   // Continuous background SafeTrack GPS streaming whenever signed in & SafeTrack is ON
   useEffect(() => {
     if (!user?.id || typeof navigator === "undefined" || !navigator.geolocation) return;
@@ -264,14 +317,30 @@ function App() {
     working(true);
     message("");
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
+      const nativeBridge = window.WayoraNative;
+      const redirectTo = nativeBridge
+        ? "wayora://auth/callback"
+        : window.location.origin + redirectPath;
+      if (nativeBridge) {
+        const safePath = redirectPath.startsWith("/") && !redirectPath.startsWith("//")
+          ? redirectPath
+          : "/explore";
+        localStorage.setItem("wayora_native_oauth_return_path_v1", safePath);
+      }
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin + redirectPath,
+          redirectTo,
+          ...(nativeBridge ? { skipBrowserRedirect: true } : {}),
         },
       });
       if (error) throw error;
+      if (nativeBridge) {
+        if (!data?.url) throw new Error("Google sign-in could not be opened.");
+        nativeBridge.openAuth(data.url);
+      }
     } catch {
+      localStorage.removeItem("wayora_native_oauth_return_path_v1");
       message("Could not start Google sign-in. Please try again.");
     } finally {
       working(false);
@@ -429,14 +498,16 @@ function App() {
                 <ArrowUpRight size={16} /> Live Traffic Sandbox
               </a>
             </div>
-            <div className="mobile-drawer-section">
-              <small>Platform Overview</small>
-              {nav.map(([label, id]) => (
-                <a key={id} href={"/#" + id} onClick={() => menu(false)}>
-                  {label}
-                </a>
-              ))}
-            </div>
+            {!isNativeApp && (
+              <div className="mobile-drawer-section">
+                <small>Platform Overview</small>
+                {nav.map(([label, id]) => (
+                  <a key={id} href={"/#" + id} onClick={() => menu(false)}>
+                    {label}
+                  </a>
+                ))}
+              </div>
+            )}
           </aside>
         </>
       )}
@@ -470,11 +541,13 @@ function App() {
           <LiveTrackView />
         </React.Suspense>
       ) : (
-        <DemoLanding
-          user={user}
-          onOpenDialog={(name) => show(name)}
-          onCommunityGoogleSignIn={() => signWithGoogle("/community")}
-        />
+        <React.Suspense fallback={<div className="native-startup" role="status">Opening WAYORA…</div>}>
+          <DemoLanding
+            user={user}
+            onOpenDialog={(name) => show(name)}
+            onCommunityGoogleSignIn={() => signWithGoogle("/community")}
+          />
+        </React.Suspense>
       )}
       <dialog aria-label={modal} ref={dialog} onClose={() => show("")}>
         <button
@@ -526,7 +599,7 @@ function App() {
         )}
         <p role="status">{status}</p>
       </dialog>
-      <nav className="mobile-bottom-nav" aria-label="Mobile bottom navigation">
+      <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}`} aria-label="Mobile bottom navigation">
         <a href="/explore" aria-current={isExplore ? "page" : undefined}>
           <Compass size={18} />
           <span>Explore</span>
@@ -539,10 +612,12 @@ function App() {
           <ShieldCheck size={18} />
           <span>SafeTrack</span>
         </a>
-        <a href="/" aria-current={isHome ? "page" : undefined}>
-          <Home size={18} />
-          <span>Overview</span>
-        </a>
+        {!isNativeApp && (
+          <a href="/" aria-current={isHome ? "page" : undefined}>
+            <Home size={18} />
+            <span>Overview</span>
+          </a>
+        )}
       </nav>
     </>
   );
