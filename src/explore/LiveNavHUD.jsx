@@ -94,11 +94,6 @@ export function LiveNavHUD({
     .plus({ seconds: remainingSec })
     .setZone("Asia/Kolkata")
     .toFormat("h:mm a");
-  const routeMetres = Math.max(1, (Number(route.km) || remainingMetres / 1000) * 1000);
-  const progressPercent = Math.max(
-    0,
-    Math.min(100, Math.round(((routeMetres - remainingMetres) / routeMetres) * 100)),
-  );
 
   return (
     <div className="nav-hud" role="region" aria-label="Live turn-by-turn navigation">
@@ -107,27 +102,18 @@ export function LiveNavHUD({
         <div
           className={`nav-turn-banner ${arrived ? "arrived" : isOffRoute ? "offroute" : turnApproaching ? "approaching" : ""}`}
         >
-          <div className="nav-banner-meta">
-            <span className="nav-banner-brand"><i /> WAYORA</span>
-            <span className="nav-banner-arrival">
-              {arrived ? "Destination reached" : `Arrive ${etaClock} · now`}
-            </span>
-            <button
-              type="button"
-              className="nav-voice-btn"
-              onClick={onToggleVoice}
-              aria-label={voiceOn ? "Mute voice directions" : "Enable voice directions"}
-              title={voiceOn ? "Voice guidance on" : "Voice guidance muted"}
-            >
-              {voiceOn ? <Volume2 size={17} /> : <VolumeX size={17} />}
-            </button>
-          </div>
           <button
             type="button"
             className="nav-banner-main"
             onClick={() => setShowSteps((v) => !v)}
             aria-expanded={showSteps}
           >
+            <span className="nav-maneuver-icon">
+              <ManeuverIcon
+                kind={arrived ? "arrive" : isOffRoute ? "uturn" : bannerStep?.maneuver}
+                size={32}
+              />
+            </span>
             <span className="nav-banner-copy">
               <strong className="nav-banner-dist">
                 {arrived
@@ -146,30 +132,20 @@ export function LiveNavHUD({
                     : bannerStep?.instruction || "Continue along route"}
               </span>
             </span>
-            <span className="nav-maneuver-icon">
-              <ManeuverIcon
-                kind={arrived ? "arrive" : isOffRoute ? "uturn" : bannerStep?.maneuver}
-                size={32}
-              />
-            </span>
             <span className="nav-expand-caret">
               {showSteps ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
             </span>
           </button>
-          <div
-            className="nav-route-progress"
-            role="progressbar"
-            aria-label="Route progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progressPercent}
+
+          <button
+            type="button"
+            className="nav-voice-btn"
+            onClick={onToggleVoice}
+            aria-label={voiceOn ? "Mute voice directions" : "Enable voice directions"}
+            title={voiceOn ? "Voice guidance on" : "Voice guidance muted"}
           >
-            <span style={{ width: `${progressPercent}%` }} />
-          </div>
-          <div className="nav-banner-stats">
-            <span>{formatNavDistance(remainingMetres)} left · {formatEtaDuration(remainingSec)}</span>
-            <span className="nav-banner-live"><i /> {simActive ? "PREVIEW" : "LIVE"}</span>
-          </div>
+            {voiceOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
+          </button>
         </div>
 
         {/* Google Maps "Then [next maneuver]" dark pill */}
