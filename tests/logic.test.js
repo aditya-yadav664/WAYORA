@@ -586,8 +586,8 @@ test("geminiLive builds open-ended tool setup and round-trips 16-bit PCM audio c
   });
   assert.equal(payload.setup.generationConfig.responseModalities[0], "AUDIO");
   assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.disabled, false);
-  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 450);
-  assert.equal(payload.setup.generationConfig.thinkingConfig?.thinkingBudget, 96);
+  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 300);
+  assert.equal(payload.setup.generationConfig.thinkingConfig?.thinkingBudget, 0);
   assert.ok(payload.setup.outputAudioTranscription);
   assert.ok(payload.setup.inputAudioTranscription);
   assert.ok(payload.setup.tools.some((t) => "googleSearch" in t));

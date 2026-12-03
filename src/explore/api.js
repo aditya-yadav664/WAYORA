@@ -1103,52 +1103,81 @@ export function routeHasUturn(route, viaPoint = null) {
 
 export async function customCandidate(from, viaPoints, to, mode, signal) {
   const geoMode = mode === "bus" ? "drive" : mode;
-  const direct = await fetchCandidateRoute(
-    [from, ...viaPoints, to],
-    "custom_path",
-    geoMode,
-    "balanced",
-    signal,
-  );
   const lastVia = viaPoints[viaPoints.length - 1];
-  if (!lastVia || !routeHasUturn(direct, lastVia)) {
-    return direct;
-  }
-
-  // Try bypassing dead-end/wrong-side lane snap by probing forward & parallel nudges
-  // (~90 m & ~170 m) near the chosen street and picking a non-U-turn corridor if one exists
-  const dx = to[0] - lastVia[0];
-  const dy = to[1] - lastVia[1];
-  const len = Math.hypot(dx, dy) || 1;
-  const ux = dx / len;
-  const uy = dy / len;
-  const px = -uy;
-  const py = ux;
   const prefix = viaPoints.slice(0, -1);
 
-  const nudgedVias = [
-    [lastVia[0] + ux * 0.0008, lastVia[1] + uy * 0.0008],
-    [lastVia[0] + px * 0.0009, lastVia[1] + py * 0.0009],
-    [lastVia[0] - px * 0.0009, lastVia[1] - py * 0.0009],
-    [lastVia[0] + ux * 0.0016, lastVia[1] + uy * 0.0016],
-    [lastVia[0] + px * 0.0016, lastVia[1] + py * 0.0016],
-    [lastVia[0] - px * 0.0016, lastVia[1] - py * 0.0016],
-  ];
-
-  const probes = await Promise.allSettled([
-    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "less_maneuvers", signal),
-    ...nudgedVias.map((altVia) =>
-      fetchCandidateRoute([from, ...prefix, altVia, to], "custom_path", geoMode, "balanced", signal),
+  const [directBalanced, directLess] = await Promise.all([
+    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "balanced", signal),
+    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "less_maneuvers", signal).catch(
+      () => null,
     ),
   ]);
+
+  // Honor user's preferred road: if less_maneuvers avoids a U-turn that balanced made, pick it immediately
+  if (lastVia && directLess && !routeHasUturn(directLess, lastVia)) {
+    if (routeHasUturn(directBalanced, lastVia)) return directLess;
+  }
+  if (!lastVia || !routeHasUturn(directBalanced, lastVia)) {
+    return directBalanced;
+  }
+
+  // Unit vector from origin -> chosen via (to continue *along* the preferred road)
+  const prevOrigin = prefix.length ? prefix[prefix.length - 1] : from;
+  const fx = lastVia[0] - prevOrigin[0];
+  const fy = lastVia[1] - prevOrigin[1];
+  const flen = Math.hypot(fx, fy) || 1;
+  const fux = fx / flen;
+  const fuy = fy / flen;
+
+  // Perpendicular unit vector across divided dual-carriageway roads
+  const px = -fuy;
+  const py = fux;
+
+  // Direction toward destination
+  const dx = to[0] - lastVia[0];
+  const dy = to[1] - lastVia[1];
+  const dlen = Math.hypot(dx, dy) || 1;
+  const dux = dx / dlen;
+  const duy = dy / dlen;
+
+  // 1) Opposite carriageway snaps (±22m, ±45m)
+  // 2) Forward continuation anchors (+250m, +500m) along the chosen street so router continues forward instead of U-turning back
+  const probeConfigs = [
+    { v: viaPoints, type: "short" },
+    { v: [...prefix, [lastVia[0] + px * 0.00022, lastVia[1] + py * 0.00022]], type: "less_maneuvers" },
+    { v: [...prefix, [lastVia[0] - px * 0.00022, lastVia[1] - py * 0.00022]], type: "less_maneuvers" },
+    { v: [...prefix, [lastVia[0] + px * 0.00045, lastVia[1] + py * 0.00045]], type: "balanced" },
+    { v: [...prefix, [lastVia[0] - px * 0.00045, lastVia[1] - py * 0.00045]], type: "balanced" },
+    {
+      v: [...prefix, lastVia, [lastVia[0] + fux * 0.0024, lastVia[1] + fuy * 0.0024]],
+      type: "less_maneuvers",
+    },
+    {
+      v: [...prefix, lastVia, [lastVia[0] + fux * 0.0045, lastVia[1] + fuy * 0.0045]],
+      type: "balanced",
+    },
+    {
+      v: [...prefix, [lastVia[0] + dux * 0.0012, lastVia[1] + duy * 0.0012]],
+      type: "less_maneuvers",
+    },
+  ];
+
+  const probes = await Promise.allSettled(
+    probeConfigs.map((cfg) =>
+      fetchCandidateRoute([from, ...cfg.v, to], "custom_path", geoMode, cfg.type, signal).then(
+        (cand) => ({ cand, anchor: cfg.v[viaPoints.length - 1] || lastVia }),
+      ),
+    ),
+  );
 
   const clean = probes
     .filter((p) => p.status === "fulfilled")
     .map((p) => p.value)
-    .filter((cand) => !routeHasUturn(cand, lastVia))
+    .filter(({ cand, anchor }) => !routeHasUturn(cand, anchor))
+    .map(({ cand }) => cand)
     .sort((a, b) => a.distance - b.distance);
 
-  return clean[0] || direct;
+  return clean[0] || directLess || directBalanced;
 }
 
 /**

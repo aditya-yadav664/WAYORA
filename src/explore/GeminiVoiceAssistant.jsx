@@ -53,6 +53,10 @@ export function GeminiVoiceAssistant({
         return [...curr.slice(-24), { id: Date.now() + Math.random(), role, text }];
       }
       if (!text && final) {
+        const last = curr[curr.length - 1];
+        if (last && last.role === role && !last.sealed) {
+          return [...curr.slice(0, -1), { ...last, sealed: true }];
+        }
         return curr;
       }
       const last = curr[curr.length - 1];

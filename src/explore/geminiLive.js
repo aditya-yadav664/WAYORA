@@ -217,7 +217,7 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
       generationConfig: {
         responseModalities: ["AUDIO"],
         thinkingConfig: {
-          thinkingBudget: 96,
+          thinkingBudget: 0,
         },
         speechConfig: {
           voiceConfig: {
@@ -232,8 +232,8 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
           disabled: false,
           startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
           endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-          prefixPaddingMs: 120,
-          silenceDurationMs: 450,
+          prefixPaddingMs: 80,
+          silenceDurationMs: 300,
         },
       },
       inputAudioTranscription: {},
@@ -623,13 +623,16 @@ export class GeminiLiveSession {
         return;
       }
       const down = downsampleFloat32(floatBuf, this.inCtx.sampleRate, 16000);
-      // Mute speaker bleed cleanly while Gemini speaks by streaming silent PCM frames
-      if (this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) {
+      const rms = computeRms(down);
+      // Skip streaming during Gemini playback/brief cooldown unless user intentionally speaks over (barge-in),
+      // avoiding continuous 0-PCM silence frames that stall subsequent turn transcription
+      if (
+        (this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) &&
+        rms < 0.045
+      ) {
         this.onMicLevel?.(0);
-        sendFrame(new Float32Array(down.length));
         return;
       }
-      const rms = computeRms(down);
       this.onMicLevel?.(Math.min(1, rms * 12));
       sendFrame(down);
     };
@@ -738,7 +741,7 @@ export class GeminiLiveSession {
     src.onended = () => {
       this.activeSources.delete(src);
       if (this.activeSources.size === 0 && !this.closed) {
-        this.echoCooldownUntil = Date.now() + 750;
+        this.echoCooldownUntil = Date.now() + 120;
         this.speechGate.resetSpeech();
         this.onState?.(this.muted ? "muted" : "listening");
       }
