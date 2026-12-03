@@ -5,7 +5,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.widget.RemoteViews;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -20,7 +19,6 @@ import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
-import androidx.core.graphics.drawable.IconCompat;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -29,9 +27,6 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 
 /** Owns route location updates and the live directions notification while WAYORA is minimized. */
 public final class NavigationTrackingService extends Service implements LocationListener {
@@ -42,7 +37,7 @@ public final class NavigationTrackingService extends Service implements Location
     public static final String EXTRA_PROGRESS = "progress";
 
     private static final String TAG = "WayoraNavigation";
-    private static final String CHANNEL_ID = "wayora_live_navigation_v2";
+    private static final String CHANNEL_ID = "wayora_live_navigation";
     private static final int NOTIFICATION_ID = 7401;
     private static final String PREFS = "wayora_navigation_service";
     private static final String PREF_ROUTE = "active_route_json";
@@ -301,110 +296,32 @@ public final class NavigationTrackingService extends Service implements Location
     }
 
     private Notification buildNotification() {
-        String direction = instruction;
-        String turnDistance = distanceToTurnMetres >= 0 && !arrived && !offRoute
-                ? "In " + formatDistance(distanceToTurnMetres)
-                : (offRoute ? "Route update" : "Continue on route");
+        String main = instruction;
+        if (distanceToTurnMetres >= 0 && !arrived && !offRoute) {
+            main = "In " + formatDistance(distanceToTurnMetres) + " · " + instruction;
+        }
         double remainingKm = Math.max(0, routeKm - travelledMetres / 1000d);
-        String detail = arrived ? "You have reached your destination" : String.format(
-                Locale.getDefault(), "%s left · %s remaining", formatDistance((int) (remainingKm * 1000)), formatDuration(remainingSeconds));
-        String eta = arrived ? "Arrived · now" : "Arrive " + ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
-                .plusSeconds(Math.max(0, Math.round(remainingSeconds)))
-                .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())) + " · now";
+        String detail = arrived
+                ? routeTitle
+                : String.format(Locale.getDefault(), "%s left · %s remaining", formatDistance((int) (remainingKm * 1000)), formatDuration(remainingSeconds));
         Intent open = new Intent(this, WayoraActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openApp = PendingIntent.getActivity(
                 this, NOTIFICATION_ID, open, pendingIntentFlags());
-        Intent exit = new Intent(this, WayoraActivity.class)
-                .setAction(WayoraActivity.ACTION_STOP_NAVIGATION_FROM_NOTIFICATION)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent exitNavigation = PendingIntent.getActivity(
-                this, NOTIFICATION_ID + 1, exit, pendingIntentFlags());
-        int progress = routeKm <= 0 ? 0 : (int) Math.max(0, Math.min(100,
-                Math.round((travelledMetres / (routeKm * 1000d)) * 100d)));
-        RemoteViews navigationCard = new RemoteViews(getPackageName(), R.layout.notification_navigation);
-        RemoteViews compactCard = new RemoteViews(getPackageName(), R.layout.notification_navigation_compact);
-        navigationCard.setTextViewText(R.id.nav_notification_eta, eta);
-        navigationCard.setTextViewText(R.id.nav_notification_distance, turnDistance);
-        navigationCard.setTextViewText(R.id.nav_notification_instruction, direction);
-        navigationCard.setTextViewText(R.id.nav_notification_remaining, detail);
-        navigationCard.setProgressBar(R.id.nav_notification_progress, 100, progress, false);
-        navigationCard.setOnClickPendingIntent(R.id.nav_notification_exit, exitNavigation);
-        navigationCard.setOnClickPendingIntent(R.id.nav_notification_root, openApp);
-        navigationCard.setImageViewResource(R.id.nav_notification_arrow, maneuverIcon());
-        compactCard.setTextViewText(R.id.nav_compact_eta, eta);
-        compactCard.setTextViewText(R.id.nav_compact_instruction,
-                distanceToTurnMetres >= 0 && !arrived && !offRoute
-                        ? turnDistance + " · " + direction
-                        : direction);
-        compactCard.setTextViewText(R.id.nav_compact_remaining, detail);
-        compactCard.setProgressBar(R.id.nav_compact_progress, 100, progress, false);
-        compactCard.setImageViewResource(R.id.nav_compact_arrow, maneuverIcon());
-        compactCard.setOnClickPendingIntent(R.id.nav_compact_exit, exitNavigation);
-        compactCard.setOnClickPendingIntent(R.id.nav_compact_root, openApp);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_directions)
-                .setContentTitle(eta)
-                .setContentText(direction + " · " + detail)
+                .setContentTitle(main)
+                .setContentText(detail)
                 .setSubText("WAYORA · " + routeTitle)
-                .setProgress(100, progress, false)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit navigation", exitNavigation)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(main + "\n" + detail))
                 .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setShowWhen(false)
-                .setContentIntent(openApp);
-
-        if (Build.VERSION.SDK_INT >= 36) {
-            // Android 16 Live Updates require a standard notification style (no RemoteViews).
-            NotificationCompat.ProgressStyle progressStyle = new NotificationCompat.ProgressStyle()
-                    .setProgress(progress)
-                    .setStyledByProgress(true)
-                    .setProgressTrackerIcon(IconCompat.createWithResource(this, maneuverIcon()))
-                    .addProgressSegment(new NotificationCompat.ProgressStyle.Segment(100)
-                            .setColor(android.graphics.Color.rgb(196, 242, 92)));
-            for (RouteStep step : steps) {
-                int pointPosition = routeKm <= 0 ? 100 : (int) Math.round(step.startKm / routeKm * 100d);
-                if (pointPosition > progress && pointPosition < 100) {
-                    progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(pointPosition)
-                            .setColor(android.graphics.Color.rgb(228, 232, 216)));
-                }
-            }
-            progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(100)
-                    .setColor(android.graphics.Color.rgb(196, 242, 92)));
-            builder.setStyle(progressStyle)
-                    .setRequestPromotedOngoing(true)
-                    .setShortCriticalText(compactEta(remainingSeconds, arrived));
-        } else {
-            // Keep the existing custom, branded notification on Android 8–15.
-            builder.setCustomContentView(compactCard)
-                    .setCustomBigContentView(navigationCard)
-                    .setCustomHeadsUpContentView(navigationCard);
-        }
-        return builder.build();
-    }
-
-    private static String compactEta(double seconds, boolean hasArrived) {
-        if (hasArrived) return "Here";
-        int minutes = Math.max(0, (int) Math.round(seconds / 60d));
-        if (minutes < 60) return minutes + " min";
-        return (minutes / 60) + " hr";
-    }
-
-    private int maneuverIcon() {
-        if (arrived) return R.drawable.ic_nav_arrive;
-        if (offRoute) return R.drawable.ic_nav_uturn;
-        if (instruction == null) return R.drawable.ic_nav_arrow;
-        String normalized = instruction.toLowerCase(Locale.ROOT);
-        if (normalized.contains("uturn") || normalized.contains("u-turn") || normalized.contains("u turn")) {
-            return R.drawable.ic_nav_uturn;
-        }
-        if (normalized.contains("left")) return R.drawable.ic_nav_left;
-        if (normalized.contains("right")) return R.drawable.ic_nav_right;
-        return R.drawable.ic_nav_arrow;
+                .setContentIntent(openApp)
+                .build();
     }
 
     private int pendingIntentFlags() {
@@ -416,7 +333,7 @@ public final class NavigationTrackingService extends Service implements Location
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "Live navigation", NotificationManager.IMPORTANCE_HIGH);
+                CHANNEL_ID, "Live navigation", NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("Ongoing route directions while WAYORA is minimized");
         channel.setSound(null, null);
         channel.enableVibration(false);
