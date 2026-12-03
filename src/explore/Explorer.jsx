@@ -1914,6 +1914,16 @@ export default function Explorer({ user, login }) {
     return () => document.body.classList.remove("wayora-nav-active");
   }, [navActive]);
 
+  useEffect(() => {
+    const stopFromNativeNotification = () => stopNavigation();
+    window.WAYORA_STOP_NAVIGATION_FROM_NATIVE = stopFromNativeNotification;
+    return () => {
+      if (window.WAYORA_STOP_NAVIGATION_FROM_NATIVE === stopFromNativeNotification) {
+        delete window.WAYORA_STOP_NAVIGATION_FROM_NATIVE;
+      }
+    };
+  }, [navActive]);
+
   // Mobile sheet coordination with map pins & map picking states
   const activePlaceObj = poi || (selectedMapPoi?.id === place ? selectedMapPoi : null);
   useEffect(() => {

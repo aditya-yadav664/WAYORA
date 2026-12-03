@@ -5,10 +5,13 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -19,10 +22,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Base64;
 import android.view.View;
+import android.view.Gravity;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -35,6 +41,10 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
@@ -57,6 +67,8 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class WayoraActivity extends Activity {
+    public static final String ACTION_STOP_NAVIGATION_FROM_NOTIFICATION =
+            "com.wayora.app.action.STOP_NAVIGATION_FROM_NOTIFICATION";
     private static final String TAG = "Wayora";
     private static final String APP_HOST = "wayora.app";
     private static final String APP_URL = "https://wayora.app/explore";
@@ -82,23 +94,35 @@ public final class WayoraActivity extends Activity {
     private int pendingMicPermissionId = -1;
     private String pendingNavigationPayload;
     private boolean navigationTrackingStarted;
+    private boolean pendingNativeNavigationStop;
+    private int navigationStopAttempts;
+    private View splashOverlay;
+    private long splashShownAt;
+    private boolean splashDismissScheduled;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prepareSystemBars();
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(11, 16, 17));
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        configureWebView(webView);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(11, 16, 17));
-        root.addView(webView, new FrameLayout.LayoutParams(
+        splashOverlay = createSplashOverlay();
+        splashShownAt = SystemClock.elapsedRealtime();
+        root.addView(splashOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.rgb(11, 16, 17));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        configureWebView(webView);
+        root.addView(webView, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
 
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
             Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
@@ -111,6 +135,104 @@ public final class WayoraActivity extends Activity {
 
         handleIntent(getIntent());
         webView.loadUrl(APP_URL);
+    }
+
+    private View createSplashOverlay() {
+        FrameLayout splash = new FrameLayout(this);
+        splash.setBackgroundColor(Color.rgb(11, 16, 17));
+        splash.setClickable(true);
+        splash.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        splash.setContentDescription("WAYORA is loading");
+
+        LinearLayout stack = new LinearLayout(this);
+        stack.setGravity(Gravity.CENTER_HORIZONTAL);
+        stack.setOrientation(LinearLayout.VERTICAL);
+
+        FrameLayout logoHalo = new FrameLayout(this);
+        GradientDrawable halo = new GradientDrawable();
+        halo.setShape(GradientDrawable.OVAL);
+        halo.setColor(Color.rgb(20, 36, 34));
+        halo.setStroke(dp(1), Color.argb(90, 197, 243, 106));
+        logoHalo.setBackground(halo);
+        logoHalo.setElevation(dp(12));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher_foreground);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams logoParams = new FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER);
+        logoHalo.addView(logo, logoParams);
+        LinearLayout.LayoutParams haloParams = new LinearLayout.LayoutParams(dp(108), dp(108));
+        stack.addView(logoHalo, haloParams);
+
+        TextView name = new TextView(this);
+        name.setText("WAYORA");
+        name.setTextColor(Color.rgb(244, 248, 240));
+        name.setTextSize(25);
+        name.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        name.setLetterSpacing(0.18f);
+        name.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nameParams.topMargin = dp(18);
+        stack.addView(name, nameParams);
+
+        TextView tagline = new TextView(this);
+        tagline.setText("Know more than the way.");
+        tagline.setTextColor(Color.rgb(157, 178, 169));
+        tagline.setTextSize(13);
+        tagline.setLetterSpacing(0.035f);
+        tagline.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams taglineParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        taglineParams.topMargin = dp(5);
+        stack.addView(tagline, taglineParams);
+
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(197, 243, 106)));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(112), dp(3));
+        progressParams.topMargin = dp(32);
+        stack.addView(progress, progressParams);
+
+        FrameLayout.LayoutParams stackParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+        );
+        splash.addView(stack, stackParams);
+
+        logoHalo.setAlpha(0f);
+        logoHalo.setScaleX(0.72f);
+        logoHalo.setScaleY(0.72f);
+        logoHalo.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(620).setInterpolator(new DecelerateInterpolator(1.6f)).start();
+        name.setAlpha(0f);
+        name.setTranslationY(dp(9));
+        name.animate().alpha(1f).translationY(0f).setStartDelay(160)
+                .setDuration(480).setInterpolator(new DecelerateInterpolator()).start();
+        tagline.setAlpha(0f);
+        tagline.animate().alpha(1f).setStartDelay(330).setDuration(420).start();
+        return splash;
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void dismissSplashWhenReady() {
+        if (splashOverlay == null || splashDismissScheduled) return;
+        splashDismissScheduled = true;
+        long readyAt = SystemClock.elapsedRealtime();
+        long remaining = Math.max(900, 1050 - (readyAt - splashShownAt));
+        mainHandler.postDelayed(() -> {
+            View overlay = splashOverlay;
+            if (overlay == null) return;
+            overlay.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+                if (overlay.getParent() instanceof FrameLayout) {
+                    ((FrameLayout) overlay.getParent()).removeView(overlay);
+                }
+                if (splashOverlay == overlay) splashOverlay = null;
+            }).start();
+        }, remaining);
     }
 
     private void prepareSystemBars() {
@@ -175,7 +297,9 @@ public final class WayoraActivity extends Activity {
             super.onPageFinished(view, url);
             if (isAppUrl(Uri.parse(url))) {
                 pageReady = true;
+                dismissSplashWhenReady();
                 deliverPendingOAuthCallback();
+                deliverPendingNativeNavigationStop();
             }
         }
     }
@@ -844,15 +968,36 @@ public final class WayoraActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
-        if (intent == null || intent.getData() == null) return;
-        Uri uri = intent.getData();
-        if ("wayora".equalsIgnoreCase(uri.getScheme())
-                && "auth".equalsIgnoreCase(uri.getHost())
-                && "/callback".equals(uri.getPath())) {
-            pendingOAuthCallback = uri;
+        if (intent == null) return;
+        if (ACTION_STOP_NAVIGATION_FROM_NOTIFICATION.equals(intent.getAction())) {
+            stopNavigationTrackingFromNotification();
+            return;
+        }
+        if (intent.getData() == null) return;
+        Uri callback = normalizeOAuthCallback(intent.getData());
+        if (callback != null) {
+            pendingOAuthCallback = callback;
             callbackAttempts = 0;
             deliverPendingOAuthCallback();
         }
+    }
+
+    private Uri normalizeOAuthCallback(Uri uri) {
+        if (uri == null || !"wayora".equalsIgnoreCase(uri.getScheme())) return null;
+        String host = uri.getHost();
+        String path = uri.getPath();
+        boolean standard = "auth".equalsIgnoreCase(host)
+                && ("/callback".equals(path) || "/callback/".equals(path));
+        boolean browserNormalized = (host == null || host.isEmpty())
+                && ("/auth/callback".equals(path) || "/callback".equals(path));
+        if (!standard && !browserNormalized) return null;
+        return new Uri.Builder()
+                .scheme("wayora")
+                .authority("auth")
+                .path("/callback")
+                .encodedQuery(uri.getEncodedQuery())
+                .encodedFragment(uri.getEncodedFragment())
+                .build();
     }
 
     private void deliverPendingOAuthCallback() {
@@ -872,11 +1017,44 @@ public final class WayoraActivity extends Activity {
     }
 
     private void handleOAuthCallback(Uri uri) {
-        if ("wayora".equalsIgnoreCase(uri.getScheme())) {
-            pendingOAuthCallback = uri;
+        Uri callback = normalizeOAuthCallback(uri);
+        if (callback != null) {
+            pendingOAuthCallback = callback;
             callbackAttempts = 0;
             deliverPendingOAuthCallback();
         }
+    }
+
+    private void stopNavigationTrackingFromNotification() {
+        pendingNavigationPayload = null;
+        navigationTrackingStarted = false;
+        pendingNativeNavigationStop = true;
+        navigationStopAttempts = 0;
+        Intent stop = new Intent(this, NavigationTrackingService.class)
+                .setAction(NavigationTrackingService.ACTION_STOP);
+        try {
+            startService(stop);
+        } catch (RuntimeException failure) {
+            stopService(new Intent(this, NavigationTrackingService.class));
+        }
+        deliverPendingNativeNavigationStop();
+    }
+
+    private void deliverPendingNativeNavigationStop() {
+        if (!pendingNativeNavigationStop || !pageReady || webView == null) return;
+        webView.evaluateJavascript(
+                "(function(){if(typeof window.WAYORA_STOP_NAVIGATION_FROM_NATIVE==='function'){"
+                        + "window.WAYORA_STOP_NAVIGATION_FROM_NATIVE();return true;}return false;})()",
+                result -> {
+                    if ("true".equals(result)) {
+                        pendingNativeNavigationStop = false;
+                    } else if (++navigationStopAttempts < 40) {
+                        mainHandler.postDelayed(this::deliverPendingNativeNavigationStop, 250);
+                    } else {
+                        Log.w(TAG, "The app screen did not become ready to close live directions.");
+                    }
+                }
+        );
     }
 
     @Override
