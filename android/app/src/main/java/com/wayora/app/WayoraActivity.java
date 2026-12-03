@@ -407,14 +407,20 @@ public final class WayoraActivity extends Activity {
 
     private final class NativeBridge {
         @JavascriptInterface
-        public void openAuth(String rawUrl) {
-            Uri uri = Uri.parse(rawUrl);
+        public boolean openAuth(String rawUrl) {
+            Uri uri;
+            try {
+                uri = Uri.parse(rawUrl);
+            } catch (RuntimeException invalidUrl) {
+                Log.w(TAG, "Could not parse the Google sign-in URL.", invalidUrl);
+                return false;
+            }
             if (!"https".equalsIgnoreCase(uri.getScheme())
                     || uri.getHost() == null
                     || uri.getPath() == null
                     || !uri.getPath().contains("/auth/v1/authorize")) {
                 Log.w(TAG, "Blocked an unexpected native sign-in URL.");
-                return;
+                return false;
             }
             runOnUiThread(() -> {
                 try {
@@ -423,6 +429,7 @@ public final class WayoraActivity extends Activity {
                     Toast.makeText(WayoraActivity.this, "A browser is needed to sign in with Google.", Toast.LENGTH_LONG).show();
                 }
             });
+            return true;
         }
 
         @JavascriptInterface

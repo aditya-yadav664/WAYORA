@@ -172,13 +172,18 @@ export default function Atlas({
         });
         map.addControl(new maplibregl.NavigationControl());
         map.addControl(new maplibregl.FullscreenControl());
-        map.addControl(
-          new maplibregl.AttributionControl({
-            compact: false,
-            customAttribution:
-              '<a href="https://www.geoapify.com/">Geoapify</a> · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>',
-          }),
-        );
+        const compactAttribution = window.matchMedia("(max-width: 767px)").matches;
+        map.addControl(new maplibregl.AttributionControl({ compact: compactAttribution }));
+        if (compactAttribution) {
+          // MapLibre initially expands its compact credits. Collapse them once
+          // the map is ready, leaving the built-in credits button available.
+          map.once("idle", () => {
+            const control = el.current?.querySelector(
+              ".maplibregl-ctrl-attrib.maplibregl-compact-show",
+            );
+            control?.querySelector(".maplibregl-ctrl-attrib-button")?.click();
+          });
+        }
         resize = new ResizeObserver(() => map.resize());
         resize.observe(el.current);
         map.on("error", (e) => {

@@ -8,6 +8,7 @@ import {
   Home,
   LogOut,
   Menu,
+  Sparkles,
   ShieldCheck,
   Users,
   X,
@@ -337,11 +338,19 @@ function App() {
       if (error) throw error;
       if (nativeBridge) {
         if (!data?.url) throw new Error("Google sign-in could not be opened.");
-        nativeBridge.openAuth(data.url);
+        if (typeof nativeBridge.openAuth !== "function") {
+          throw new Error("This app build cannot open the Google sign-in browser.");
+        }
+        const opened = nativeBridge.openAuth(data.url);
+        if (opened === false) throw new Error("Android could not open a browser for Google sign-in.");
       }
-    } catch {
-      localStorage.removeItem("wayora_native_oauth_return_path_v1");
-      message("Could not start Google sign-in. Please try again.");
+    } catch (error) {
+      try {
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+      } catch {
+        /* Keep the actionable sign-in error visible even when storage is unavailable. */
+      }
+      message(`Could not start Google sign-in: ${error?.message || "Unknown error."}`);
     } finally {
       working(false);
     }
@@ -592,14 +601,14 @@ function App() {
           <button
             className="secondary google-login"
             disabled={busy}
-            onClick={signWithGoogle}
+            onClick={() => signWithGoogle()}
           >
             Continue with Google
           </button>
         )}
         <p role="status">{status}</p>
       </dialog>
-      <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}`} aria-label="Mobile bottom navigation">
+      <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}${isNativeApp && isExplore ? " has-gemini" : ""}`} aria-label="Mobile bottom navigation">
         <a href="/explore" aria-current={isExplore ? "page" : undefined}>
           <Compass size={18} />
           <span>Explore</span>
@@ -612,6 +621,17 @@ function App() {
           <ShieldCheck size={18} />
           <span>SafeTrack</span>
         </a>
+        {isNativeApp && isExplore && (
+          <button
+            type="button"
+            className="native-gemini-nav"
+            onClick={() => window.dispatchEvent(new Event("wayora:open-gemini"))}
+            aria-label="Open Gemini Live assistant"
+          >
+            <Sparkles size={18} />
+            <span>Gemini</span>
+          </button>
+        )}
         {!isNativeApp && (
           <a href="/" aria-current={isHome ? "page" : undefined}>
             <Home size={18} />

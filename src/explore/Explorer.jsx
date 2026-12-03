@@ -220,6 +220,14 @@ export default function Explorer({ user, login }) {
     [simActive, setSimActive] = useState(false),
     [simPlaying, setSimPlaying] = useState(false),
     [simDistanceKm, setSimDistanceKm] = useState(0);
+  useEffect(() => {
+    const openGemini = () => {
+      setMobileSheet(null);
+      setMobileVoiceOpen(true);
+    };
+    window.addEventListener("wayora:open-gemini", openGemini);
+    return () => window.removeEventListener("wayora:open-gemini", openGemini);
+  }, []);
   const controller = useRef(null),
     locateId = useRef(0),
     locateWatchRef = useRef(null),

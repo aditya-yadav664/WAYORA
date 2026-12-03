@@ -212,6 +212,11 @@
   .maplibregl-ctrl-attrib {
     font-size: 9px;
   }
+  html.wayora-native-app .atlas.mobile .maplibregl-ctrl-attrib {
+    max-width: min(72vw, 260px);
+    white-space: normal;
+    border-radius: 8px;
+  }
 }
 .discovery {
   width: min(920px, 95vw);

@@ -176,6 +176,15 @@ export function GeminiVoiceAssistant({
     }
   }
 
+  useEffect(() => {
+    const openAssistant = () => {
+      setOpen(true);
+      if (state === "idle" && hasKey) void startLiveSession();
+    };
+    window.addEventListener("wayora:open-gemini", openAssistant);
+    return () => window.removeEventListener("wayora:open-gemini", openAssistant);
+  }, [hasKey, state]);
+
   function handleSaveKey(e) {
     e.preventDefault();
     const cleaned = apiKeyDraft.trim();
