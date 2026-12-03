@@ -20,11 +20,17 @@ import { mapStyle } from "./style";
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 const fc = (features) => ({ type: "FeatureCollection", features });
-function fit(map, r) {
+function fit(map, r, isMobile = false, bottomPadding = 180) {
   if (!map || !r) return;
   const b = new maplibregl.LngLatBounds();
   for (const p of r.line.coordinates) b.extend(p);
-  map.fitBounds(b, { padding: 55, maxZoom: 16, duration: 350 });
+  map.fitBounds(b, {
+    padding: isMobile
+      ? { top: 84, right: 30, bottom: Math.max(70, bottomPadding), left: 30 }
+      : 55,
+    maxZoom: 16,
+    duration: 350,
+  });
 }
 export default function Atlas({
   routes,
@@ -67,6 +73,13 @@ export default function Atlas({
   trafficData = null,
   trafficLoading = false,
   trafficError = "",
+  isMobile = false,
+  mobileBottomPadding = 180,
+  activityMode: controlledActivityMode,
+  onChangeActivityMode,
+  poiScope: controlledPoiScope,
+  onChangePoiScope,
+  onAtlasApi,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
@@ -74,9 +87,13 @@ export default function Atlas({
     lastRecenterSeqRef = useRef(-1),
     destRef = useRef(destination);
   destRef.current = destination;
-  const [activityMode, setActivityMode] = useState("typical"),
+  const [internalActivityMode, setInternalActivityMode] = useState("typical"),
     [activitySection, selectActivity] = useState(null);
-  const [poiScope, setPoiScope] = useState("route");
+  const [internalPoiScope, setInternalPoiScope] = useState("route");
+  const activityMode = controlledActivityMode ?? internalActivityMode;
+  const setActivityMode = onChangeActivityMode ?? setInternalActivityMode;
+  const poiScope = controlledPoiScope ?? internalPoiScope;
+  const setPoiScope = onChangePoiScope ?? setInternalPoiScope;
   const [mapPlaces, setMapPlaces] = useState([]);
   const pulse = usePulse(activityMode === "live", sections);
   latest.current = {
@@ -93,6 +110,8 @@ export default function Atlas({
     onPickEndpoint,
     navActive,
     onBreakFollow,
+    isMobile,
+    mobileBottomPadding,
   };
   const popup = useRef(null),
     livePopup = useRef(null);
@@ -201,7 +220,12 @@ export default function Atlas({
             type: "circle",
             source: "map-places",
             paint: {
-              "circle-radius": ["case", ["has", "point_count"], 11, 5],
+              "circle-radius": [
+                "case",
+                ["has", "point_count"],
+                isMobile ? 13 : 11,
+                isMobile ? 7 : 5,
+              ],
               "circle-color": [
                 "match",
                 ["get", "group"],
@@ -350,7 +374,12 @@ export default function Atlas({
             type: "circle",
             source: "places",
             paint: {
-              "circle-radius": ["case", ["has", "point_count"], 13, 6],
+              "circle-radius": [
+                "case",
+                ["has", "point_count"],
+                isMobile ? 16 : 13,
+                isMobile ? 8 : 6,
+              ],
               "circle-color": [
                 "match",
                 ["get", "group"],
@@ -422,7 +451,14 @@ export default function Atlas({
               e.originalEvent.target.closest?.(".maplibregl-popup")
             )
               return;
-            const f = map.queryRenderedFeatures(e.point, {
+            const hitPad = latest.current.isMobile ? 16 : 0;
+            const queryTarget = hitPad
+              ? [
+                  [e.point.x - hitPad, e.point.y - hitPad],
+                  [e.point.x + hitPad, e.point.y + hitPad],
+                ]
+              : e.point;
+            const f = map.queryRenderedFeatures(queryTarget, {
               layers: ["points", "footprints-fill", "map-points"],
             })[0];
             if (!f) return;
@@ -715,7 +751,7 @@ export default function Atlas({
             type: "circle",
             source: "community",
             paint: {
-              "circle-radius": 8,
+              "circle-radius": isMobile ? 10 : 8,
               "circle-color": [
                 "match",
                 ["get", "category"],
@@ -740,7 +776,14 @@ export default function Atlas({
           map.on("click", (event) => {
             const c = latest.current.community;
             if (c.picking) return;
-            const f = map.queryRenderedFeatures(event.point, {
+            const hitPad = latest.current.isMobile ? 14 : 0;
+            const target = hitPad
+              ? [
+                  [event.point.x - hitPad, event.point.y - hitPad],
+                  [event.point.x + hitPad, event.point.y + hitPad],
+                ]
+              : event.point;
+            const f = map.queryRenderedFeatures(target, {
               layers: ["community"],
             })[0];
             if (f) c.select(c.reports.find((r) => r.id === f.properties.id));
@@ -1208,7 +1251,7 @@ export default function Atlas({
       if (wasNavigating.current) {
         wasNavigating.current = false;
         m.easeTo({ bearing: 0, pitch: 0, duration: 380 });
-        if (r) fit(m, r);
+        if (r) fit(m, r, isMobile, mobileBottomPadding);
       }
       return;
     }
@@ -1256,7 +1299,7 @@ export default function Atlas({
   useEffect(() => {
     if (!ready || !r || !mapRef.current) return;
     const m = mapRef.current;
-    if (!navActive) fit(m, r);
+    if (!navActive) fit(m, r, isMobile, mobileBottomPadding);
     const coords = r.line.coordinates;
     const markers = [coords[0], coords.at(-1)].map((p, i) => {
       const element = document.createElement("b");
@@ -1477,8 +1520,37 @@ export default function Atlas({
         : r
           ? r.places.filter((p) => p.metres <= corridorWidth)
           : mapPlaces;
+
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    mapRef.current.resize();
+  }, [ready, isMobile, mobileBottomPadding, navActive]);
+
+  useEffect(() => {
+    if (!onAtlasApi) return;
+    onAtlasApi({
+      ready,
+      fitRoute: () => fit(mapRef.current, r, isMobile, mobileBottomPadding),
+      flyTo: (coords, zoom = 15) =>
+        mapRef.current?.flyTo({ center: coords, zoom }),
+      getCenter: () => mapRef.current?.getCenter().toArray(),
+      legendPlaces,
+      pulse,
+      activitySection,
+    });
+  }, [
+    onAtlasApi,
+    ready,
+    r,
+    isMobile,
+    mobileBottomPadding,
+    legendPlaces,
+    pulse,
+    activitySection,
+  ]);
+
   return (
-    <div className="atlas">
+    <div className={`atlas ${isMobile ? "mobile" : ""}`}>
       <div
         ref={el}
         className="canvas"
@@ -1489,18 +1561,18 @@ export default function Atlas({
       />
       {community.picking && !navActive && (
         <div className="pick-hint" role="status">
-          Click the street condition on the map.
+          Tap the street condition on the map.
         </div>
       )}
       {pickingVia && !navActive && (
         <div className="pick-hint" role="status">
-          Click any preferred street or junction on the map to route through it.
+          Tap any preferred street or junction on the map to route through it.
         </div>
       )}
       {mapPickMode && !navActive && (
         <div className="pick-hint interactive" role="status">
           <span>
-            Click map to set{" "}
+            Tap map to set{" "}
             <strong>{mapPickMode === "from" ? "Starting point (A)" : "Destination (B)"}</strong>
           </span>
           <span className="pick-hint-btns">
@@ -1524,7 +1596,7 @@ export default function Atlas({
           </span>
         </div>
       )}
-      {!navActive && (
+      {!navActive && !isMobile && (
         <>
           <details className="map-filters">
             <summary>Map layers & legend</summary>

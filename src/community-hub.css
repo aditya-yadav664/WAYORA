@@ -1015,18 +1015,117 @@
   margin: 4px 0 0;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1023px) {
   .ch-entrance-hero,
   .ch-main-grid,
   .ch-live-hero-grid,
   .ch-share-controls,
-  .ch-post-meta {
-    grid-template-columns: 1fr;
+  .ch-post-meta,
+  .ch-feed-toolbar {
+    grid-template-columns: minmax(0, 1fr);
   }
   .ch-preview-grid {
     grid-template-columns: 1fr;
   }
   .ch-live-hero-footer .ch-share-cta {
     width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .ch-shell {
+    min-height: calc(100dvh - var(--mobile-header-h, 54px) - var(--safe-top, 0px));
+    padding-bottom: 32px;
+  }
+  .ch-header-inner {
+    padding: 12px 0;
+    gap: 10px;
+  }
+  .ch-brand-title h1 {
+    font-size: 20px;
+  }
+  .ch-entrance {
+    padding-top: 16px;
+  }
+  .ch-entrance-hero {
+    padding: 18px;
+    gap: 18px;
+    border-radius: 18px;
+  }
+  .ch-entrance-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .ch-entrance-metrics strong {
+    font-size: 18px;
+  }
+  .ch-workspace {
+    padding-top: 14px;
+    gap: 14px;
+  }
+  .ch-card,
+  .ch-post-card {
+    padding: 15px;
+    border-radius: 16px;
+    min-width: 0;
+  }
+  .ch-left-col,
+  .ch-right-col {
+    min-width: 0;
+  }
+  .ch-map-frame {
+    height: 240px;
+  }
+  .ch-density-strip {
+    grid-template-columns: 1fr;
+  }
+  .ch-loc-filter-pills,
+  .ch-cat-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 3px;
+    scrollbar-width: none;
+  }
+  .ch-loc-filter-pills button,
+  .ch-cat-pills button {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .ch-share-controls select,
+  .ch-loc-search input,
+  .ch-note-input,
+  .ch-post-meta select,
+  .ch-composer textarea,
+  .ch-presence-post-box textarea,
+  .ch-feed-toolbar select,
+  .ch-reply-box input,
+  .ch-search-box input,
+  .ch-live-hero-grid select,
+  .ch-live-hero-grid input {
+    font-size: 16px;
+  }
+  .ch-google-hero-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 12px 16px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 374px) {
+  .ch-entrance-hero,
+  .ch-card,
+  .ch-post-card {
+    padding: 12px;
+  }
+  .ch-entrance-metrics {
+    grid-template-columns: 1fr;
+  }
+  .ch-post-head {
+    flex-wrap: wrap;
+  }
+  .ch-reply-box {
+    grid-template-columns: 1fr;
   }
 }

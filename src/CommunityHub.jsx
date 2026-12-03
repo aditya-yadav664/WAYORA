@@ -529,6 +529,7 @@ export function CommunityHub({
     if (!user || !mapEl.current) return;
     const c = new AbortController();
     let m;
+    let resizeObs;
     (async () => {
       try {
         const style = await mapStyle(c.signal);
@@ -542,6 +543,8 @@ export function CommunityHub({
         });
         mapRef.current = m;
         m.addControl(new maplibregl.NavigationControl());
+        resizeObs = new ResizeObserver(() => m.resize());
+        resizeObs.observe(mapEl.current);
         m.on("click", (ev) => {
           setPickingOnMap((picking) => {
             if (!picking) return false;
@@ -608,6 +611,7 @@ export function CommunityHub({
     })();
     return () => {
       c.abort();
+      resizeObs?.disconnect();
       setMapReady(false);
       m?.remove();
     };

@@ -780,7 +780,7 @@
   line-height: 1.45;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1023px) {
   .comm-showcase,
   .dl-transit-layout {
     grid-template-columns: 1fr;
@@ -799,15 +799,69 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 767px) {
+  .dl-hero-grid {
+    padding-block: 28px;
+    gap: 24px;
+  }
+  .dl-copy h1 {
+    font-size: clamp(32px, 9.5vw, 54px);
+    margin: 12px 0 14px;
+  }
+  .dl-lead {
+    font-size: 15px;
+  }
   .dl-metrics-grid,
   .dl-usecase-grid {
     grid-template-columns: 1fr;
   }
-  .dl-usecase-panel {
-    padding: 20px;
+  .dl-usecase-panel,
+  .dl-transit-panel,
+  .comm-showcase,
+  .dl-formula-card {
+    padding: 16px;
+    border-radius: 16px;
   }
   .dl-section {
-    padding-block: 48px;
+    padding-block: 40px;
+  }
+  .dl-mode-pills {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dl-mode-pills button {
+    justify-content: center;
+    padding: 6px 8px;
+  }
+  .dl-transit-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dl-transit-tabs button {
+    justify-content: center;
+    padding: 8px 6px;
+    font-size: 12px;
+  }
+  .dl-transit-cta-row small {
+    min-width: 0;
+    width: 100%;
+  }
+  .dl-formula-tabs button {
+    flex: 1;
+    justify-content: center;
+    font-size: 13px;
+    padding: 9px 10px;
+  }
+}
+
+@media (max-width: 374px) {
+  .dl-preview-head,
+  .dl-preview-foot {
+    padding: 12px;
+  }
+  .dl-card {
+    padding: 16px;
   }
 }

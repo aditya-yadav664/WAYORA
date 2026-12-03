@@ -295,3 +295,53 @@
     right: 12px;
   }
 }
+
+@media (max-width: 767px) {
+  .gva-root.is-mobile {
+    position: fixed;
+    right: 10px;
+    z-index: 42;
+    transition: bottom 0.22s ease, opacity 0.16s ease;
+  }
+  .gva-root.is-mobile.is-obscured:not(.is-open) {
+    z-index: 20;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .gva-root.is-mobile.is-open {
+    left: 0;
+    right: 0;
+    bottom: calc(var(--mobile-bnav-h, 56px) + env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 55;
+  }
+  .gva-root.is-mobile.in-nav.is-open {
+    bottom: env(safe-area-inset-bottom, 0px) !important;
+  }
+  .gva-root.is-mobile .gva-panel {
+    width: 100%;
+    max-width: 640px;
+    margin-inline: auto;
+    max-height: min(440px, 72dvh);
+    border-radius: 20px 20px 0 0;
+    padding: 14px 14px 16px;
+  }
+  .gva-root.is-mobile .gva-text-row input,
+  .gva-root.is-mobile .gva-key-row input {
+    font-size: 16px;
+  }
+  .gva-fab {
+    padding: 9px 12px;
+    font-size: 12px;
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 374px) {
+  .gva-controls {
+    flex-wrap: wrap;
+  }
+  .gva-ctrl-btn {
+    padding: 8px 6px;
+    font-size: 11.5px;
+  }
+}

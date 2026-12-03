@@ -1,6 +1,17 @@
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowUpRight, CheckCircle2, ChevronDown, LogOut, Menu, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  Compass,
+  Home,
+  LogOut,
+  Menu,
+  ShieldCheck,
+  Users,
+  X,
+} from "lucide-react";
 const Explorer = React.lazy(() => import("./explore/Explorer"));
 const TrafficDemo = React.lazy(() =>
   import("./TrafficDemo").then((m) => ({ default: m.TrafficDemo })),
@@ -22,6 +33,7 @@ import {
 import { loadSafetyConfig } from "./explore/safetyAlerts";
 import { supabase } from "./supabase";
 import "./styles.css";
+import "./mobile-ui.css";
 const nav = [
   ["Core idea", "discover"],
   ["Scoring", "formula"],
@@ -271,24 +283,39 @@ function App() {
   const isCommunity = path === "/community";
   const isSafety = path === "/safety";
   const isTrack = path === "/track";
+  const isHome = !isExplore && !isTrafficDemo && !isCommunity && !isSafety && !isTrack;
+
+  useEffect(() => {
+    const cls = document.body.classList;
+    cls.toggle("route-explore", isExplore);
+    cls.toggle("route-track", isTrack);
+    cls.toggle("route-community", isCommunity);
+    cls.toggle("route-safety", isSafety);
+    cls.toggle("route-home", isHome);
+    cls.toggle("route-traffic", isTrafficDemo);
+  }, [isExplore, isTrack, isCommunity, isSafety, isHome, isTrafficDemo]);
+
   return (
     <>
-      <header>
+      <header className={isExplore ? "hdr-explore" : ""}>
         <div className="bar">
           <Brand />
-          <nav className={open ? "opened" : ""} onClick={() => menu(false)}>
+          <nav className={open ? "opened" : ""} aria-label="Main navigation" onClick={() => menu(false)}>
             <NavLinks />
           </nav>
           <div className="actions">
-            <a className="primary compact" href="/explore">
-              Explore WAYORA <ArrowUpRight />
-            </a>
+            {!isExplore && (
+              <a className="primary compact hdr-explore-cta" href="/explore">
+                Explore <span className="hdr-cta-suffix">WAYORA</span> <ArrowUpRight />
+              </a>
+            )}
             {user ? (
               <div className="top-profile-wrap" ref={profileWrapRef}>
                 <button
                   type="button"
                   className="top-profile-pill"
                   aria-expanded={profileOpen}
+                  aria-label="Account profile and settings"
                   onClick={() => setProfileOpen((v) => !v)}
                 >
                   {profileAvatar ? (
@@ -368,15 +395,51 @@ function App() {
             )}
             <button
               className="hamb"
-              aria-label="Toggle navigation"
+              aria-label={open ? "Close navigation menu" : "Open navigation menu"}
               aria-expanded={open}
               onClick={() => menu(!open)}
             >
-              {open ? <X /> : <Menu />}
+              {open ? <X size={20} /> : <Menu size={20} />}
             </button>
           </div>
         </div>
       </header>
+      {open && (
+        <>
+          <div className="mobile-drawer-backdrop" onClick={() => menu(false)} aria-hidden="true" />
+          <aside className="mobile-drawer" aria-label="Mobile navigation menu">
+            <div className="mobile-drawer-head">
+              <strong>Navigate WAYORA</strong>
+              <button type="button" className="mobile-drawer-close" onClick={() => menu(false)} aria-label="Close menu">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mobile-drawer-section">
+              <small>App Views</small>
+              <a href="/explore" aria-current={isExplore ? "page" : undefined} onClick={() => menu(false)}>
+                <Compass size={16} /> Explore Map &amp; Routes
+              </a>
+              <a href="/community" aria-current={isCommunity ? "page" : undefined} onClick={() => menu(false)}>
+                <Users size={16} /> Community Circle
+              </a>
+              <a href="/safety" aria-current={isSafety ? "page" : undefined} onClick={() => menu(false)}>
+                <ShieldCheck size={16} /> Wayora SafeTrack
+              </a>
+              <a href="/traffic-demo" aria-current={isTrafficDemo ? "page" : undefined} onClick={() => menu(false)}>
+                <ArrowUpRight size={16} /> Live Traffic Sandbox
+              </a>
+            </div>
+            <div className="mobile-drawer-section">
+              <small>Platform Overview</small>
+              {nav.map(([label, id]) => (
+                <a key={id} href={"/#" + id} onClick={() => menu(false)}>
+                  {label}
+                </a>
+              ))}
+            </div>
+          </aside>
+        </>
+      )}
       {isExplore ? (
         <React.Suspense fallback={<p>Loading route explorer…</p>}>
           <Explorer user={user} login={() => show("Log in")} />
@@ -463,6 +526,24 @@ function App() {
         )}
         <p role="status">{status}</p>
       </dialog>
+      <nav className="mobile-bottom-nav" aria-label="Mobile bottom navigation">
+        <a href="/explore" aria-current={isExplore ? "page" : undefined}>
+          <Compass size={18} />
+          <span>Explore</span>
+        </a>
+        <a href="/community" aria-current={isCommunity ? "page" : undefined}>
+          <Users size={18} />
+          <span>Community</span>
+        </a>
+        <a href="/safety" aria-current={isSafety || isTrack ? "page" : undefined}>
+          <ShieldCheck size={18} />
+          <span>SafeTrack</span>
+        </a>
+        <a href="/" aria-current={isHome ? "page" : undefined}>
+          <Home size={18} />
+          <span>Overview</span>
+        </a>
+      </nav>
     </>
   );
 }

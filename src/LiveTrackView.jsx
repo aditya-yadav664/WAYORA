@@ -10,6 +10,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { DateTime } from "luxon";
+import { useViewport } from "./useViewport";
+import { MobileBottomSheet } from "./MobileBottomSheet";
 import { mapStyle } from "./explore/style";
 import {
   getOrCreateSafetySessionId,
@@ -47,6 +49,8 @@ export function LiveTrackView() {
   }));
   const [followCam, setFollowCam] = useState(true);
   const [nowTick, setNowTick] = useState(Date.now());
+  const { isMobile } = useViewport();
+  const [sheetSnap, setSheetSnap] = useState("peek");
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
@@ -73,6 +77,7 @@ export function LiveTrackView() {
     if (!mapEl.current) return;
     const ac = new AbortController();
     let m;
+    let resizeObs;
     (async () => {
       try {
         const style = await mapStyle(ac.signal);
@@ -86,6 +91,8 @@ export function LiveTrackView() {
         });
         mapRef.current = m;
         m.addControl(new maplibregl.NavigationControl(), "top-right");
+        resizeObs = new ResizeObserver(() => m.resize());
+        resizeObs.observe(mapEl.current);
         m.on("load", () => {
           m.addSource("planned-route", {
             type: "geojson",
@@ -143,6 +150,7 @@ export function LiveTrackView() {
     })();
     return () => {
       ac.abort();
+      resizeObs?.disconnect();
       setMapReady(false);
       markerRef.current?.remove();
       m?.remove();
@@ -194,94 +202,156 @@ export function LiveTrackView() {
     ? `https://maps.google.com/?q=${snapshot.coords[1].toFixed(6)},${snapshot.coords[0].toFixed(6)}`
     : null;
 
+  const statusPillJsx = (
+    <span
+      className={`lt-status-pill ${
+        isWaitingForGps ? "waiting" : isDeviated ? "alert" : "ok"
+      }`}
+    >
+      <Radio size={13} />
+      {isWaitingForGps
+        ? "WAITING FOR LIVE GPS"
+        : isDeviated
+          ? "ROUTE DEVIATION LIVE"
+          : "LIVE STREAM ACTIVE"}
+    </span>
+  );
+
+  const telemetryGridJsx = (
+    <div className="lt-telemetry-grid">
+      <div>
+        <small>OFF-ROUTE DRIFT</small>
+        <strong className={isDeviated ? "lt-danger" : "lt-ok"}>
+          {hasCoords ? `${snapshot.offRouteMetres} m` : "—"}
+        </strong>
+        <span>Limit {snapshot.thresholdMeters} m</span>
+      </div>
+      <div>
+        <small>LAST GPS UPDATE</small>
+        <strong>{ageText}</strong>
+        <span>
+          {snapshot.updatedAt
+            ? DateTime.fromMillis(snapshot.updatedAt)
+                .setZone("Asia/Kolkata")
+                .toFormat("h:mm:ss a")
+            : "Start Explore navigation"}
+        </span>
+      </div>
+      <div>
+        <small>LIVE COORDINATES</small>
+        <strong className="lt-coords">
+          {hasCoords
+            ? `${snapshot.coords[1].toFixed(5)}, ${snapshot.coords[0].toFixed(5)}`
+            : "No GPS fix yet"}
+        </strong>
+        <span>{snapshot.trail?.length || 0} track points</span>
+      </div>
+    </div>
+  );
+
+  const actionsJsx = (
+    <div className="lt-actions">
+      <button
+        type="button"
+        className={`lt-btn ${followCam ? "active" : ""}`}
+        onClick={() => setFollowCam((v) => !v)}
+      >
+        <LocateFixed size={14} /> {followCam ? "Following Pin" : "Center on Pin"}
+      </button>
+
+      {gMapsUrl && (
+        <a
+          className="lt-btn"
+          href={gMapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Google Maps <ArrowUpRight size={13} />
+        </a>
+      )}
+
+      <a className="lt-btn primary" href="/safety">
+        <ShieldCheck size={14} /> Safety Controls
+      </a>
+    </div>
+  );
+
   return (
     <main className="lt-shell">
       <div ref={mapEl} className="lt-map" />
 
-      {/* FLOATING HUD */}
-      <section className="lt-hud">
-        <div className="lt-hud-head">
-          <span
-            className={`lt-status-pill ${
-              isWaitingForGps ? "waiting" : isDeviated ? "alert" : "ok"
-            }`}
-          >
-            <Radio size={13} />
-            {isWaitingForGps
-              ? "WAITING FOR LIVE GPS"
-              : isDeviated
-                ? "ROUTE DEVIATION LIVE"
-                : "LIVE STREAM ACTIVE"}
-          </span>
-          <small className="lt-sid">Session {sid}</small>
-        </div>
-
-        <h1>{snapshot.travelerName} — Live Location Feed</h1>
-        <p className="lt-dest">
-          Heading toward <strong>{snapshot.destinationLabel}</strong>
-          {hasCoords && isWaitingForGps && (
-            <span className="lt-reconnect-note">
-              {" "}
-              · Showing last known spot — tracking resumes automatically when GPS reconnects.
-            </span>
-          )}
-        </p>
-
-        <div className="lt-telemetry-grid">
-          <div>
-            <small>OFF-ROUTE DRIFT</small>
-            <strong className={isDeviated ? "lt-danger" : "lt-ok"}>
-              {hasCoords ? `${snapshot.offRouteMetres} m` : "—"}
-            </strong>
-            <span>Limit {snapshot.thresholdMeters} m</span>
+      {!isMobile ? (
+        <section className="lt-hud">
+          <div className="lt-hud-head">
+            {statusPillJsx}
+            <small className="lt-sid">Session {sid}</small>
           </div>
-          <div>
-            <small>LAST GPS UPDATE</small>
-            <strong>{ageText}</strong>
-            <span>
-              {snapshot.updatedAt
-                ? DateTime.fromMillis(snapshot.updatedAt)
-                    .setZone("Asia/Kolkata")
-                    .toFormat("h:mm:ss a")
-                : "Start Explore navigation"}
-            </span>
-          </div>
-          <div>
-            <small>LIVE COORDINATES</small>
-            <strong className="lt-coords">
-              {hasCoords
-                ? `${snapshot.coords[1].toFixed(5)}, ${snapshot.coords[0].toFixed(5)}`
-                : "No GPS fix yet"}
-            </strong>
-            <span>{snapshot.trail?.length || 0} track points</span>
-          </div>
-        </div>
 
-        <div className="lt-actions">
-          <button
-            type="button"
-            className={`lt-btn ${followCam ? "active" : ""}`}
-            onClick={() => setFollowCam((v) => !v)}
-          >
-            <LocateFixed size={14} /> {followCam ? "Following Pin" : "Center on Pin"}
-          </button>
+          <h1>{snapshot.travelerName} — Live Location Feed</h1>
+          <p className="lt-dest">
+            Heading toward <strong>{snapshot.destinationLabel}</strong>
+            {hasCoords && isWaitingForGps && (
+              <span className="lt-reconnect-note">
+                {" "}
+                · Showing last known spot — tracking resumes automatically when GPS reconnects.
+              </span>
+            )}
+          </p>
 
-          {gMapsUrl && (
-            <a
-              className="lt-btn"
-              href={gMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+          {telemetryGridJsx}
+          {actionsJsx}
+        </section>
+      ) : (
+        <>
+          <div className="lt-mobile-top-badge">
+            {statusPillJsx}
+            <button
+              type="button"
+              className="lt-mobile-recenter"
+              aria-label={followCam ? "Following GPS pin" : "Center on GPS pin"}
+              onClick={() => setFollowCam(true)}
             >
-              Google Maps <ArrowUpRight size={13} />
-            </a>
-          )}
-
-          <a className="lt-btn primary" href="/safety">
-            <ShieldCheck size={14} /> Safety Controls
-          </a>
-        </div>
-      </section>
+              <LocateFixed size={17} />
+            </button>
+          </div>
+          <MobileBottomSheet
+            open={true}
+            snap={sheetSnap}
+            onSnapChange={setSheetSnap}
+            canClose={false}
+            noBackdrop={sheetSnap === "peek"}
+            title={snapshot.travelerName}
+            subtitle={`Heading toward ${snapshot.destinationLabel} · ${ageText}`}
+            peekContent={
+              <div className="lt-mobile-peek">
+                <div className="lt-mobile-kpis">
+                  <span>
+                    Drift:{" "}
+                    <strong className={isDeviated ? "lt-danger" : "lt-ok"}>
+                      {hasCoords ? `${snapshot.offRouteMetres} m` : "—"}
+                    </strong>
+                  </span>
+                  <span>Updated: <strong>{ageText}</strong></span>
+                  <span>Points: <strong>{snapshot.trail?.length || 0}</strong></span>
+                </div>
+                {actionsJsx}
+              </div>
+            }
+            ariaLabel="Live location tracker details"
+          >
+            <p className="lt-dest" style={{ marginBottom: 10 }}>
+              Session <code>{sid}</code>
+              {hasCoords && isWaitingForGps && (
+                <span className="lt-reconnect-note">
+                  {" "}
+                  · Showing last known spot — resumes automatically when GPS reconnects.
+                </span>
+              )}
+            </p>
+            {telemetryGridJsx}
+          </MobileBottomSheet>
+        </>
+      )}
     </main>
   );
 }

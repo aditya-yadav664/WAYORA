@@ -24,8 +24,16 @@ export function GeminiVoiceAssistant({
   navActive = false,
   gpsReady = false,
   onRequestGps,
+  isMobile = false,
+  bottomOffset,
+  obscured = false,
+  onOpenChange,
 }) {
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
   const [state, setState] = useState("idle"); // idle | connecting | listening | muted | thinking | speaking | ready
   const [error, setError] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
@@ -183,7 +191,14 @@ export function GeminiVoiceAssistant({
                   : "Gemini Live Voice";
 
   return (
-    <div className={`gva-root ${navActive ? "in-nav" : ""}`}>
+    <div
+      className={`gva-root ${navActive ? "in-nav" : ""} ${isMobile ? "is-mobile" : ""} ${open ? "is-open" : ""} ${obscured && !open ? "is-obscured" : ""}`}
+      style={
+        isMobile && !open && typeof bottomOffset === "number"
+          ? { bottom: `${bottomOffset}px` }
+          : undefined
+      }
+    >
       {!open ? (
         <button
           type="button"

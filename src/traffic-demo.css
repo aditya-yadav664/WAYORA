@@ -471,12 +471,29 @@
 
 @media (max-width: 820px) {
   .td-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: auto;
   }
   .td-sidebar {
     max-height: none;
+    border-right: 0;
+    border-bottom: 1px solid #2b3d3a;
+    padding: 14px;
   }
   .td-map-wrap {
     min-height: 55dvh;
+  }
+  .td-input-wrap input,
+  .td-field select {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 374px) {
+  .td-quick-actions {
+    grid-template-columns: 1fr;
+  }
+  .td-kpi-row {
+    grid-template-columns: 1fr;
   }
 }

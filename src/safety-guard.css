@@ -561,3 +561,76 @@
     padding-bottom: 10px;
   }
 }
+
+@media (max-width: 767px) {
+  .sg-shell {
+    padding: 14px 0 32px;
+    min-height: calc(100dvh - var(--mobile-header-h, 54px) - var(--safe-top, 0px));
+  }
+  .sg-stage {
+    gap: 14px;
+  }
+  .sg-command-deck {
+    padding: 16px;
+    gap: 16px;
+    border-radius: 18px;
+  }
+  .sg-vault-card {
+    padding: 15px;
+    gap: 13px;
+    border-radius: 16px;
+  }
+  .sg-deck-controls,
+  .sg-vault-actions,
+  .sg-stream-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sg-tactile-switch,
+  .sg-action-lime,
+  .sg-action-ghost {
+    width: 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+  .sg-preset-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .sg-preset-strip button {
+    min-height: 36px;
+  }
+  .sg-num-input {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 40px;
+    font-size: 16px;
+    margin-left: 0;
+  }
+  .sg-fields-row input,
+  .sg-fields-row select,
+  .sg-note-field textarea {
+    font-size: 16px;
+    min-height: 42px;
+  }
+  .sg-url-bar {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .sg-url-bar button {
+    flex-shrink: 0;
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 374px) {
+  .sg-command-deck,
+  .sg-vault-card {
+    padding: 12px;
+  }
+  .sg-preset-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

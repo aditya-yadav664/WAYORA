@@ -49,7 +49,7 @@ export function useReports() {
               AbortSignal.any([c.signal, AbortSignal.timeout(15000)]),
             );
           error = page.error;
-          if (error) break;
+          if (error || !Array.isArray(page.data)) break;
           data.push(...page.data);
           if (page.data.length < 500) break;
         }

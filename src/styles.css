@@ -7,6 +7,7 @@ html {
   scroll-padding-top: 78px;
   scrollbar-color: #1f2b2e #0b1011;
   scrollbar-width: thin;
+  overflow-x: clip;
 }
 body {
   font:
@@ -15,6 +16,8 @@ body {
     sans-serif;
   color: #f2f5ed;
   background: #0b1011;
+  margin: 0;
+  overflow-x: clip;
 }
 a,
 button {
@@ -555,22 +558,19 @@ dialog [role="status"] {
     opacity: 0.55;
   }
 }
-@media (max-width: 1020px) {
-  nav {
+@media (max-width: 1023px) {
+  nav:not(.mobile-bottom-nav) {
     display: none;
   }
   .hamb {
     display: inline-flex;
-  }
-  .opened {
-    display: flex;
-    position: absolute;
-    top: 68px;
-    left: 0;
-    right: 0;
-    background: #11191a;
+    align-items: center;
     justify-content: center;
-    padding: 18px;
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
   }
   .heroGrid {
     gap: 4%;
@@ -588,7 +588,99 @@ dialog [role="status"] {
     padding: 10px 13px;
   }
 }
-@media (max-width: 760px) {
+
+.mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10010;
+  background: rgba(4, 8, 10, 0.62);
+  backdrop-filter: blur(4px);
+}
+
+.mobile-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(320px, 86vw);
+  z-index: 10020;
+  background: linear-gradient(180deg, #10191c 0%, #0a1114 100%);
+  border-left: 1px solid #304540;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  overflow-y: auto;
+  box-shadow: -16px 0 42px rgba(0, 0, 0, 0.65);
+}
+
+.mobile-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mobile-drawer-head strong {
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  color: #f8fafc;
+}
+
+.mobile-drawer-close {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-drawer-section {
+  display: grid;
+  gap: 6px;
+}
+
+.mobile-drawer-section small {
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #79a297;
+  margin-bottom: 2px;
+}
+
+.mobile-drawer-section a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 14px;
+  font-weight: 550;
+  color: #e2e8f0;
+}
+
+.mobile-drawer-section a[aria-current="page"] {
+  background: rgba(197, 243, 106, 0.14);
+  border-color: rgba(197, 243, 106, 0.45);
+  color: #c5f36a;
+}
+
+@media (max-width: 767px) {
+  .wrap,
+  .bar {
+    width: min(1320px, calc(100% - 24px));
+  }
+  header {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
   .heroGrid,
   .split,
   .steps,
@@ -597,8 +689,8 @@ dialog [role="status"] {
     grid-template-columns: 1fr;
   }
   .heroGrid {
-    gap: 32px;
-    padding-block: 43px;
+    gap: 28px;
+    padding-block: 36px;
   }
   .wide .mapHead {
     grid-column: auto;
@@ -608,69 +700,110 @@ dialog [role="status"] {
     gap: 10px;
   }
   .section {
-    padding-block: 48px;
+    padding-block: 44px;
   }
   .split {
-    gap: 28px;
+    gap: 24px;
   }
   .bar {
-    height: 60px;
-  }
-  .opened {
-    top: 60px;
-    flex-direction: column;
-    align-items: stretch;
-    text-align: center;
-    gap: 3px;
-  }
-  .opened a {
-    padding: 8px;
+    height: var(--mobile-header-h, 54px);
+    gap: 8px;
   }
   .actions {
     gap: 8px;
   }
   .brand {
-    font-size: 18px;
+    font-size: 16.5px;
+    letter-spacing: 0.1em;
+    gap: 7px;
+  }
+  .brand svg {
+    width: 24px;
+    height: 24px;
   }
   .compact {
-    font-size: 12px;
-    padding: 6px 10px;
+    font-size: 12.5px;
+    padding: 7px 11px;
   }
-  .compact svg {
+  .hdr-explore-cta {
     display: none;
   }
-  .bar {
-    gap: 4px;
+  .compact svg {
+    width: 14px;
+    height: 14px;
   }
   .login {
-    padding: 4px;
-  }
-  .hamb {
-    padding: 4px;
+    padding: 8px 10px;
+    min-height: 36px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 12.5px;
+    font-weight: 600;
   }
   h1 {
-    font-size: clamp(55px, 12vw, 86px);
+    font-size: clamp(36px, 10.5vw, 62px);
   }
   .mapHead small {
     font-size: 9px;
   }
   .features {
-    gap: 15px;
+    gap: 14px;
   }
   .eyebrow {
-    font-size: 10px;
+    font-size: 10.5px;
   }
   .wide .mapFoot {
-    padding: 15px;
+    padding: 14px;
   }
   .footnav {
-    gap: 15px;
+    gap: 12px 18px;
   }
   .steps {
     gap: 4px;
   }
   .last {
-    padding: 50px 0;
+    padding: 44px 0;
+  }
+  dialog:not(.insights-dialog):not(.discovery) {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 18px 18px 0 0;
+    padding: 20px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+  .top-profile-popover {
+    right: -40px;
+    width: min(300px, calc(100vw - 24px));
+  }
+  body.wayora-nav-active .mobile-bottom-nav {
+    display: none;
+  }
+}
+
+@media (max-width: 374px) {
+  .wrap,
+  .bar {
+    width: calc(100% - 16px);
+  }
+  .brand {
+    font-size: 15px;
+    gap: 5px;
+  }
+  .brand svg {
+    width: 21px;
+    height: 21px;
+  }
+  .actions {
+    gap: 5px;
+  }
+  .login {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .hamb {
+    min-width: 36px;
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -795,7 +928,7 @@ dialog [role="status"] {
   color: #fca5a5;
   padding: 6px 8px;
 }
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   .top-pill-meta {
     display: none;
   }

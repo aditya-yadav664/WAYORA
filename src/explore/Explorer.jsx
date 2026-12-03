@@ -2,6 +2,8 @@ import { streetSections } from "./streetActivity";
 import { Overview, PlaceList, km, metrics } from "./Overview";
 import { placeGroups } from "./discovery";
 import { browserCoordinate } from "./geometry";
+import { useViewport } from "../useViewport";
+import { MobileBottomSheet } from "../MobileBottomSheet";
 import {
   ArrowUpDown,
   ArrowUpRight,
@@ -9,11 +11,16 @@ import {
   Bus,
   Camera,
   CarFront,
+  ChevronRight,
   Footprints,
+  GitBranch,
   GitCompareArrows,
+  Layers,
   LocateFixed,
   MapPin,
+  Maximize2,
   Navigation,
+  Search as SearchIcon,
   ShieldCheck,
 } from "lucide-react";
 import along from "@turf/along";
@@ -48,7 +55,7 @@ import {
   search as geocodePlace,
   viewportPlaces,
 } from "./api";
-import { analyse, zone } from "./analysis";
+import { analyse, clock, zone } from "./analysis";
 import {
   discoverGooglePlacesAlongRoute,
   enrichUnmatchedWithSearchText,
@@ -196,6 +203,14 @@ export default function Explorer({ user, login }) {
   const [pickingVia, setPickingVia] = useState(false);
   const [mapPickMode, setMapPickMode] = useState(null);
   const [liveNowSync, setLiveNowSync] = useState(true);
+  const { isMobile } = useViewport();
+  const [mobileSheet, setMobileSheet] = useState(null); // null | "planner" | "routes" | "layers" | "place" | "report"
+  const [mobileSnap, setMobileSnap] = useState("half"); // "peek" | "half" | "full"
+  const [mobilePrevSheet, setMobilePrevSheet] = useState(null);
+  const [mobileVoiceOpen, setMobileVoiceOpen] = useState(false);
+  const [activityMode, setActivityMode] = useState("typical");
+  const [poiScope, setPoiScope] = useState("route");
+  const [atlasApi, setAtlasApi] = useState(null);
   const [navActive, setNavActive] = useState(false),
     [navFollow, setNavFollow] = useState(true),
     [navGps, setNavGps] = useState(null),
@@ -621,6 +636,10 @@ export default function Explorer({ user, login }) {
       setRoutes(out);
       if (!streamedFirstId || !out.some((r) => r.id === streamedFirstId)) {
         if (out[0]) select(out[0].id);
+      }
+      if (isMobile) {
+        setMobileSheet("routes");
+        setMobileSnap("peek");
       }
       work(false);
       // Let browser paint Phase 1 cards & map lines before firing corridor scoring
@@ -1582,8 +1601,9 @@ export default function Explorer({ user, login }) {
     });
     setNavActive(true);
     if (navVoice) getNavSpeaker().warmUp();
-    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+    if (isMobile || (typeof window !== "undefined" && window.innerWidth <= 760)) {
       expand(false);
+      setMobileSheet(null);
     }
   }
 
@@ -1845,574 +1865,782 @@ export default function Explorer({ user, login }) {
     enrich();
     return () => c.abort();
   }, [poi, selected]);
-  return (
-    <main className="explore-app">
-      <button
-        className="drawer-toggle"
-        aria-expanded={drawer}
-        onClick={() => expand(!drawer)}
-      >
-        {drawer ? "Hide journey panel" : "Plan & compare routes"}
-      </button>
-      <aside className={drawer ? "journey" : "journey collapsed"}>
-        <div className="journey-head">
-          <div className="kicker">WAYORA / EXPLORE</div>
-        </div>
-        <h1>Plan your journey.</h1>
-        <p>Compare evening street activity &amp; start live turn-by-turn directions.</p>
-        <form onSubmit={compare} className="journey-planner-card">
-          <div className="route-endpoints-box">
-            <div className="endpoint-row">
-              <span className="endpoint-dot origin" aria-hidden="true" />
-              <Search
-                label="From"
-                value={from}
-                bias={position?.coords || DEFAULT_BLR_CENTER}
-                change={(v) => {
-                  invalidate();
-                  setFrom(v);
-                }}
-              />
-            </div>
-            <div className="endpoint-row">
-              <span className="endpoint-dot dest" aria-hidden="true" />
-              <Search
-                label="To"
-                value={to}
-                bias={from.coords || position?.coords || DEFAULT_BLR_CENTER}
-                popular={popularDestinations}
-                onChoosePopular={recordDestination}
-                change={(v) => {
-                  invalidate(false);
-                  setTo(v);
-                }}
-              />
-            </div>
-            <button
-              type="button"
-              className="swap-endpoints-btn"
-              onClick={swapEndpoints}
-              aria-label="Swap starting point and destination"
-              title="Swap origin & destination"
-            >
-              <ArrowUpDown size={14} />
-            </button>
-          </div>
-          <div className="journey-quick-actions">
-            <button type="button" className="journey-chip-btn" onClick={() => locate(true)}>
-              <LocateFixed size={12} /> Use my location
-            </button>
-            <button
-              type="button"
-              className="journey-chip-btn"
-              aria-pressed={Boolean(mapPickMode)}
-              onClick={() => {
-                community.pick(false);
-                setPickingVia(false);
-                setMapPickMode((curr) => (curr ? null : "from"));
-              }}
-            >
-              <MapPin size={12} /> {mapPickMode ? "Cancel map pick" : "Select on map"}
-            </button>
-            {position && from.coords === position.coords && (
-              <button
-                className="journey-chip-btn"
-                type="button"
-                onClick={() => {
-                  invalidate();
-                  setFrom({ label: "" });
-                  document
-                    .querySelector(".journey input[role=combobox]")
-                    ?.focus();
-                }}
-              >
-                Edit origin
-              </button>
-            )}
-            {position && (
-              <button
-                type="button"
-                className="journey-chip-btn danger"
-                onClick={() => {
-                  const isOrigin = from.coords === position.coords;
-                  locateId.current++;
-                  if (locateWatchRef.current !== null && navigator.geolocation) {
-                    navigator.geolocation.clearWatch(locateWatchRef.current);
-                    locateWatchRef.current = null;
-                  }
-                  clearTimeout(locateTimerRef.current);
-                  reverseRequest.current?.abort();
-                  setGeo("");
-                  setPosition(null);
-                  if (isOrigin) {
-                    invalidate();
-                    setFrom({ label: "" });
-                  }
-                }}
-              >
-                Clear GPS
-              </button>
-            )}
-          </div>
-          {geo && (
-            <p role="status">
-              {geo}{" "}
-              {geo.startsWith("We") || geo.startsWith("Location permission") ? (
-                <button type="button" className="locate" onClick={() => locate(true)}>
-                  Try again
-                </button>
-              ) : null}
-            </p>
-          )}
-          <fieldset className="travel-modes">
-            <legend>Travel mode</legend>
-            {[
-              ["motorcycle", "2 Wheeler", Bike],
-              ["drive", "Car", CarFront],
-              ["walk", "Walk", Footprints],
-              ["bus", "Bus", Bus],
-            ].map(([value, label, Icon]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={mode === value}
-                onClick={() => {
-                  if (mode === value) return;
-                  invalidate();
-                  setMode(value);
-                  if (from.coords && to.coords) compare(null, value);
-                }}
-              >
-                <Icon aria-hidden="true" size={22} />
-                {label}
-              </button>
-            ))}
-          </fieldset>
-          <small className="mode-hint-text">
-            {mode === "walk"
-              ? "Walk weighting prioritizes open shops, medical/help points & minimal dark gaps."
-              : mode === "bus"
-                ? "Bus mode matches nearby BMTC GTFS stops & upcoming IST departures along safe walking links."
-                : "2 Wheeler / car weighting balances open businesses with main-road share & fewer turns."}
-          </small>
-          <DeparturePicker
-            value={date}
-            zone={zone}
-            liveNow={liveNowSync}
-            onResetNow={() => {
-              invalidate(false);
-              setLiveNowSync(true);
-              setDate(DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm"));
-            }}
-            onChange={(nextDate) => {
-              invalidate(false);
-              setLiveNowSync(false);
-              setDate(nextDate);
+
+  useEffect(() => {
+    document.body.classList.toggle("wayora-nav-active", navActive);
+    return () => document.body.classList.remove("wayora-nav-active");
+  }, [navActive]);
+
+  // Mobile sheet coordination with map pins & map picking states
+  const activePlaceObj = poi || (selectedMapPoi?.id === place ? selectedMapPoi : null);
+  useEffect(() => {
+    if (!isMobile) return;
+    if (community.selected) {
+      setMobilePrevSheet((curr) => (mobileSheet && mobileSheet !== "report" ? mobileSheet : curr));
+      setMobileSheet("report");
+      setMobileSnap("half");
+    } else if (activePlaceObj) {
+      setMobilePrevSheet((curr) => (mobileSheet && mobileSheet !== "place" ? mobileSheet : curr));
+      setMobileSheet("place");
+      setMobileSnap("half");
+    } else if (mobileSheet === "place" || mobileSheet === "report") {
+      setMobileSheet(mobilePrevSheet || (routes.length ? "routes" : null));
+      setMobileSnap("peek");
+    }
+  }, [isMobile, Boolean(community.selected), activePlaceObj?.id]);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    if (pickingVia || mapPickMode || community.picking) {
+      setMobileSheet(null);
+    }
+  }, [isMobile, pickingVia, mapPickMode, community.picking]);
+
+  useEffect(() => {
+    if (!isMobile || !community.draft) return;
+    setMobileSheet("routes");
+    setMobileSnap("half");
+  }, [isMobile, community.draft]);
+
+  const activeMobileModeIcon =
+    mode === "motorcycle" ? Bike : mode === "drive" ? CarFront : mode === "bus" ? Bus : Footprints;
+  const mobileBottomPadding = !isMobile
+    ? 55
+    : mobileSheet && mobileSnap === "full"
+      ? 360
+      : mobileSheet && mobileSnap === "half"
+        ? 300
+        : mobileSheet && mobileSnap === "peek"
+          ? 210
+          : 70;
+  const gvaBottomOffset = !isMobile
+    ? undefined
+    : navActive
+      ? 92
+      : mobileSheet === "routes" && mobileSnap === "peek"
+        ? 294
+        : mobileSheet
+          ? 84
+          : 82;
+  const gvaObscured = Boolean(
+    isMobile && !navActive && mobileSheet && !(mobileSheet === "routes" && mobileSnap === "peek"),
+  );
+
+  const plannerFormJsx = (
+    <form onSubmit={compare} className="journey-planner-card">
+      <div className="route-endpoints-box">
+        <div className="endpoint-row">
+          <span className="endpoint-dot origin" aria-hidden="true" />
+          <Search
+            label="From"
+            value={from}
+            bias={position?.coords || DEFAULT_BLR_CENTER}
+            change={(v) => {
+              invalidate();
+              setFrom(v);
             }}
           />
+        </div>
+        <div className="endpoint-row">
+          <span className="endpoint-dot dest" aria-hidden="true" />
+          <Search
+            label="To"
+            value={to}
+            bias={from.coords || position?.coords || DEFAULT_BLR_CENTER}
+            popular={popularDestinations}
+            onChoosePopular={recordDestination}
+            change={(v) => {
+              invalidate(false);
+              setTo(v);
+            }}
+          />
+        </div>
+        <button
+          type="button"
+          className="swap-endpoints-btn"
+          onClick={swapEndpoints}
+          aria-label="Swap starting point and destination"
+          title="Swap origin & destination"
+        >
+          <ArrowUpDown size={15} />
+        </button>
+      </div>
+      <div className="journey-quick-actions">
+        <button type="button" className="journey-chip-btn" onClick={() => locate(true)}>
+          <LocateFixed size={12} /> Use my location
+        </button>
+        <button
+          type="button"
+          className="journey-chip-btn"
+          aria-pressed={Boolean(mapPickMode)}
+          onClick={() => {
+            community.pick(false);
+            setPickingVia(false);
+            setMapPickMode((curr) => (curr ? null : "from"));
+          }}
+        >
+          <MapPin size={12} /> {mapPickMode ? "Cancel map pick" : "Select on map"}
+        </button>
+        {position && from.coords === position.coords && (
           <button
-            className="primary journey-primary-cta"
-            disabled={busy || !apiKey || !from.coords || !to.coords}
+            className="journey-chip-btn"
+            type="button"
+            onClick={() => {
+              invalidate();
+              setFrom({ label: "" });
+              document
+                .querySelector(".journey input[role=combobox], .mobile-planner-wrap input[role=combobox]")
+                ?.focus();
+            }}
           >
-            {busy ? "Comparing routes…" : "Compare routes"}
+            Edit origin
           </button>
-        </form>
-        <p role="status">
-          {apiKey
-            ? message
-            : "Geoapify key missing. Configure VITE_GEOAPIFY_API_KEY."}
-        </p>
-        {(() => {
-          const isTransitView =
-            routes.length > 0 &&
-            (mode === "bus" || routes.some((x) => x.busMeta || x.isNoClosingFallback));
-          const metroRoutes = routes
-            .map((x, idx) => ({ x, idx }))
-            .filter(({ x }) => x.busMeta?.isMetroCombo);
-          const busOnlyRoutes = routes
-            .map((x, idx) => ({ x, idx }))
-            .filter(({ x }) => x.busMeta && !x.busMeta.isMetroCombo);
-          const fallbackRoutes = routes
-            .map((x, idx) => ({ x, idx }))
-            .filter(({ x }) => x.isNoClosingFallback);
-          const firstWarning =
-            routes.find((x) => x.busMeta?.lateNightWarning)?.busMeta?.lateNightWarning || "";
-
-          const renderCard = (x, i) => {
-            const m = metrics(x).values;
-            const isFastest = x.time === Math.min(...routes.map((y) => y.time));
-            const displayScore =
-              x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
-            const isTopActivity =
-              routes.length > 1 &&
-              displayScore ===
-                Math.max(
-                  ...routes.map(
-                    (y) =>
-                      y.score ??
-                      y.estimatedScore ??
-                      Math.round((y.raw / (y.maxPoints || 90)) * 100),
-                  ),
-                );
-            const scoreBandAttr =
-              displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
-            const shortBand =
-              displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
-            const scoreLabel =
-              x.score === null
-                ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
-                : `${x.score}/100 · ${shortBand}`;
-            const altBusesText =
-              !x.busMeta?.isMetroCombo && x.busMeta?.altRouteNos?.length > 1
-                ? x.busMeta.altRouteNos.slice(0, 3).join(" / ")
-                : null;
-            return (
-              <button
-                className="route-card"
-                aria-pressed={selected === x.id}
-                key={x.id}
-                onClick={() => {
-                  stopNavigation();
-                  setSegment(null);
-                  select(x.id);
-                  pick("");
-                }}
-              >
-                <div className="route-card-top">
-                  <strong className="route-card-title">
-                    Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
-                  </strong>
-                  <span className="route-score-pill" data-band={scoreBandAttr}>
-                    {x.scoringPending
-                      ? x.places.length > 0
-                        ? `Scoring… (~${displayScore})`
-                        : "Scoring…"
-                      : scoreLabel}
-                  </span>
-                </div>
-                <div className="route-badges">
-                  <span className="route-badge">
-                    {(x.distance / 1000).toFixed(2)} km
-                  </span>
-                  {x.busMeta ? (
-                    <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
-                      {x.busMeta.isMetroCombo
-                        ? "Metro + Bus"
-                        : `BMTC ${altBusesText || x.busMeta.routeNos.join(" → ")}`}
-                    </span>
-                  ) : x.isNoClosingFallback ? (
-                    <span className="route-badge custom">{x.fallbackLabel}</span>
-                  ) : (
-                    <span
-                      className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
-                    >
-                      {x.id.replace("_", " ")}
-                    </span>
-                  )}
-                  {isFastest && <span className="route-badge fastest">Fastest</span>}
-                  {isTopActivity && (
-                    <span className="route-badge active">Best activity</span>
-                  )}
-                </div>
-                {x.busMeta?.lateNightWarning && (
-                  <div className="route-warning-pill" role="alert">
-                    ⚠ {x.busMeta.lateNightWarning}
-                  </div>
-                )}
-                {x.busMeta && (
-                  <div className="route-leg-chips">
-                    {x.busMeta.isMetroCombo ? (
-                      <>
-                        <span className="leg-chip walk">
-                          <i /> {x.busMeta.boardStop?.name}
-                        </span>
-                        <span className="leg-arrow">→</span>
-                        <span className="leg-chip metro">
-                          <i /> {x.busMeta.metroSummary}
-                        </span>
-                        <span className="leg-arrow">→</span>
-                        <span className="leg-chip bus">
-                          <i /> {x.busMeta.alightStop?.name}
-                        </span>
-                        {x.busMeta.totalWalkM > 0 && (
-                          <span className="leg-chip muted">Walk {x.busMeta.totalWalkM} m</span>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <span className="leg-chip bus">
-                          <i /> Board {x.busMeta.boardStop?.name}
-                          {x.busMeta.departureIst ? ` · ${x.busMeta.departureIst}` : ""}
-                        </span>
-                        {x.busMeta.transferStop && (
-                          <>
-                            <span className="leg-arrow">→</span>
-                            <span className="leg-chip xfer">{x.busMeta.transferStop.name}</span>
-                          </>
-                        )}
-                        <span className="leg-arrow">→</span>
-                        <span className="leg-chip walk">
-                          <i /> {x.busMeta.alightStop?.name}
-                        </span>
-                        {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM > 0 && (
-                          <span className="leg-chip muted">
-                            Walk {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-                <div className="route-stat-grid">
-                  <div>
-                    <strong>{m[0]}</strong>
-                    <small>open shops</small>
-                  </div>
-                  <div>
-                    <strong>{m[1]}</strong>
-                    <small>main roads</small>
-                  </div>
-                  <div>
-                    <strong>{m[3]}</strong>
-                    <small>{x.metroExcludedKm > 0 ? "street gap" : "max gap"}</small>
-                  </div>
-                  <div>
-                    <strong>{m[4]}</strong>
-                    <small>{x.metroExcludedKm > 0 ? "street turns" : "turns"}</small>
-                  </div>
-                </div>
-                <div className="route-card-foot">
-                  <small>
-                    {x.known.length}/{x.places.length} known schedules
-                    {x.busMeta ? ` · Wait ${x.busMeta.waitMin ?? 0}m · Ride ${x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m` : ""}
-                    {x.busMeta?.hubFreqLabel ? ` · ${x.busMeta.hubFreqLabel}` : ""}
-                  </small>
-                </div>
-                <div className="route-score-meter" aria-hidden="true">
-                  <span
-                    data-band={scoreBandAttr}
-                    style={{ width: `${Math.max(8, Math.min(100, displayScore || 0))}%` }}
-                  />
-                </div>
-              </button>
-            );
-          };
-
-          if (!isTransitView) {
-            return routes.map((x, i) => renderCard(x, i));
-          }
-
-          return (
-            <>
-              {firstWarning && (
-                <div className="late-night-banner" role="alert">
-                  <strong>⚠ Late-night timing warning</strong>
-                  <p>{firstWarning}</p>
-                  <div className="late-night-actions">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        invalidate();
-                        setMode("motorcycle");
-                        compare(null, "motorcycle");
-                      }}
-                    >
-                      Switch to 2 Wheeler
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        invalidate();
-                        setMode("drive");
-                        compare(null, "drive");
-                      }}
-                    >
-                      Switch to Car / Cab
-                    </button>
-                  </div>
-                </div>
-              )}
-              {(metroRoutes.length > 0 || busOnlyRoutes.length > 0) && (
-                <div className="transit-section-tabs" role="tablist" aria-label="Transit option filter">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={transitFilter === "all"}
-                    onClick={() => setTransitFilter("all")}
-                  >
-                    All ({routes.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={transitFilter === "metro"}
-                    onClick={() => setTransitFilter("metro")}
-                  >
-                    Metro + Bus ({metroRoutes.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={transitFilter === "bus"}
-                    onClick={() => setTransitFilter("bus")}
-                  >
-                    Bus only ({busOnlyRoutes.length})
-                  </button>
-                </div>
-              )}
-              {metroRoutes.length > 0 && transitFilter !== "bus" && (
-                <section className="transit-group" aria-label="Metro with bus routes">
-                  <div className="transit-section-head">
-                    <span>
-                      <i className="dot metro" /> Metro with Bus
-                    </span>
-                    <small>{metroRoutes.length} {metroRoutes.length === 1 ? "option" : "options"} · high-freq hubs</small>
-                  </div>
-                  {metroRoutes.map(({ x, idx }) => renderCard(x, idx))}
-                </section>
-              )}
-              {busOnlyRoutes.length > 0 && transitFilter !== "metro" && (
-                <section className="transit-group" aria-label="Bus only routes">
-                  <div className="transit-section-head">
-                    <span>
-                      <i className="dot bus" /> Bus only
-                    </span>
-                    <small>{busOnlyRoutes.length} {busOnlyRoutes.length === 1 ? "option" : "options"} · BMTC direct/transfer</small>
-                  </div>
-                  {busOnlyRoutes.map(({ x, idx }) => renderCard(x, idx))}
-                </section>
-              )}
-              {fallbackRoutes.length > 0 && transitFilter === "all" && (
-                <section className="transit-group" aria-label="Always open alternatives without closing timings">
-                  <div className="transit-section-head">
-                    <span>
-                      <i className="dot open" /> No closing-time alternatives
-                    </span>
-                    <small>Open 24/7 road routes</small>
-                  </div>
-                  {fallbackRoutes.map(({ x, idx }) => renderCard(x, idx))}
-                </section>
-              )}
-            </>
-          );
-        })()}
-        {r && (
-          <>
-            <button
-              type="button"
-              className="start-nav-cta"
-              onClick={() => (navActive ? stopNavigation() : startNavigation(r))}
-            >
-              <Navigation size={16} />
-              {navActive ? "Stop live directions" : "Start live directions"}
+        )}
+        {position && (
+          <button
+            type="button"
+            className="journey-chip-btn danger"
+            onClick={() => {
+              const isOrigin = from.coords === position.coords;
+              locateId.current++;
+              if (locateWatchRef.current !== null && navigator.geolocation) {
+                navigator.geolocation.clearWatch(locateWatchRef.current);
+                locateWatchRef.current = null;
+              }
+              clearTimeout(locateTimerRef.current);
+              reverseRequest.current?.abort();
+              setGeo("");
+              setPosition(null);
+              if (isOrigin) {
+                invalidate();
+                setFrom({ label: "" });
+              }
+            }}
+          >
+            Clear GPS
+          </button>
+        )}
+      </div>
+      {geo && (
+        <p role="status" className="planner-geo-status">
+          {geo}{" "}
+          {geo.startsWith("We") || geo.startsWith("Location permission") ? (
+            <button type="button" className="locate" onClick={() => locate(true)}>
+              Try again
             </button>
-            <div className="insights-trigger-grid">
-              <button
-                type="button"
-                className="insights-trigger-btn"
-                onClick={() => setInsightsTab("score")}
-              >
-                <span>
-                  <strong>
-                    <ShieldCheck size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-                    Night Activity Score · {r.score ?? "Partial"}
-                  </strong>
-                  <small>What goes into this score &amp; travel-mode weights</small>
+          ) : null}
+        </p>
+      )}
+      <fieldset className="travel-modes">
+        <legend>Travel mode</legend>
+        {[
+          ["motorcycle", "2 Wheeler", Bike],
+          ["drive", "Car", CarFront],
+          ["walk", "Walk", Footprints],
+          ["bus", "Bus", Bus],
+        ].map(([value, label, Icon]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={mode === value}
+            onClick={() => {
+              if (mode === value) return;
+              invalidate();
+              setMode(value);
+              if (from.coords && to.coords) compare(null, value);
+            }}
+          >
+            <Icon aria-hidden="true" size={20} />
+            {label}
+          </button>
+        ))}
+      </fieldset>
+      <small className="mode-hint-text">
+        {mode === "walk"
+          ? "Walk weighting prioritizes open shops, medical/help points & minimal dark gaps."
+          : mode === "bus"
+            ? "Bus mode matches nearby BMTC GTFS stops & upcoming IST departures along safe walking links."
+            : "2 Wheeler / car weighting balances open businesses with main-road share & fewer turns."}
+      </small>
+      <DeparturePicker
+        value={date}
+        zone={zone}
+        liveNow={liveNowSync}
+        onResetNow={() => {
+          invalidate(false);
+          setLiveNowSync(true);
+          setDate(DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm"));
+        }}
+        onChange={(nextDate) => {
+          invalidate(false);
+          setLiveNowSync(false);
+          setDate(nextDate);
+        }}
+      />
+      <button
+        className="primary journey-primary-cta"
+        disabled={busy || !apiKey || !from.coords || !to.coords}
+      >
+        {busy ? "Comparing routes…" : "Compare routes"}
+      </button>
+    </form>
+  );
+
+  const isTransitView =
+    routes.length > 0 &&
+    (mode === "bus" || routes.some((x) => x.busMeta || x.isNoClosingFallback));
+  const metroRoutes = routes
+    .map((x, idx) => ({ x, idx }))
+    .filter(({ x }) => x.busMeta?.isMetroCombo);
+  const busOnlyRoutes = routes
+    .map((x, idx) => ({ x, idx }))
+    .filter(({ x }) => x.busMeta && !x.busMeta.isMetroCombo);
+  const fallbackRoutes = routes
+    .map((x, idx) => ({ x, idx }))
+    .filter(({ x }) => x.isNoClosingFallback);
+  const firstWarning =
+    routes.find((x) => x.busMeta?.lateNightWarning)?.busMeta?.lateNightWarning || "";
+
+  const renderRouteCard = (x, i) => {
+    const m = metrics(x).values;
+    const isFastest = x.time === Math.min(...routes.map((y) => y.time));
+    const displayScore =
+      x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+    const isTopActivity =
+      routes.length > 1 &&
+      displayScore ===
+        Math.max(
+          ...routes.map(
+            (y) =>
+              y.score ??
+              y.estimatedScore ??
+              Math.round((y.raw / (y.maxPoints || 90)) * 100),
+          ),
+        );
+    const scoreBandAttr =
+      displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low";
+    const shortBand =
+      displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
+    const scoreLabel =
+      x.score === null
+        ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
+        : `${x.score}/100 · ${shortBand}`;
+    const altBusesText =
+      !x.busMeta?.isMetroCombo && x.busMeta?.altRouteNos?.length > 1
+        ? x.busMeta.altRouteNos.slice(0, 3).join(" / ")
+        : null;
+    return (
+      <button
+        className="route-card"
+        aria-pressed={selected === x.id}
+        key={x.id}
+        onClick={() => {
+          stopNavigation();
+          setSegment(null);
+          select(x.id);
+          pick("");
+        }}
+      >
+        <div className="route-card-top">
+          <strong className="route-card-title">
+            Route {String.fromCharCode(65 + i)} · {Math.ceil(x.time / 60)} min
+          </strong>
+          <span className="route-score-pill" data-band={scoreBandAttr}>
+            {x.scoringPending
+              ? x.places.length > 0
+                ? `Scoring… (~${displayScore})`
+                : "Scoring…"
+              : scoreLabel}
+          </span>
+        </div>
+        <div className="route-badges">
+          <span className="route-badge">
+            {(x.distance / 1000).toFixed(2)} km
+          </span>
+          {x.busMeta ? (
+            <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
+              {x.busMeta.isMetroCombo
+                ? "Metro + Bus"
+                : `BMTC ${altBusesText || x.busMeta.routeNos.join(" → ")}`}
+            </span>
+          ) : x.isNoClosingFallback ? (
+            <span className="route-badge custom">{x.fallbackLabel}</span>
+          ) : (
+            <span
+              className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
+            >
+              {x.id.replace("_", " ")}
+            </span>
+          )}
+          {isFastest && <span className="route-badge fastest">Fastest</span>}
+          {isTopActivity && (
+            <span className="route-badge active">Best activity</span>
+          )}
+        </div>
+        {x.busMeta?.lateNightWarning && (
+          <div className="route-warning-pill" role="alert">
+            ⚠ {x.busMeta.lateNightWarning}
+          </div>
+        )}
+        {x.busMeta && (
+          <div className="route-leg-chips">
+            {x.busMeta.isMetroCombo ? (
+              <>
+                <span className="leg-chip walk">
+                  <i /> {x.busMeta.boardStop?.name}
                 </span>
-                <ArrowUpRight size={17} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="insights-trigger-btn"
-                onClick={() => setInsightsTab("compare")}
-              >
-                <span>
-                  <strong>
-                    <GitCompareArrows size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-                    Compare {routes.length} {routes.length === 1 ? "route" : "routes"} in depth
-                  </strong>
-                  <small>Side-by-side shops, gaps, roads &amp; safety factors</small>
+                <span className="leg-arrow">→</span>
+                <span className="leg-chip metro">
+                  <i /> {x.busMeta.metroSummary}
                 </span>
-                <ArrowUpRight size={17} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="insights-trigger-btn cctv"
-                onClick={() => setInsightsTab("cctv")}
-              >
-                <span>
-                  <strong>
-                    <Camera size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-                    CCTV surveillance spots
-                  </strong>
-                  <small>Route camera map &amp; 500 m spread indicator</small>
+                <span className="leg-arrow">→</span>
+                <span className="leg-chip bus">
+                  <i /> {x.busMeta.alightStop?.name}
                 </span>
-                <ArrowUpRight size={17} aria-hidden="true" />
-              </button>
+                {x.busMeta.totalWalkM > 0 && (
+                  <span className="leg-chip muted">Walk {x.busMeta.totalWalkM} m</span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="leg-chip bus">
+                  <i /> Board {x.busMeta.boardStop?.name}
+                  {x.busMeta.departureIst ? ` · ${x.busMeta.departureIst}` : ""}
+                </span>
+                {x.busMeta.transferStop && (
+                  <>
+                    <span className="leg-arrow">→</span>
+                    <span className="leg-chip xfer">{x.busMeta.transferStop.name}</span>
+                  </>
+                )}
+                <span className="leg-arrow">→</span>
+                <span className="leg-chip walk">
+                  <i /> {x.busMeta.alightStop?.name}
+                </span>
+                {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM > 0 && (
+                  <span className="leg-chip muted">
+                    Walk {x.busMeta.walkToBoardM + x.busMeta.walkFromAlightM} m
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        <div className="route-stat-grid">
+          <div>
+            <strong>{m[0]}</strong>
+            <small>open shops</small>
+          </div>
+          <div>
+            <strong>{m[1]}</strong>
+            <small>main roads</small>
+          </div>
+          <div>
+            <strong>{m[3]}</strong>
+            <small>{x.metroExcludedKm > 0 ? "street gap" : "max gap"}</small>
+          </div>
+          <div>
+            <strong>{m[4]}</strong>
+            <small>{x.metroExcludedKm > 0 ? "street turns" : "turns"}</small>
+          </div>
+        </div>
+        <div className="route-card-foot">
+          <small>
+            {x.known.length}/{x.places.length} known schedules
+            {x.busMeta ? ` · Wait ${x.busMeta.waitMin ?? 0}m · Ride ${x.busMeta.rideMin ?? Math.ceil(x.time / 60)}m` : ""}
+            {x.busMeta?.hubFreqLabel ? ` · ${x.busMeta.hubFreqLabel}` : ""}
+          </small>
+        </div>
+        <div className="route-score-meter" aria-hidden="true">
+          <span
+            data-band={scoreBandAttr}
+            style={{ width: `${Math.max(8, Math.min(100, displayScore || 0))}%` }}
+          />
+        </div>
+      </button>
+    );
+  };
+
+  const ActiveModeIcon = activeMobileModeIcon;
+  const selectedRouteIdx = Math.max(0, routes.findIndex((x) => x.id === selected));
+  const selectedRouteScore = r
+    ? (r.score ?? r.estimatedScore ?? Math.round((r.raw / (r.maxPoints || 90)) * 100))
+    : null;
+  const filteredMobileRoutes =
+    !isTransitView || transitFilter === "all"
+      ? routes.map((x, idx) => ({ x, idx }))
+      : transitFilter === "metro"
+        ? metroRoutes
+        : busOnlyRoutes;
+
+  return (
+    <main className={`explore-app ${isMobile ? "is-mobile" : ""}`}>
+      {!isMobile && (
+        <>
+          <button
+            className="drawer-toggle"
+            aria-expanded={drawer}
+            onClick={() => expand(!drawer)}
+          >
+            {drawer ? "Hide journey panel" : "Plan & compare routes"}
+          </button>
+          <aside className={drawer ? "journey" : "journey collapsed"}>
+            <div className="journey-head">
+              <div className="kicker">WAYORA / EXPLORE</div>
             </div>
-            <Overview
-              r={r}
-              reports={community.reports}
-              sections={sections}
-              comparison={routes.find((route) => route.id !== r.id)}
-              onSegment={setSegment}
-            />
-            {pages < 6 && r.coverage?.some((g) => g.state === "limited") && (
-              <p className="expand-discovery-row">
-                More places may be available.{" "}
+            <h1>Plan your journey.</h1>
+            <p>Compare evening street activity &amp; start live turn-by-turn directions.</p>
+            {plannerFormJsx}
+            <p role="status">
+              {apiKey
+                ? message
+                : "Geoapify key missing. Configure VITE_GEOAPIFY_API_KEY."}
+            </p>
+            {!isTransitView ? (
+              routes.map((x, i) => renderRouteCard(x, i))
+            ) : (
+              <>
+                {firstWarning && (
+                  <div className="late-night-banner" role="alert">
+                    <strong>⚠ Late-night timing warning</strong>
+                    <p>{firstWarning}</p>
+                    <div className="late-night-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          invalidate();
+                          setMode("motorcycle");
+                          compare(null, "motorcycle");
+                        }}
+                      >
+                        Switch to 2 Wheeler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          invalidate();
+                          setMode("drive");
+                          compare(null, "drive");
+                        }}
+                      >
+                        Switch to Car / Cab
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {(metroRoutes.length > 0 || busOnlyRoutes.length > 0) && (
+                  <div className="transit-section-tabs" role="tablist" aria-label="Transit option filter">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={transitFilter === "all"}
+                      onClick={() => setTransitFilter("all")}
+                    >
+                      All ({routes.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={transitFilter === "metro"}
+                      onClick={() => setTransitFilter("metro")}
+                    >
+                      Metro + Bus ({metroRoutes.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={transitFilter === "bus"}
+                      onClick={() => setTransitFilter("bus")}
+                    >
+                      Bus only ({busOnlyRoutes.length})
+                    </button>
+                  </div>
+                )}
+                {metroRoutes.length > 0 && transitFilter !== "bus" && (
+                  <section className="transit-group" aria-label="Metro with bus routes">
+                    <div className="transit-section-head">
+                      <span>
+                        <i className="dot metro" /> Metro with Bus
+                      </span>
+                      <small>{metroRoutes.length} {metroRoutes.length === 1 ? "option" : "options"} · high-freq hubs</small>
+                    </div>
+                    {metroRoutes.map(({ x, idx }) => renderRouteCard(x, idx))}
+                  </section>
+                )}
+                {busOnlyRoutes.length > 0 && transitFilter !== "metro" && (
+                  <section className="transit-group" aria-label="Bus only routes">
+                    <div className="transit-section-head">
+                      <span>
+                        <i className="dot bus" /> Bus only
+                      </span>
+                      <small>{busOnlyRoutes.length} {busOnlyRoutes.length === 1 ? "option" : "options"} · BMTC direct/transfer</small>
+                    </div>
+                    {busOnlyRoutes.map(({ x, idx }) => renderRouteCard(x, idx))}
+                  </section>
+                )}
+                {fallbackRoutes.length > 0 && transitFilter === "all" && (
+                  <section className="transit-group" aria-label="Always open alternatives without closing timings">
+                    <div className="transit-section-head">
+                      <span>
+                        <i className="dot open" /> No closing-time alternatives
+                      </span>
+                      <small>Open 24/7 road routes</small>
+                    </div>
+                    {fallbackRoutes.map(({ x, idx }) => renderRouteCard(x, idx))}
+                  </section>
+                )}
+              </>
+            )}
+            {r && (
+              <>
                 <button
-                  className="secondary"
+                  type="button"
+                  className="start-nav-cta"
+                  onClick={() => (navActive ? stopNavigation() : startNavigation(r))}
+                >
+                  <Navigation size={16} />
+                  {navActive ? "Stop live directions" : "Start live directions"}
+                </button>
+                <div className="insights-trigger-grid">
+                  <button
+                    type="button"
+                    className="insights-trigger-btn"
+                    onClick={() => setInsightsTab("score")}
+                  >
+                    <span>
+                      <strong>
+                        <ShieldCheck size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        Night Activity Score · {r.score ?? "Partial"}
+                      </strong>
+                      <small>What goes into this score &amp; travel-mode weights</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="insights-trigger-btn"
+                    onClick={() => setInsightsTab("compare")}
+                  >
+                    <span>
+                      <strong>
+                        <GitCompareArrows size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        Compare {routes.length} {routes.length === 1 ? "route" : "routes"} in depth
+                      </strong>
+                      <small>Side-by-side shops, gaps, roads &amp; safety factors</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="insights-trigger-btn cctv"
+                    onClick={() => setInsightsTab("cctv")}
+                  >
+                    <span>
+                      <strong>
+                        <Camera size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        CCTV surveillance spots
+                      </strong>
+                      <small>Route camera map &amp; 500 m spread indicator</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                </div>
+                <Overview
+                  r={r}
+                  reports={community.reports}
+                  sections={sections}
+                  comparison={routes.find((route) => route.id !== r.id)}
+                  onSegment={setSegment}
+                />
+                {pages < 6 && r.coverage?.some((g) => g.state === "limited") && (
+                  <p className="expand-discovery-row">
+                    More places may be available.{" "}
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        setPages(6);
+                        compare(null, mode, width, 6);
+                      }}
+                    >
+                      Expand discovery
+                    </button>
+                  </p>
+                )}
+              </>
+            )}
+            {r && (
+              <PlaceList
+                r={r}
+                choose={(id) => {
+                  community.select(null);
+                  pick(id);
+                }}
+              />
+            )}
+            <div className="sidebar-footer-tools">
+              <label className="alt-toggle-pill">
+                <input
+                  type="checkbox"
+                  checked={alternatives}
+                  onChange={(e) => toggle(e.target.checked)}
+                />
+                <span>Show alternative routes (coral)</span>
+              </label>
+              {r && (
+                <button
+                  type="button"
+                  className="secondary sidebar-google-btn"
+                  onClick={() => openDiscovery({ routeId: r.id })}
+                >
+                  Google Places around route ↗
+                </button>
+              )}
+              <Community
+                key={user?.id || "guest"}
+                map={community}
+                route={r}
+                user={user}
+                login={login}
+              />
+            </div>
+            <p className="fine">
+              Activity estimates reflect open map schedules and do not guarantee personal safety.
+            </p>
+          </aside>
+        </>
+      )}
+      <div className="mapspace">
+        {isMobile && !navActive && (
+          <>
+            {/* Prominent Floating Location Search Bar on Mobile */}
+            <div className="mobile-search-overlay">
+              <button
+                type="button"
+                className="mobile-search-bar"
+                onClick={() => {
+                  setMobileSheet("planner");
+                  setMobileSnap("full");
+                }}
+                aria-label="Search route origin and destination"
+              >
+                <span className="mobile-search-icon">
+                  <SearchIcon size={17} />
+                </span>
+                <span className="mobile-search-copy">
+                  {to.label ? (
+                    <>
+                      <strong>{to.label.split(",")[0]}</strong>
+                      <small>
+                        From {from.label ? from.label.split(",")[0] : "Current GPS"} ·{" "}
+                        {mode === "motorcycle" ? "2W" : mode === "drive" ? "Car" : mode === "bus" ? "Bus" : "Walk"}
+                      </small>
+                    </>
+                  ) : (
+                    <>
+                      <strong>Where are you heading?</strong>
+                      <small>
+                        {from.label ? `From ${from.label.split(",")[0]}` : "Tap to plan evening route"}
+                      </small>
+                    </>
+                  )}
+                </span>
+                <span className="mobile-search-mode" aria-hidden="true">
+                  <ActiveModeIcon size={16} />
+                </span>
+              </button>
+
+              {routes.length > 0 && mobileSheet !== "routes" && (
+                <button
+                  type="button"
+                  className="mobile-routes-reopen-pill"
                   onClick={() => {
-                    setPages(6);
-                    compare(null, mode, width, 6);
+                    setMobileSheet("routes");
+                    setMobileSnap("peek");
                   }}
                 >
-                  Expand discovery
+                  {routes.length} {routes.length === 1 ? "route" : "routes"} <ChevronRight size={14} />
                 </button>
-              </p>
+              )}
+            </div>
+
+            {/* Compact Floating Top-Left Layer & Traffic Pills */}
+            {!mobileVoiceOpen && (
+              <div className="mobile-top-pills">
+                <button
+                  type="button"
+                  className={`mobile-float-pill ${mobileSheet === "layers" ? "active" : ""}`}
+                  onClick={() => {
+                    if (mobileSheet === "layers") setMobileSheet(routes.length ? "routes" : null);
+                    else {
+                      setMobileSheet("layers");
+                      setMobileSnap("half");
+                    }
+                  }}
+                >
+                  <Layers size={14} /> Layers
+                </button>
+                {r && (
+                  <button
+                    type="button"
+                    className={`mobile-float-pill ${showTraffic ? "traffic-on" : ""} ${trafficError ? "warn" : ""}`}
+                    aria-pressed={showTraffic}
+                    onClick={() => setShowTraffic((v) => !v)}
+                  >
+                    <span className="traffic-dot" />
+                    {trafficLoading
+                      ? "Traffic…"
+                      : showTraffic && trafficData
+                        ? `+${trafficData.delayMin}m`
+                        : "Traffic"}
+                  </button>
+                )}
+              </div>
             )}
+
+            {/* Compact Floating Map Controls on Right */}
+            <div className="mobile-map-actions" role="group" aria-label="Map controls">
+              <button
+                type="button"
+                className="mobile-map-fab"
+                aria-label="Center on my GPS location"
+                title="Locate me"
+                onClick={() => {
+                  if (position?.coords) atlasApi?.flyTo(position.coords, 15.5);
+                  else locate(true);
+                }}
+              >
+                <LocateFixed size={18} />
+              </button>
+              {r && (
+                <button
+                  type="button"
+                  className="mobile-map-fab"
+                  aria-label="Fit entire route in view"
+                  title="Fit route"
+                  onClick={() => atlasApi?.fitRoute()}
+                >
+                  <Maximize2 size={18} />
+                </button>
+              )}
+              {r && (
+                <button
+                  type="button"
+                  className={`mobile-map-fab ${pickingVia ? "active" : ""}`}
+                  aria-pressed={pickingVia}
+                  aria-label={pickingVia ? "Cancel road pick" : "Prefer road on map"}
+                  title="Prefer road on map"
+                  onClick={() => {
+                    community.pick(false);
+                    setMapPickMode(null);
+                    setPickingVia((v) => !v);
+                  }}
+                >
+                  <GitBranch size={18} />
+                </button>
+              )}
+            </div>
           </>
         )}
-        {r && (
-          <PlaceList
-            r={r}
-            choose={(id) => {
-              community.select(null);
-              pick(id);
-            }}
-          />
-        )}
-        <div className="sidebar-footer-tools">
-          <label className="alt-toggle-pill">
-            <input
-              type="checkbox"
-              checked={alternatives}
-              onChange={(e) => toggle(e.target.checked)}
-            />
-            <span>Show alternative routes (coral)</span>
-          </label>
-          {r && (
-            <button
-              type="button"
-              className="secondary sidebar-google-btn"
-              onClick={() => openDiscovery({ routeId: r.id })}
-            >
-              Google Places around route ↗
-            </button>
-          )}
-          <Community
-            key={user?.id || "guest"}
-            map={community}
-            route={r}
-            user={user}
-            login={login}
-          />
-        </div>
-        <p className="fine">
-          Activity estimates reflect open map schedules and do not guarantee personal safety.
-        </p>
-      </aside>
-      <div className="mapspace">
         <Atlas
           community={community}
           sections={sections}
@@ -2467,6 +2695,13 @@ export default function Explorer({ user, login }) {
           trafficData={trafficData}
           trafficLoading={trafficLoading}
           trafficError={trafficError}
+          isMobile={isMobile}
+          mobileBottomPadding={mobileBottomPadding}
+          activityMode={activityMode}
+          onChangeActivityMode={setActivityMode}
+          poiScope={poiScope}
+          onChangePoiScope={setPoiScope}
+          onAtlasApi={setAtlasApi}
           onPickVia={addCustomVia}
           onClearVias={() => {
             setCustomVias([]);
@@ -2522,17 +2757,21 @@ export default function Explorer({ user, login }) {
           navActive={navActive}
           gpsReady={Boolean(navGps?.coords || position?.coords)}
           onRequestGps={resolveLiveGps}
+          isMobile={isMobile}
+          bottomOffset={gvaBottomOffset}
+          obscured={gvaObscured}
+          onOpenChange={setMobileVoiceOpen}
         />
-        {community.selected && (
+        {!isMobile && community.selected && (
           <ReportInfo
             r={community.selected}
             close={() => community.select(null)}
           />
         )}
-        {(poi || (selectedMapPoi?.id === place && selectedMapPoi)) && !community.selected && (
+        {!isMobile && activePlaceObj && !community.selected && (
           <PlaceInfo
-            findBusiness={r ? () => openDiscovery({ routeId: r.id, poi: poi || selectedMapPoi }) : undefined}
-            p={poi || selectedMapPoi}
+            findBusiness={r ? () => openDiscovery({ routeId: r.id, poi: activePlaceObj }) : undefined}
+            p={activePlaceObj}
             destCoords={to.coords}
             close={() => {
               pick("");
@@ -2541,6 +2780,510 @@ export default function Explorer({ user, login }) {
           />
         )}
       </div>
+
+      {/* MOBILE BOTTOM SHEETS FOR /explore */}
+      {isMobile && !navActive && (
+        <>
+          <MobileBottomSheet
+            open={mobileSheet === "planner"}
+            snap={mobileSnap}
+            onSnapChange={setMobileSnap}
+            onClose={() => setMobileSheet(routes.length ? "routes" : null)}
+            onBack={routes.length ? () => { setMobileSheet("routes"); setMobileSnap("peek"); } : undefined}
+            title="Plan your journey"
+            subtitle="Bengaluru evening activity & route planner"
+            ariaLabel="Route planner"
+          >
+            <div className="mobile-planner-wrap">
+              {plannerFormJsx}
+              {busy || message ? (
+                <p role="status" className="mobile-status-note">
+                  {apiKey ? message : "Geoapify key missing."}
+                </p>
+              ) : null}
+            </div>
+          </MobileBottomSheet>
+
+          <MobileBottomSheet
+            open={mobileSheet === "routes" && routes.length > 0}
+            snap={mobileSnap}
+            onSnapChange={setMobileSnap}
+            onClose={() => setMobileSheet(null)}
+            noBackdrop={mobileSnap === "peek"}
+            title={
+              r
+                ? `Route ${String.fromCharCode(65 + selectedRouteIdx)} · ${Math.ceil(r.time / 60)} min (${km(r.distance)})`
+                : "Routes"
+            }
+            subtitle={
+              r
+                ? `Arrives ${clock(r.start + r.time * 1000)} IST · ${
+                    selectedRouteScore !== null ? `Score ${selectedRouteScore}/100` : "Scoring…"
+                  }`
+                : ""
+            }
+            headerExtra={
+              r ? (
+                <button
+                  type="button"
+                  className="mobile-start-pill"
+                  onClick={() => startNavigation(r)}
+                >
+                  <Navigation size={14} /> Start
+                </button>
+              ) : null
+            }
+            peekContent={
+              routes.length > 0 ? (
+                <div className="mobile-routes-peek">
+                  {isTransitView && (metroRoutes.length > 0 || busOnlyRoutes.length > 0) && (
+                    <div className="mobile-transit-chips" role="tablist" aria-label="Transit filter">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={transitFilter === "all"}
+                        onClick={() => setTransitFilter("all")}
+                      >
+                        All ({routes.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={transitFilter === "metro"}
+                        onClick={() => setTransitFilter("metro")}
+                      >
+                        Metro+Bus ({metroRoutes.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={transitFilter === "bus"}
+                        onClick={() => setTransitFilter("bus")}
+                      >
+                        Bus ({busOnlyRoutes.length})
+                      </button>
+                    </div>
+                  )}
+                  <div className="mobile-alt-strip" role="region" aria-label="Route alternatives">
+                    {filteredMobileRoutes.map(({ x, idx }) => {
+                      const sc =
+                        x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+                      const band = sc >= 70 ? "high" : sc >= 50 ? "mid" : "low";
+                      const tag = x.busMeta?.isMetroCombo
+                        ? "Metro+Bus"
+                        : x.busMeta
+                          ? `BMTC ${x.busMeta.routeNos[0] || ""}`
+                          : x.id === "custom_path"
+                            ? "Preferred"
+                            : x.time === Math.min(...routes.map((y) => y.time))
+                              ? "Fastest"
+                              : `${x.open.length} open`;
+                      return (
+                        <button
+                          key={x.id}
+                          type="button"
+                          className="mobile-alt-chip"
+                          aria-pressed={selected === x.id}
+                          onClick={() => {
+                            stopNavigation();
+                            setSegment(null);
+                            select(x.id);
+                            pick("");
+                          }}
+                        >
+                          <div className="mobile-alt-chip-top">
+                            <strong>
+                              {String.fromCharCode(65 + idx)} · {Math.ceil(x.time / 60)}m
+                            </strong>
+                            <span data-band={band}>
+                              {x.scoringPending && !x.places.length ? "…" : sc}
+                            </span>
+                          </div>
+                          <small>
+                            {(x.distance / 1000).toFixed(1)} km · {tag}
+                          </small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mobile-peek-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSheet("planner");
+                        setMobileSnap("full");
+                      }}
+                    >
+                      Edit route
+                    </button>
+                    {r && (
+                      <button type="button" onClick={() => setInsightsTab("score")}>
+                        Score &amp; CCTV
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMobileSnap((s) => (s === "peek" ? "half" : s === "half" ? "full" : "peek"))
+                      }
+                    >
+                      {mobileSnap === "peek" ? "More details ↑" : "Map view ↓"}
+                    </button>
+                  </div>
+                </div>
+              ) : null
+            }
+            ariaLabel="Route details and alternatives"
+          >
+            {message && <p role="status" className="mobile-status-note">{message}</p>}
+            {firstWarning && (
+              <div className="late-night-banner" role="alert">
+                <strong>⚠ Late-night timing warning</strong>
+                <p>{firstWarning}</p>
+                <div className="late-night-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      invalidate();
+                      setMode("motorcycle");
+                      compare(null, "motorcycle");
+                    }}
+                  >
+                    Switch to 2 Wheeler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      invalidate();
+                      setMode("drive");
+                      compare(null, "drive");
+                    }}
+                  >
+                    Switch to Car / Cab
+                  </button>
+                </div>
+              </div>
+            )}
+            {r && renderRouteCard(r, selectedRouteIdx)}
+            {r && (
+              <>
+                <div className="mobile-route-tools-row">
+                  <button
+                    type="button"
+                    className="journey-chip-btn"
+                    aria-pressed={pickingVia}
+                    onClick={() => {
+                      community.pick(false);
+                      setMapPickMode(null);
+                      setPickingVia((v) => !v);
+                    }}
+                  >
+                    <GitBranch size={12} /> {pickingVia ? "Cancel road pick" : "Prefer road"}
+                  </button>
+                  {customVias.length > 0 && (
+                    <button
+                      type="button"
+                      className="journey-chip-btn danger"
+                      onClick={() => {
+                        setCustomVias([]);
+                        setPickingVia(false);
+                        setRoutes((current) => {
+                          const next = current.filter((x) => x.id !== "custom_path");
+                          if (selected === "custom_path" && next[0]) select(next[0].id);
+                          return next;
+                        });
+                      }}
+                    >
+                      Clear via ({customVias.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="journey-chip-btn"
+                    onClick={() => openDiscovery({ routeId: r.id })}
+                  >
+                    Google Places ↗
+                  </button>
+                </div>
+                <div className="insights-trigger-grid">
+                  <button
+                    type="button"
+                    className="insights-trigger-btn"
+                    onClick={() => setInsightsTab("score")}
+                  >
+                    <span>
+                      <strong>
+                        <ShieldCheck size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        Night Activity Score · {r.score ?? "Partial"}
+                      </strong>
+                      <small>What goes into this score &amp; travel-mode weights</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="insights-trigger-btn"
+                    onClick={() => setInsightsTab("compare")}
+                  >
+                    <span>
+                      <strong>
+                        <GitCompareArrows size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        Compare {routes.length} {routes.length === 1 ? "route" : "routes"} in depth
+                      </strong>
+                      <small>Side-by-side shops, gaps, roads &amp; safety factors</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="insights-trigger-btn cctv"
+                    onClick={() => setInsightsTab("cctv")}
+                  >
+                    <span>
+                      <strong>
+                        <Camera size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                        CCTV surveillance spots
+                      </strong>
+                      <small>Route camera map &amp; 500 m spread indicator</small>
+                    </span>
+                    <ArrowUpRight size={17} aria-hidden="true" />
+                  </button>
+                </div>
+                <Overview
+                  r={r}
+                  reports={community.reports}
+                  sections={sections}
+                  comparison={routes.find((route) => route.id !== r.id)}
+                  onSegment={(seg) => {
+                    setSegment(seg);
+                    setMobileSnap("peek");
+                  }}
+                />
+                <PlaceList
+                  r={r}
+                  choose={(id) => {
+                    community.select(null);
+                    setMobilePrevSheet("routes");
+                    pick(id);
+                  }}
+                />
+              </>
+            )}
+            <div className="sidebar-footer-tools">
+              <label className="alt-toggle-pill">
+                <input
+                  type="checkbox"
+                  checked={alternatives}
+                  onChange={(e) => toggle(e.target.checked)}
+                />
+                <span>Show alternative routes (coral)</span>
+              </label>
+              <Community
+                key={user?.id || "guest"}
+                map={community}
+                route={r}
+                user={user}
+                login={login}
+              />
+            </div>
+            <p className="fine">
+              Activity estimates reflect open map schedules and do not guarantee personal safety.
+            </p>
+          </MobileBottomSheet>
+
+          <MobileBottomSheet
+            open={mobileSheet === "layers"}
+            snap={mobileSnap}
+            onSnapChange={setMobileSnap}
+            onClose={() => setMobileSheet(routes.length ? "routes" : null)}
+            title="Map Layers & Activity"
+            subtitle="Visibility scope, categories & street pulse"
+            ariaLabel="Map filters and street activity"
+          >
+            <div className="mobile-layers-sheet">
+              <div className="mobile-layer-section">
+                <small className="kicker">Place visibility</small>
+                <div className="mobile-seg-row" role="group" aria-label="Map elements visibility">
+                  {[
+                    ["all", "All on map"],
+                    ["route", `Route · ${width} m`],
+                    ["none", "Hide all"],
+                  ].map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={poiScope === val}
+                      onClick={() => setPoiScope(val)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mobile-layer-section">
+                <small className="kicker">Street Activity Overlay</small>
+                <div className="mobile-seg-row" role="group" aria-label="Street activity mode">
+                  {[
+                    ["off", "Off"],
+                    ["live", "Live Pulse"],
+                    ["typical", "Typical Activity"],
+                  ].map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={activityMode === val}
+                      onClick={() => setActivityMode(val)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {activityMode === "typical" && (
+                  <p className="mobile-layer-note">
+                    Google Maps + OSM activity evaluated at your passing time in IST.
+                  </p>
+                )}
+                {activityMode === "live" && (
+                  <p className="mobile-layer-note">
+                    Community street pulse aggregates from the last 30 minutes.
+                  </p>
+                )}
+              </div>
+
+              <div className="mobile-layer-section">
+                <div className="mobile-layer-cat-head">
+                  <small className="kicker">Categories · {atlasApi?.legendPlaces?.length ?? 0}</small>
+                  <button
+                    type="button"
+                    className="journey-chip-btn"
+                    onClick={() => filter(placeGroups.map((g) => g[0]))}
+                  >
+                    Select all
+                  </button>
+                </div>
+                <div className="mobile-cat-grid">
+                  {placeGroups.map(([id, label, color, icon]) => (
+                    <label key={id} className="mobile-cat-item">
+                      <input
+                        type="checkbox"
+                        checked={filters.includes(id)}
+                        onChange={() =>
+                          filter(
+                            filters.includes(id)
+                              ? filters.filter((k) => k !== id)
+                              : [...filters, id],
+                          )
+                        }
+                      />
+                      <span style={{ color }}>{icon}</span>
+                      <span>{label}</span>
+                      <small>
+                        {(atlasApi?.legendPlaces || []).filter((p) => p.displayGroup === id).length}
+                      </small>
+                    </label>
+                  ))}
+                  <label className="mobile-cat-item">
+                    <input
+                      type="checkbox"
+                      checked={community.visible}
+                      onChange={(e) => community.toggle(e.target.checked)}
+                    />
+                    <span>Community reports</span>
+                    <small>{community.reports.length}</small>
+                  </label>
+                </div>
+              </div>
+
+              <div className="mobile-layer-section">
+                <label className="alt-toggle-pill">
+                  <input
+                    type="checkbox"
+                    checked={alternatives}
+                    onChange={(e) => toggle(e.target.checked)}
+                  />
+                  <span>Show alternative routes (coral)</span>
+                </label>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!atlasApi?.ready}
+                  onClick={() => {
+                    const ctr = atlasApi?.getCenter?.();
+                    if (ctr) {
+                      invalidate();
+                      setFrom({ label: "Map-selected origin", coords: ctr });
+                      setMobileSheet("planner");
+                    }
+                  }}
+                >
+                  Use map centre as start
+                </button>
+              </div>
+            </div>
+          </MobileBottomSheet>
+
+          <MobileBottomSheet
+            open={mobileSheet === "place" && Boolean(activePlaceObj)}
+            snap={mobileSnap}
+            onSnapChange={setMobileSnap}
+            onBack={
+              mobilePrevSheet && mobilePrevSheet !== "place"
+                ? () => {
+                    pick("");
+                    setSelectedMapPoi(null);
+                    setMobileSheet(mobilePrevSheet);
+                    setMobileSnap(mobilePrevSheet === "routes" ? "half" : "peek");
+                  }
+                : undefined
+            }
+            onClose={() => {
+              pick("");
+              setSelectedMapPoi(null);
+              setMobileSheet(routes.length ? "routes" : null);
+              setMobileSnap("peek");
+            }}
+            title={activePlaceObj?.p?.name || activePlaceObj?.p?.address_line1 || "Place details"}
+            subtitle={activePlaceObj?.status || "Nearby place"}
+            ariaLabel="Business and place details"
+          >
+            {activePlaceObj && (
+              <PlaceInfo
+                findBusiness={
+                  r ? () => openDiscovery({ routeId: r.id, poi: activePlaceObj }) : undefined
+                }
+                p={activePlaceObj}
+                destCoords={to.coords}
+                close={() => {
+                  pick("");
+                  setSelectedMapPoi(null);
+                  setMobileSheet(routes.length ? "routes" : null);
+                }}
+              />
+            )}
+          </MobileBottomSheet>
+
+          <MobileBottomSheet
+            open={mobileSheet === "report" && Boolean(community.selected)}
+            snap={mobileSnap}
+            onSnapChange={setMobileSnap}
+            onClose={() => {
+              community.select(null);
+              setMobileSheet(routes.length ? "routes" : null);
+            }}
+            title="Verified Community Observation"
+            ariaLabel="Community observation"
+          >
+            {community.selected && (
+              <ReportInfo
+                r={community.selected}
+                close={() => community.select(null)}
+              />
+            )}
+          </MobileBottomSheet>
+        </>
+      )}
+
       {r && discovery?.routeId === r.id && (
         <BusinessDiscovery
           route={r}
