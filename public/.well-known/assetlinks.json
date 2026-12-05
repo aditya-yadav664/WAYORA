@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.wayora.app",
+      "sha256_cert_fingerprints": [
+        "42:38:98:FD:09:12:EF:FE:8F:30:21:D3:D8:F3:9F:3C:DD:2F:22:2C:B5:E7:CA:8D:70:18:E3:87:73:0D:D8:8E"
+      ]
+    }
+  }
+]

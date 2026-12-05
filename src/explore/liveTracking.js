@@ -30,9 +30,17 @@ export function buildLiveTrackUrl({
   thresholdMeters = 500,
   originOverride = "",
 } = {}) {
+  // Android's bundled WebView needs a public URL in email links so Android
+  // App Links can open the same /track route in an installed WAYORA app.
+  const isNativeApp =
+    typeof window !== "undefined" && Boolean(window.WayoraNative);
   const origin =
     originOverride ||
-    (typeof window !== "undefined" ? window.location.origin : "https://wayora.app");
+    (isNativeApp
+      ? "https://wayora.ai.studio"
+      : typeof window !== "undefined"
+        ? window.location.origin
+        : "https://wayora.ai.studio");
   const sid = sessionId || getOrCreateSafetySessionId();
   const params = new URLSearchParams({
     sid,
