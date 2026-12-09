@@ -29,11 +29,14 @@ const LiveTrackView = React.lazy(() =>
 const DemoLanding = React.lazy(() =>
   import("./DemoLanding").then((m) => ({ default: m.DemoLanding })),
 );
+const AnimatedDemoLanding = React.lazy(() =>
+  import("./AnimatedDemoLanding").then((m) => ({ default: m.AnimatedDemoLanding })),
+);
 import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
 } from "./explore/liveTracking";
-import { loadSafetyConfig } from "./explore/safetyAlerts";
+import { loadSafetyConfig, saveSafetyConfig } from "./explore/safetyAlerts";
 import { supabase } from "./supabase";
 import "./styles.css";
 import "./mobile-ui.css";
@@ -74,12 +77,21 @@ function App() {
   const isNativeApp = typeof window !== "undefined" && Boolean(window.WayoraNative);
   const [open, menu] = useState(false),
     [modal, show] = useState(""),
+    [authMode, setAuthMode] = useState("signin"),
+    [email, setEmail] = useState(""),
+    [password, setPassword] = useState(""),
     [status, message] = useState(""),
     [user, setUser] = useState(null),
     [busy, working] = useState(false),
     [profileOpen, setProfileOpen] = useState(false),
-    [savingProfile, setSavingProfile] = useState(false),
     [profileSaved, setProfileSaved] = useState(false),
+    [safetyConfig, setSafetyConfig] = useState(() => loadSafetyConfig("")),
+    [profileEditorOpen, setProfileEditorOpen] = useState(false),
+    [profileDraft, setProfileDraft] = useState(null),
+    [enableSafeTrackAfterSave, setEnableSafeTrackAfterSave] = useState(false),
+    [profileError, setProfileError] = useState(""),
+    [profileSaving, setProfileSaving] = useState(false),
+    [profileFocusGuardian, setProfileFocusGuardian] = useState(false),
     [profile, setProfile] = useState(() => {
       try {
         const saved = JSON.parse(localStorage.getItem("wayora_comm_profile_v1") || "null");
@@ -109,6 +121,23 @@ function App() {
   }, [user]);
 
   useEffect(() => {
+    const sync = () => setSafetyConfig(loadSafetyConfig(user?.id || ""));
+    sync();
+    window.addEventListener("wayora-safety-config-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("wayora-safety-config-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    const onOpenEditor = (event) => openProfileEditor(event.detail || {});
+    window.addEventListener("wayora:open-profile-editor", onOpenEditor);
+    return () => window.removeEventListener("wayora:open-profile-editor", onOpenEditor);
+  }, [user?.id, profile]);
+
+  useEffect(() => {
     if (!profileOpen) return;
     const onDocDown = (e) => {
       if (profileWrapRef.current && !profileWrapRef.current.contains(e.target)) {
@@ -125,32 +154,99 @@ function App() {
     user?.email?.split("@")[0] ||
     "Wayora Commuter";
   const profileAvatar = user?.user_metadata?.avatar_url || user?.user_metadata?.picture || "";
+  const safetyEnabled = Boolean(
+    safetyConfig.enabled &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(safetyConfig.guardianEmail || "").trim()),
+  );
 
-  async function saveTopProfile(e) {
-    e.preventDefault();
-    setSavingProfile(true);
+  function openProfileEditor(options = {}) {
+    const config = loadSafetyConfig(user?.id || "");
+    setSafetyConfig(config);
+    setProfileDraft({
+      ...profile,
+      fullName: profile.fullName || profileDisplayName,
+      email: user?.email || profile.email || "",
+      guardianName: config.guardianName || "",
+      guardianEmail: config.guardianEmail || "",
+      senderName: config.senderName || "",
+    });
+    setEnableSafeTrackAfterSave(Boolean(options.enableSafeTrack));
+    setProfileFocusGuardian(Boolean(options.focusGuardian));
+    setProfileError(options.message || "");
+    setProfileEditorOpen(true);
+    setProfileOpen(false);
+  }
+
+  function toggleSafeTrack() {
+    if (!user?.id) return;
+    const config = loadSafetyConfig(user.id);
+    const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(config.guardianEmail || "").trim());
+    if (!safetyEnabled && !valid) {
+      openProfileEditor({
+        enableSafeTrack: true,
+        focusGuardian: true,
+        message: "Add a valid guardian email before turning SafeTrack on.",
+      });
+      return;
+    }
+    const saved = saveSafetyConfig({ ...config, enabled: !safetyEnabled }, user.id);
+    setSafetyConfig(saved);
+  }
+
+  async function submitProfileEditor(event) {
+    event.preventDefault();
+    if (!profileDraft) return;
+    const guardianEmail = String(profileDraft.guardianEmail || "").trim();
+    const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail);
+    if (enableSafeTrackAfterSave && !valid) {
+      setProfileError("Enter a valid guardian email to turn SafeTrack on.");
+      setProfileFocusGuardian(true);
+      return;
+    }
+    setProfileSaving(true);
     try {
-      const next = { ...profile, fullName: profileDisplayName, email: user?.email || profile.email };
-      setProfile(next);
-      localStorage.setItem("wayora_comm_profile_v1", JSON.stringify(next));
+      const nextProfile = {
+        ...profile,
+        fullName: String(profileDraft.fullName || "").trim() || profileDisplayName,
+        email: user?.email || profile.email || "",
+        gender: profileDraft.gender || "Prefer not to say",
+        commuterTag: profileDraft.commuterTag || "Daily Commuter",
+      };
+      const currentSafety = loadSafetyConfig(user?.id || "");
+      const nextSafety = saveSafetyConfig(
+        {
+          ...currentSafety,
+          guardianName: String(profileDraft.guardianName || "").trim(),
+          guardianEmail,
+          senderName: String(profileDraft.senderName || "").trim(),
+          enabled: valid && (enableSafeTrackAfterSave || currentSafety.enabled),
+        },
+        user?.id || "",
+      );
+      setProfile(nextProfile);
+      setSafetyConfig(nextSafety);
+      localStorage.setItem("wayora_comm_profile_v1", JSON.stringify(nextProfile));
       if (supabase && user) {
         await supabase
           .from("community_profiles")
           .upsert({
             user_id: user.id,
-            full_name: next.fullName,
-            email: next.email,
+            full_name: nextProfile.fullName,
+            email: nextProfile.email,
             avatar_url: profileAvatar,
-            gender: next.gender,
-            commuter_tag: next.commuterTag,
+            gender: nextProfile.gender,
+            commuter_tag: nextProfile.commuterTag,
             updated_at: new Date().toISOString(),
           })
           .catch(() => {});
       }
+      setProfileEditorOpen(false);
+      setEnableSafeTrackAfterSave(false);
+      setProfileError("");
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 2200);
     } finally {
-      setSavingProfile(false);
+      setProfileSaving(false);
     }
   }
   useEffect(() => {
@@ -197,8 +293,16 @@ function App() {
           );
         }
 
-        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        const flowId =
+          callback.searchParams.get("sb_flow_id") ||
+          localStorage.getItem("wayora_native_oauth_flow_id_v1") ||
+          undefined;
+        const { error } = await supabase.auth.exchangeCodeForSession(
+          code,
+          flowId ? { flowId } : undefined,
+        );
         if (error) throw error;
+        localStorage.removeItem("wayora_native_oauth_flow_id_v1");
 
         const savedPath = localStorage.getItem("wayora_native_oauth_return_path_v1");
         localStorage.removeItem("wayora_native_oauth_return_path_v1");
@@ -210,6 +314,7 @@ function App() {
         window.location.replace(returnPath);
       } catch (error) {
         localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        localStorage.removeItem("wayora_native_oauth_flow_id_v1");
         show("Log in");
         message(
           error instanceof Error
@@ -219,8 +324,43 @@ function App() {
       }
     };
 
+    window.WAYORA_COMPLETE_NATIVE_GOOGLE = async (token, nonce) => {
+      try {
+        const { error } = await supabase.auth.signInWithIdToken({
+          provider: "google",
+          token,
+          nonce,
+        });
+        if (error) throw error;
+        const savedPath = localStorage.getItem("wayora_native_oauth_return_path_v1");
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        localStorage.removeItem("wayora_native_oauth_flow_id_v1");
+        if (savedPath && savedPath !== window.location.pathname) {
+          window.location.replace(savedPath);
+        } else {
+          dialog.current?.close();
+        }
+      } catch (error) {
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        message(
+          error instanceof Error
+            ? error.message
+            : "Google sign-in could not be completed.",
+        );
+      } finally {
+        working(false);
+      }
+    };
+
+    window.WAYORA_NATIVE_GOOGLE_ERROR = (errText) => {
+      working(false);
+      message(errText || "Google sign-in could not be completed.");
+    };
+
     return () => {
       delete window.WAYORA_COMPLETE_NATIVE_AUTH;
+      delete window.WAYORA_COMPLETE_NATIVE_GOOGLE;
+      delete window.WAYORA_NATIVE_GOOGLE_ERROR;
     };
   }, [supabase]);
 
@@ -315,10 +455,32 @@ function App() {
       message("Google sign-in is unavailable on this site.");
       return;
     }
+    const nativeBridge = window.WayoraNative;
+    if (nativeBridge && typeof nativeBridge.startNativeGoogleSignIn === "function") {
+      const safePath =
+        redirectPath.startsWith("/") && !redirectPath.startsWith("//")
+          ? redirectPath
+          : "/explore";
+      localStorage.setItem("wayora_native_oauth_return_path_v1", safePath);
+      localStorage.removeItem("wayora_native_oauth_flow_id_v1");
+      working(true);
+      message("");
+      try {
+        if (nativeBridge.startNativeGoogleSignIn() === false) {
+          working(false);
+          localStorage.removeItem("wayora_native_oauth_return_path_v1");
+          message("Google sign-in could not be started on this device.");
+        }
+      } catch (err) {
+        working(false);
+        localStorage.removeItem("wayora_native_oauth_return_path_v1");
+        message(err?.message || "Google sign-in could not be started.");
+      }
+      return;
+    }
     working(true);
     message("");
     try {
-      const nativeBridge = window.WayoraNative;
       const redirectTo = nativeBridge
         ? "wayora://auth/callback"
         : window.location.origin + redirectPath;
@@ -355,13 +517,61 @@ function App() {
       working(false);
     }
   }
+
+  async function submitEmailAuth(event) {
+    event.preventDefault();
+    if (!supabase) {
+      message("Email sign-in is unavailable right now.");
+      return;
+    }
+    const cleanEmail = email.trim();
+    working(true);
+    message("");
+    try {
+      if (authMode === "signup") {
+        const redirectTo = isNativeApp
+          ? "wayora://auth/callback"
+          : window.location.origin + window.location.pathname;
+        if (isNativeApp) {
+          localStorage.removeItem("wayora_native_oauth_flow_id_v1");
+          localStorage.setItem("wayora_native_oauth_return_path_v1", "/explore");
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: { emailRedirectTo: redirectTo },
+        });
+        if (error) throw error;
+        setPassword("");
+        if (data?.session) {
+          dialog.current?.close();
+        } else {
+          setAuthMode("signin");
+          message("Check your email to confirm your account, then sign in here.");
+        }
+        return;
+      }
+      const { error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) throw error;
+      setPassword("");
+      dialog.current?.close();
+    } catch (error) {
+      message(error?.message || "Email sign-in could not be completed.");
+    } finally {
+      working(false);
+    }
+  }
   const path = window.location.pathname;
   const isExplore = path === "/explore";
   const isTrafficDemo = path === "/traffic-demo";
   const isCommunity = path === "/community";
   const isSafety = path === "/safety";
   const isTrack = path === "/track";
-  const isHome = !isExplore && !isTrafficDemo && !isCommunity && !isSafety && !isTrack;
+  const isLandingTest = path === "/landing-test";
+  const isHome = !isExplore && !isTrafficDemo && !isCommunity && !isSafety && !isTrack && !isLandingTest;
 
   useEffect(() => {
     const cls = document.body.classList;
@@ -408,53 +618,43 @@ function App() {
                   <ChevronDown size={14} />
                 </button>
                 {profileOpen && (
-                  <form className="top-profile-popover" onSubmit={saveTopProfile}>
+                  <div className="top-profile-popover">
                     <div className="top-pop-head">
                       <div>
                         <strong>{profileDisplayName}</strong>
                         <small>{profile.email || user.email}</small>
                       </div>
                       <span className="top-verified-pill">
-                        <CheckCircle2 size={12} /> Google
+                        <CheckCircle2 size={12} />{" "}
+                        {user.app_metadata?.provider === "google" ? "Google" : "Email"}
                       </span>
                     </div>
-                    <label>
-                      Display Name
-                      <input
-                        type="text"
-                        value={profile.fullName}
-                        onChange={(e) => setProfile((p) => ({ ...p, fullName: e.target.value }))}
-                      />
-                    </label>
-                    <label>
-                      Safety Circle Tag (optional)
-                      <select
-                        value={profile.gender}
-                        onChange={(e) => setProfile((p) => ({ ...p, gender: e.target.value }))}
+                    <div className="profile-readonly-summary">
+                      <span>{profile.gender || "Prefer not to say"}</span>
+                      <span>{profile.commuterTag || "Daily Commuter"}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="profile-edit-action"
+                      onClick={() => openProfileEditor({})}
+                    >
+                      {profileSaved ? "Saved ✓" : "Edit profile"}
+                    </button>
+                    <div className="profile-safety-control">
+                      <span>SafeTrack</span>
+                      <button
+                        type="button"
+                        className={`profile-safety-toggle${safetyEnabled ? " is-on" : ""}`}
+                        aria-pressed={safetyEnabled}
+                        onClick={toggleSafeTrack}
                       >
-                        <option value="Prefer not to say">Prefer not to say</option>
-                        <option value="Woman">Woman</option>
-                        <option value="Man">Man</option>
-                        <option value="Non-binary">Non-binary</option>
-                      </select>
-                    </label>
-                    <label>
-                      Travel Style
-                      <select
-                        value={profile.commuterTag}
-                        onChange={(e) => setProfile((p) => ({ ...p, commuterTag: e.target.value }))}
-                      >
-                        <option value="Daily Commuter">Daily Commuter</option>
-                        <option value="Evening Walker">Evening Walker</option>
-                        <option value="Two-Wheeler Rider">Two-Wheeler Rider</option>
-                        <option value="Student">Student</option>
-                        <option value="Metro / BMTC Rider">Metro / BMTC Rider</option>
-                      </select>
-                    </label>
-                    <div className="top-pop-footer">
-                      <button type="submit" className="primary compact" disabled={savingProfile}>
-                        {savingProfile ? "Saving…" : profileSaved ? "Saved ✓" : "Save"}
+                        {safetyEnabled ? "On" : "Off"}
                       </button>
+                    </div>
+                    <div className="top-pop-footer">
+                      <span className="profile-safety-caption">
+                        {safetyEnabled ? "Guardian alerts enabled" : "Guardian alerts paused"}
+                      </span>
                       <button
                         type="button"
                         className="top-signout-btn"
@@ -463,7 +663,7 @@ function App() {
                         <LogOut size={13} /> Sign out
                       </button>
                     </div>
-                  </form>
+                  </div>
                 )}
               </div>
             ) : (
@@ -534,7 +734,7 @@ function App() {
             user={user}
             sharedProfile={profile}
             onSharedProfileChange={setProfile}
-            onSignIn={() => signWithGoogle("/community")}
+            onSignIn={() => show("Log in")}
           />
         </React.Suspense>
       ) : isSafety ? (
@@ -542,12 +742,19 @@ function App() {
           <SafetyGuard
             user={user}
             sharedProfile={profile}
-            onSignIn={() => signWithGoogle("/safety")}
+            onSignIn={() => show("Log in")}
           />
         </React.Suspense>
       ) : isTrack ? (
         <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
           <LiveTrackView />
+        </React.Suspense>
+      ) : isLandingTest ? (
+        <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
+          <AnimatedDemoLanding
+            user={user}
+            onOpenDialog={(name) => show(name)}
+          />
         </React.Suspense>
       ) : (
         <React.Suspense fallback={<div className="native-startup" role="status">Opening WAYORA…</div>}>
@@ -558,7 +765,167 @@ function App() {
           />
         </React.Suspense>
       )}
-      <dialog aria-label={modal} ref={dialog} onClose={() => show("")}>
+      {profileEditorOpen && profileDraft && (
+        <div
+          className="profile-editor-backdrop"
+          onClick={() => {
+            setProfileEditorOpen(false);
+            setEnableSafeTrackAfterSave(false);
+          }}
+        >
+          <form
+            className="profile-editor-glass"
+            role="dialog"
+            aria-modal={true}
+            aria-labelledby="profile-editor-title"
+            onSubmit={submitProfileEditor}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="profile-editor-heading">
+              <div>
+                <span className="profile-editor-eyebrow">YOUR WAYORA SETTINGS</span>
+                <h2 id="profile-editor-title">Edit profile</h2>
+                <p>Update your traveller details and SafeTrack contacts in one place.</p>
+              </div>
+              <button
+                type="button"
+                className="profile-editor-close"
+                aria-label="Close profile editor"
+                onClick={() => {
+                  setProfileEditorOpen(false);
+                  setEnableSafeTrackAfterSave(false);
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div className="profile-editor-fields">
+              <label>
+                Name
+                <input
+                  type="text"
+                  value={profileDraft.fullName || ""}
+                  autoComplete="name"
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, fullName: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                Account email
+                <input type="email" value={user?.email || profile.email || ""} readOnly />
+              </label>
+              <label>
+                Gender
+                <select
+                  value={profileDraft.gender || "Prefer not to say"}
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, gender: event.target.value }))
+                  }
+                >
+                  <option value="Prefer not to say">Prefer not to say</option>
+                  <option value="Woman">Woman</option>
+                  <option value="Man">Man</option>
+                  <option value="Non-binary">Non-binary</option>
+                </select>
+              </label>
+              <label>
+                Traveller info
+                <select
+                  value={profileDraft.commuterTag || "Daily Commuter"}
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, commuterTag: event.target.value }))
+                  }
+                >
+                  <option value="Daily Commuter">Daily Commuter</option>
+                  <option value="Evening Walker">Evening Walker</option>
+                  <option value="Two-Wheeler Rider">Two-Wheeler Rider</option>
+                  <option value="Student">Student</option>
+                  <option value="Metro / BMTC Rider">Metro / BMTC Rider</option>
+                </select>
+              </label>
+            </div>
+            <div className="profile-editor-section">
+              <strong>SafeTrack contacts</strong>
+              <span>Guardian email is required before SafeTrack can be turned on.</span>
+            </div>
+            <div className="profile-editor-fields profile-guardian-fields">
+              <label>
+                Guardian name
+                <input
+                  type="text"
+                  value={profileDraft.guardianName || ""}
+                  placeholder="e.g. Mom, Aarav"
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, guardianName: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                Guardian email
+                <input
+                  type="email"
+                  value={profileDraft.guardianEmail || ""}
+                  placeholder="guardian@example.com"
+                  autoFocus={profileFocusGuardian}
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, guardianEmail: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                Name shown in alerts
+                <input
+                  type="text"
+                  value={profileDraft.senderName || ""}
+                  placeholder={profileDisplayName}
+                  onChange={(event) =>
+                    setProfileDraft((draft) => ({ ...draft, senderName: event.target.value }))
+                  }
+                />
+              </label>
+            </div>
+            {profileError && (
+              <p className="profile-editor-message" aria-live="polite">
+                {profileError}
+              </p>
+            )}
+            <div className="profile-editor-actions">
+              <button
+                type="button"
+                className="profile-editor-cancel"
+                onClick={() => {
+                  setProfileEditorOpen(false);
+                  setEnableSafeTrackAfterSave(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="profile-editor-save" disabled={profileSaving}>
+                {profileSaving
+                  ? "Saving…"
+                  : enableSafeTrackAfterSave
+                    ? "Save & turn on SafeTrack"
+                    : "Save changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      <dialog
+        aria-label={modal}
+        ref={dialog}
+        className={!user && (modal === "Log in" || modal === "Join the community") ? "native-auth" : undefined}
+        onClick={(e) => {
+          if (!user && e.target === dialog.current) dialog.current?.close();
+        }}
+        onClose={() => {
+          show("");
+          setAuthMode("signin");
+          setPassword("");
+          message("");
+        }}
+      >
         <button
           aria-label="Close dialog"
           className="close"
@@ -566,11 +933,13 @@ function App() {
         >
           <X />
         </button>
-        <h3>
-          {user && ["Log in", "Join the community"].includes(modal)
-            ? "Your account"
-            : modal}
-        </h3>
+        {!( !user && (modal === "Log in" || modal === "Join the community") ) && (
+          <h3>
+            {user && ["Log in", "Join the community"].includes(modal)
+              ? "Your account"
+              : modal}
+          </h3>
+        )}
         {modal === "Privacy" ? (
           <p>
             Google handles sign-in through Supabase. The route explorer sends
@@ -597,6 +966,74 @@ function App() {
               Sign out
             </button>
           </>
+        ) : modal === "Log in" || modal === "Join the community" ? (
+          <section className="native-auth-shell">
+            <div className="native-auth-brand">
+              <span className="native-auth-mark" aria-hidden="true">W/</span>
+              <span>WAYORA</span>
+            </div>
+            <p className="native-auth-kicker">YOUR NEXT JOURNEY STARTS HERE</p>
+            <h2>{authMode === "signup" ? "Create your account" : "Welcome back"}</h2>
+            <p className="native-auth-intro">
+              Sign in to save journeys and stay connected to your Wayora tools.
+            </p>
+            <button
+              className="secondary google-login native-google-login"
+              disabled={busy}
+              onClick={() => signWithGoogle()}
+            >
+              Continue with Google
+            </button>
+            <div className="native-auth-divider">
+              <span>or continue with email</span>
+            </div>
+            <form className="native-auth-form" onSubmit={submitEmailAuth}>
+              <label htmlFor="wayora-auth-email">Email address</label>
+              <input
+                id="wayora-auth-email"
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+              <label htmlFor="wayora-auth-password">Password</label>
+              <input
+                id="wayora-auth-password"
+                type="password"
+                autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+                placeholder={authMode === "signup" ? "At least 6 characters" : "Your password"}
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              <button className="primary native-email-submit" type="submit" disabled={busy}>
+                {busy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in with email"}
+              </button>
+            </form>
+            <button
+              className="native-auth-switch"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setAuthMode((m) => (m === "signup" ? "signin" : "signup"));
+                message("");
+              }}
+            >
+              {authMode === "signup"
+                ? "Already have an account? Sign in"
+                : "New to Wayora? Create an account"}
+            </button>
+            <p className="native-auth-status" role="status" aria-live="polite">
+              {status}
+            </p>
+            <p className="native-auth-note">
+              Your password is sent directly to Supabase over a secure connection.
+            </p>
+          </section>
         ) : (
           <button
             className="secondary google-login"
@@ -606,7 +1043,7 @@ function App() {
             Continue with Google
           </button>
         )}
-        <p role="status">{status}</p>
+        {!(modal === "Log in" || modal === "Join the community") && <p role="status">{status}</p>}
       </dialog>
       <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}${isNativeApp && isExplore ? " has-gemini" : ""}`} aria-label="Mobile bottom navigation">
         <a href="/explore" aria-current={isExplore ? "page" : undefined}>

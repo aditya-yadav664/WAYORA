@@ -294,6 +294,7 @@ export function CommunityHub({
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
+  const [communityPopup, setCommunityPopup] = useState("");
 
   const [localProfile, setLocalProfile] = useState(() => {
     try {
@@ -1008,6 +1009,26 @@ export function CommunityHub({
           </div>
 
           <div className="ch-header-actions">
+            {user && (
+              <>
+                <button
+                  type="button"
+                  className="ch-action-launch"
+                  onClick={() => setCommunityPopup("live")}
+                >
+                  <LocateFixed size={15} />
+                  Live location
+                </button>
+                <button
+                  type="button"
+                  className="ch-action-launch pulse"
+                  onClick={() => setCommunityPopup("pulse")}
+                >
+                  <Radio size={15} />
+                  Street pulse
+                </button>
+              </>
+            )}
             <a className="ch-explore-link" href="/explore">
               <Compass size={15} /> Safe Route Explorer
             </a>
@@ -1100,9 +1121,25 @@ export function CommunityHub({
           </div>
         </section>
       ) : (
-        <section className="wrap ch-workspace">
+        <section className={`wrap ch-workspace ${communityPopup ? `ch-popup-${communityPopup}` : ""}`}>
+          {communityPopup && (
+            <button
+              type="button"
+              className="ch-modal-backdrop"
+              aria-label="Close community popup"
+              onClick={() => setCommunityPopup("")}
+            />
+          )}
           {/* BIG MAIN BOX: LIVE GPS STREET ACTIVITY (GPS-ONLY ON USER APPROVAL + 30-MIN INTERVALS) */}
           <div className="ch-card ch-live-activity-hero">
+            <button
+              type="button"
+              className="ch-live-modal-close"
+              aria-label="Close live location popup"
+              onClick={() => setCommunityPopup("")}
+            >
+              ×
+            </button>
             <div className="ch-card-head">
               <div className="ch-hero-title-group">
                 <span>
@@ -1248,6 +1285,14 @@ export function CommunityHub({
           {/* LEFT: UNLIMITED REPORT-SHARING STREET PULSE & INTENSITY + MAP */}
           <div className="ch-left-col">
             <div className="ch-card ch-live-hero">
+              <button
+                type="button"
+                className="ch-live-modal-close"
+                aria-label="Close street pulse popup"
+                onClick={() => setCommunityPopup("")}
+              >
+                ×
+              </button>
               <div className="ch-card-head">
                 <span>
                   <Radio size={17} /> Live Street Pulse &amp; Intensity

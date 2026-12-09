@@ -28,7 +28,7 @@ const MODE_LABEL_MAP = {
   drive: "DRIVING",
 };
 
-const FACTOR_ORDER = [0, 2, 1, 5, 3, 4];
+const FACTOR_ORDER = [0, 5, 6, 2, 1, 3, 4];
 
 function RoughRouteCameraMap({ route, cameras, showProxy }) {
   const [hovered, setHovered] = useState(null);
@@ -288,7 +288,7 @@ export default function RouteInsightsModal({
     : null;
 
   const bestScore = Math.max(
-    ...routes.map((x) => x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100)),
+    ...routes.map((x) => x.score ?? Math.round((x.raw / (x.maxPoints || 100)) * 100)),
   );
 
   return (
@@ -422,8 +422,14 @@ export default function RouteInsightsModal({
                           : idx === 0
                             ? `${route.activity} open shops & eateries at estimated passing time.`
                             : idx === 2
-                              ? `${route.help.length} open clinics, hospitals, or police points nearby.`
-                              : null;
+                              ? `${route.help.length} open clinics, hospitals, or police points${route.openFuel ? ` (+${route.openFuel} open fuel hubs)` : ""} nearby.`
+                              : idx === 5
+                                ? `${route.effectiveTransportCount ?? route.transport} active Metro stations, BMTC stops, or listed-open transit hubs along route.`
+                                : idx === 6
+                                  ? route.camerasSummary?.mapped
+                                    ? `${route.camerasSummary.mapped.count} mapped cameras (${route.camerasSummary.mapped.index}/100) + monitored hubs (${route.camerasSummary.combined?.index ?? route.camerasSummary.mapped.index}/100).`
+                                    : "Mapped CCTV & monitored ATM/Police/Metro hubs along this route."
+                                  : null;
 
                     return (
                       <div className="factor-row" key={weights[idx][0]}>
@@ -458,7 +464,7 @@ export default function RouteInsightsModal({
                 {routes.map((x, i) => {
                   const active = x.id === route.id;
                   const xScore =
-                    x.score ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+                    x.score ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
                   const isBest = xScore === bestScore && routes.length > 1;
                   return (
                     <section

@@ -1,13 +1,42 @@
 let manifestPromise = null;
 const tileCache = new Map();
+const CDN_FALLBACK_ORIGIN =
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_WAYORA_TILES_ORIGIN) ||
+  "https://wayora.ai.studio";
+
+function getRemoteTilesOrigin() {
+  if (typeof window === "undefined") return "";
+  const isNative = Boolean(window.WayoraNative);
+  if (isNative) return CDN_FALLBACK_ORIGIN.replace(/\/$/, "");
+  if (typeof import.meta !== "undefined" && import.meta.env?.VITE_WAYORA_TILES_ORIGIN) {
+    return String(import.meta.env.VITE_WAYORA_TILES_ORIGIN).replace(/\/$/, "");
+  }
+  return "";
+}
 
 function loadManifest() {
   if (typeof window === "undefined" || typeof fetch === "undefined")
     return Promise.resolve(null);
   if (!manifestPromise) {
-    manifestPromise = fetch("/data/blr/manifest.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
+    const remoteBase = getRemoteTilesOrigin();
+    manifestPromise = (async () => {
+      // If a remote CDN origin is configured on native app, prefer its full manifest
+      // when available so outer Greater Bengaluru tiles can stream on demand.
+      if (remoteBase) {
+        try {
+          const remoteRes = await fetch(`${remoteBase}/data/blr/manifest.json`);
+          if (remoteRes.ok) return await remoteRes.json();
+        } catch {
+          /* fall back to bundled local manifest */
+        }
+      }
+      try {
+        const res = await fetch("/data/blr/manifest.json");
+        return res.ok ? await res.json() : null;
+      } catch {
+        return null;
+      }
+    })();
   }
   return manifestPromise;
 }
@@ -15,10 +44,16 @@ function loadManifest() {
 async function loadTile(key, signal) {
   if (tileCache.has(key)) return tileCache.get(key);
   try {
-    const res = await fetch(`/data/blr/${key}.json`, { signal });
+    let res = await fetch(`/data/blr/${key}.json`, { signal });
+    if (!res.ok) {
+      const remoteBase = getRemoteTilesOrigin();
+      if (remoteBase) {
+        res = await fetch(`${remoteBase}/data/blr/${key}.json`, { signal });
+      }
+    }
     if (!res.ok) return [];
     const data = await res.json();
-    if (tileCache.size >= 40) tileCache.delete(tileCache.keys().next().value);
+    if (tileCache.size >= 60) tileCache.delete(tileCache.keys().next().value);
     tileCache.set(key, data);
     return data;
   } catch {

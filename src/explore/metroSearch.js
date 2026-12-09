@@ -150,9 +150,13 @@ export async function lookupMetroSchedule(
   let bestScore = -Infinity;
   const qNorm = normalizeMetroQuery(stationName).replace(/\b(metro|station|namma|parking|gate|entrance|roadside)\b/g, "").trim();
 
+  const mentionsMetroExplicit = /\b(metro|subway|namma)\b/i.test(stationName);
+
   for (const s of stations) {
     const dist = Array.isArray(coords) && coords.length >= 2 ? approxMetres(coords, s.coords) : 999999;
-    if (dist > maxDistM && (!qNorm || normalizeMetroQuery(s.name) !== qNorm)) continue;
+    if (dist > maxDistM && !(mentionsMetroExplicit && dist <= 800 && qNorm && normalizeMetroQuery(s.name) === qNorm)) {
+      continue;
+    }
     const sNorm = normalizeMetroQuery(s.name);
     const nameMatch = qNorm && (sNorm === qNorm || sNorm.includes(qNorm) || qNorm.includes(sNorm)) ? 200 : 0;
     const score = nameMatch - dist;
@@ -199,10 +203,11 @@ export function matchMetroStationsFromList(stations = [], text = "", bias = null
   const norm = normalizeMetroQuery(text);
   if (!norm || norm.length < 3 || !Array.isArray(stations) || !stations.length) return [];
 
-  const mentionsMetro = /\b(metro|namma|subway)\b/.test(norm);
+  const mentionsMetro = /\b(metr?o?|namm?a?|subw\w*|stat(?:i(?:on?)?)?)\b/.test(norm);
+  const STOP_PREFIXES = /^(?:namm?a?|metr?o?|stat(?:i(?:on?)?)?|subw\w*|stop|stand|parking|gate|exit|entrance|bengaluru|bangalore)$/;
   const coreTokens = norm
     .split(" ")
-    .filter((w) => w && !["namma", "metro", "station", "stop", "stand", "bengaluru", "bangalore"].includes(w));
+    .filter((w) => w && !STOP_PREFIXES.test(w));
 
   const formatEntry = (s) => ({
     label: /metro/i.test(s.name)
@@ -244,7 +249,7 @@ export function matchMetroStationsFromList(stations = [], text = "", bias = null
 
     if (normName === corePhrase) score = 100;
     else if (normName.startsWith(corePhrase)) score = 90;
-    else if (normName.includes(corePhrase)) score = 80;
+    else if (normName.includes(corePhrase) || (normName.length >= 4 && corePhrase.includes(normName))) score = 80;
     else {
       const matchedCount = coreTokens.filter((t) =>
         normName.includes(t) || (mentionsMetro && normFmt.includes(t)),

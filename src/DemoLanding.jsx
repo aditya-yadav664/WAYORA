@@ -168,20 +168,22 @@ const CAMERAS = [
 
 const FORMULA_BY_MODE = {
   walk: [
-    ["Open places along the route", 25, "Shops, eateries & daily services open at passing time"],
-    ["Open help points nearby", 25, "Pharmacies, clinics, hospitals, fuel & police stations"],
-    ["Fewer gaps between open places", 25, "Avoids long silent stretches without open storefronts"],
-    ["Transport locations listed open", 10, "Active metro stations, bus stops & transit hubs"],
-    ["Fewer turns", 5, "Simpler navigation with fewer isolated side-street turns"],
+    ["Open places along the route", 24, "Shops, eateries & daily services open at passing time"],
+    ["Fewer gaps between open places", 22, "Avoids long silent stretches without open storefronts"],
+    ["Open help & roadside support", 20, "Pharmacies, clinics, hospitals, fuel & police stations"],
+    ["Open public transport along route", 16, "Active Namma Metro stations & scheduled BMTC stops"],
+    ["Surveillance & monitored hubs", 14, "Mapped CCTV spread + monitored ATMs, Metro & Police hubs"],
+    ["Fewer turns", 4, "Simpler navigation with fewer isolated side-street turns"],
     ["Distance on main roads", 0, "Zero penalty for safe pedestrian commercial streets"],
   ],
   ride: [
-    ["Open places along the route", 25, "Businesses & food stops active when you pass them"],
-    ["Distance on main roads", 15, "Higher share on primary, secondary & arterial roads"],
-    ["Open help points nearby", 15, "Medical, fuel, ATM & public support points within range"],
-    ["Fewer gaps between open places", 15, "Keeps unlit or quiet commercial gaps as short as possible"],
-    ["Fewer turns", 10, "Smoother main-corridor flow with fewer back-lane turns"],
-    ["Transport locations listed open", 10, "Active transit interchanges along the corridor"],
+    ["Open places along the route", 22, "Businesses & food stops active when you pass them"],
+    ["Open public transport along route", 16, "Active Metro stations & scheduled BMTC corridors"],
+    ["Distance on main roads", 14, "Higher share on primary, secondary & arterial roads"],
+    ["Open help & roadside support", 14, "Medical, backup fuel/EV, ATM & public support points"],
+    ["Fewer gaps between open places", 14, "Keeps unlit or quiet commercial gaps as short as possible"],
+    ["Surveillance & monitored hubs", 12, "Mapped CCTV camera density + monitored transit/police hubs"],
+    ["Fewer turns", 8, "Smoother main-corridor flow with fewer back-lane turns"],
   ],
 };
 
@@ -744,7 +746,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                 <Cctv size={14} /> 2,557 mapped Bengaluru CCTVs
               </span>
               <span>
-                <Store size={14} /> 52,936+ local shops & help points
+                <Store size={14} /> 71,489+ local shops & help points
               </span>
             </div>
           </div>
@@ -852,9 +854,9 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
             <div className="kicker">Mode-Adaptive Scoring</div>
             <h2>Walking needs different evidence than driving.</h2>
             <p className="dl-sub">
-              WAYORA automatically shifts its 90-point formula weights depending on
-              your travel mode. Switch modes to see how each signal is weighed—plus
-              CCTV context shown openly in Route Insights.
+              WAYORA automatically shifts its 100-point formula weights depending on
+              your travel mode — combining open storefronts, active BMTC/Metro transport,
+              mapped CCTV cameras, roadside support, and community street pulse.
             </p>
 
             <div className="dl-formula-tabs" role="tablist" aria-label="Formula travel mode">
@@ -889,7 +891,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
 
           <div className="dl-formula-card">
             <div className="dl-formula-card-head">
-              <span>90-Point Raw Score Criteria</span>
+              <span>100-Point Multi-Factor Criteria</span>
               <small>{formulaMode === "walk" ? "WALKING" : "2-WHEELER / CAR"}</small>
             </div>
             {formulaRows.map(([name, pts, note]) => (
@@ -901,7 +903,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                 <div className="dl-bar-track">
                   <div
                     className="dl-bar-fill"
-                    style={{ width: `${(pts / 25) * 100}%` }}
+                    style={{ width: `${(pts / 24) * 100}%` }}
                   />
                 </div>
                 <small>{note}</small>

@@ -371,11 +371,20 @@ export function GeminiVoiceAssistant({
                       type="button"
                       className={`gva-ctrl-btn ${muted ? "muted" : "active"}`}
                       onClick={toggleMute}
-                      title={muted ? "Unmute mic" : "Mute mic"}
+                      disabled={state === "speaking"}
+                      title={
+                        muted
+                          ? "Unmute mic"
+                          : state === "speaking"
+                            ? "Mic paused while Gemini speaks"
+                            : "Mute mic"
+                      }
                     >
-                      {muted ? <MicOff size={15} /> : <Mic size={15} />}
-                      <span>{muted ? "Unmute" : "Mic on"}</span>
-                      {!muted && (
+                      {muted || state === "speaking" ? <MicOff size={15} /> : <Mic size={15} />}
+                      <span>
+                        {muted ? "Unmute" : state === "speaking" ? "Mic paused" : "Mic on"}
+                      </span>
+                      {!muted && state !== "speaking" && (
                         <span className="gva-meter" aria-hidden="true">
                           {[0.12, 0.28, 0.52, 0.78].map((thr, idx) => (
                             <i

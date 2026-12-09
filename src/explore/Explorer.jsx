@@ -36,7 +36,8 @@ import {
   smoothGpsSample,
 } from "./navigation";
 import { Community, ReportInfo, useReports } from "./Community";
-import { fetchGoogleTrafficRoute } from "./googleTraffic";
+import { fetchGoogleTrafficRoute, isGoogleQuotaBlocked } from "./googleTraffic";
+import { applyGoogleTrafficToRoute, calibrateRouteBaselineTime } from "./travelTime";
 import { GeminiVoiceAssistant } from "./GeminiVoiceAssistant";
 import BusinessDiscovery from "./BusinessDiscovery";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -130,11 +131,18 @@ function loadPopularDestinations() {
     const byLabel = new Map(DEFAULT_POPULAR_DESTINATIONS.map((d) => [d.label, { ...d }]));
     for (const item of raw) {
       if (!item?.label || !Array.isArray(item?.coords)) continue;
-      const existing = byLabel.get(item.label);
-      byLabel.set(item.label, {
+      // Auto-heal old misplaced Overture SV Road Metro coordinates cached in localStorage
+      const fixedItem =
+        /swami vivekananda road metro/i.test(item.label) &&
+        Math.abs(item.coords[0] - 77.6554) < 0.002 &&
+        Math.abs(item.coords[1] - 12.99166) < 0.002
+          ? { ...item, coords: [77.644897, 12.985931] }
+          : item;
+      const existing = byLabel.get(fixedItem.label);
+      byLabel.set(fixedItem.label, {
         ...existing,
-        ...item,
-        searches: Math.max(item.searches || 1, existing?.searches || 1),
+        ...fixedItem,
+        searches: Math.max(fixedItem.searches || 1, existing?.searches || 1),
       });
     }
     return [...byLabel.values()].sort((a, b) => (b.searches || 1) - (a.searches || 1));
@@ -288,53 +296,101 @@ export default function Explorer({ user, login }) {
 
   const activeTrafficRoute = routes.find((r) => r.id === selected) || routes[0] || null;
   const activeTrafficCoords = activeTrafficRoute?.line?.coordinates || null;
+  const activeTrafficKey = `${activeTrafficRoute?.id || ""}|${Math.round(activeTrafficRoute?.distance || 0)}`;
 
   useEffect(() => {
-    if (!showTraffic || (!activeTrafficCoords && (!from.coords || !to.coords))) {
+    if (!activeTrafficCoords || (!from.coords && !to.coords && !activeTrafficCoords.length)) {
       if (!showTraffic) {
         setTrafficData(null);
         setTrafficError("");
       }
       return;
     }
+    const routeMode = activeTrafficRoute?.mode || mode;
+    const isRoadTrafficMode = routeMode === "drive" || routeMode === "motorcycle";
+    const googleKeyPresent = Boolean(import.meta.env?.VITE_GOOGLE_MAPS_API_KEY);
+    const shouldFetchTraffic =
+      isRoadTrafficMode &&
+      googleKeyPresent &&
+      !isGoogleQuotaBlocked() &&
+      ((activeTrafficRoute?.distance || 0) >= 350 || showTraffic);
+
+    if (!shouldFetchTraffic) {
+      if (!showTraffic) {
+        setTrafficData(null);
+        setTrafficError("");
+      }
+      return;
+    }
+
     let alive = true;
     let timer = null;
     const ac = new AbortController();
-    const travelMode = mode === "motorcycle" ? "TWO_WHEELER" : "DRIVE";
+    const travelMode = routeMode === "motorcycle" ? "TWO_WHEELER" : "DRIVE";
+    const parsedDepMs = DateTime.fromISO(date, { zone }).toMillis();
 
     const pull = async () => {
-      setTrafficLoading(true);
-      setTrafficError("");
+      if (showTraffic) {
+        setTrafficLoading(true);
+        setTrafficError("");
+      }
       try {
         const res = await fetchGoogleTrafficRoute({
           origin: from.coords,
           dest: to.coords,
           routeCoords: activeTrafficCoords,
-          routeKey: activeTrafficRoute?.id || "",
+          routeKey: activeTrafficKey,
           travelMode,
+          departureMs: Number.isFinite(parsedDepMs) ? parsedDepMs : activeTrafficRoute?.start,
           signal: ac.signal,
         });
-        if (alive) setTrafficData(res);
+        if (!alive) return;
+        setTrafficData(res);
+        setRoutes((current) =>
+          current.map((rt) => {
+            const updated = applyGoogleTrafficToRoute(
+              rt,
+              res,
+              rt.id === activeTrafficRoute?.id,
+            );
+            if (updated === rt || updated.time === rt.time) return updated;
+            return analyseStreetAware(
+              updated,
+              {
+                places: updated.places || [],
+                failed: Boolean(updated.failed),
+                unavailable: updated.unavailable || [],
+                issues: updated.issues || [],
+                coverage: updated.coverage || [],
+              },
+              updated.start || Date.now(),
+            );
+          }),
+        );
       } catch (err) {
         if (!alive || ac.signal.aborted) return;
-        const msg = err?.message || "Traffic unavailable";
-        const isQuota = /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
-        setTrafficError(
-          isQuota
-            ? "Google Routes daily quota (100/day) reached — try again later or enable billing."
-            : msg,
-        );
-        if (isQuota && timer) {
-          clearInterval(timer);
-          timer = null;
+        if (showTraffic) {
+          const msg = err?.message || "Traffic unavailable";
+          const isQuota = /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+          setTrafficError(
+            isQuota
+              ? "Google Routes daily quota (100/day) reached — try again later or enable billing."
+              : msg,
+          );
+          if (isQuota && timer) {
+            clearInterval(timer);
+            timer = null;
+          }
         }
       } finally {
-        if (alive) setTrafficLoading(false);
+        if (alive && showTraffic) setTrafficLoading(false);
       }
     };
 
     pull();
-    timer = setInterval(pull, 90000);
+    if (showTraffic) {
+      timer = setInterval(pull, 90000);
+    }
     return () => {
       alive = false;
       ac.abort();
@@ -345,7 +401,8 @@ export default function Explorer({ user, login }) {
     from.coords,
     to.coords,
     mode,
-    activeTrafficRoute?.id,
+    date,
+    activeTrafficKey,
     activeTrafficCoords?.length,
   ]);
 
@@ -363,11 +420,102 @@ export default function Explorer({ user, login }) {
     },
     [],
   );
+  function filterCommunitySignalsForRoute(routeObj, reportsList = []) {
+    if (!routeObj?.line?.coordinates?.length || !Array.isArray(reportsList) || !reportsList.length) {
+      return [];
+    }
+    const nearSignals = [];
+    for (const rep of reportsList) {
+      if (!Number.isFinite(rep?.longitude) || !Number.isFinite(rep?.latitude)) continue;
+      try {
+        const snap = nearest(routeObj.line, [rep.longitude, rep.latitude]).properties;
+        if (snap?.dist <= 0.16) {
+          nearSignals.push({ id: rep.id, category: rep.category || rep.tag || "other" });
+        }
+      } catch {
+        /* ignore malformed report point */
+      }
+    }
+    return nearSignals;
+  }
+
+  async function enrichTransportPlacesWithBmtc(places = [], targetRoute, passMs, widthM, signal) {
+    const coords = targetRoute?.line?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return places;
+    const busCorridor = await findBusStopsAlongRoute(
+      coords,
+      passMs,
+      Math.max(180, widthM),
+      signal,
+    ).catch(() => ({ stops: [] }));
+    const bmtcStops = busCorridor?.stops || [];
+    if (!bmtcStops.length) return places;
+
+    const matchedStopIds = new Set();
+    const enriched = places.map((p) => {
+      if (p.group !== "transport" || !Array.isArray(p.coords)) return p;
+      let nearestStop = null;
+      let bestM = 110;
+      for (const s of bmtcStops) {
+        const d = haversineMetres(p.coords, s.coords);
+        if (d < bestM) {
+          bestM = d;
+          nearestStop = s;
+        }
+      }
+      if (!nearestStop) return p;
+      matchedStopIds.add(nearestStop.stopId);
+      if (p.transitSchedule || p.p?.opening_hours || p.googleData?.openNow !== undefined) return p;
+      return {
+        ...p,
+        transitSchedule: {
+          active: Boolean(nearestStop.activeAtPass),
+          label: nearestStop.activeWindow || "BMTC GTFS timetable",
+          source: "BMTC GTFS",
+        },
+      };
+    });
+
+    for (const s of bmtcStops) {
+      if (matchedStopIds.has(s.stopId) || s.metres > widthM) continue;
+      enriched.push({
+        id: `bmtc-stop-${s.stopId}`,
+        sourceId: `bmtc-stop-${s.stopId}`,
+        sourceProvider: "BMTC GTFS",
+        p: {
+          name: s.name,
+          formatted: `${s.routeNos.slice(0, 4).join(", ")} · BMTC Stop`,
+          categories: ["public_transport.bus"],
+        },
+        coords: s.coords,
+        group: "transport",
+        displayGroup: "transport",
+        metres: s.metres,
+        progress: s.progress,
+        transitSchedule: {
+          active: Boolean(s.activeAtPass),
+          label: s.activeWindow || "BMTC GTFS timetable",
+          source: "BMTC GTFS",
+        },
+      });
+    }
+    return enriched;
+  }
+
   function analyseStreetAware(routeObj, dataObj, startMs) {
+    const mergedData = {
+      ...dataObj,
+      cameras: dataObj?.cameras !== undefined ? dataObj.cameras : routeObj.camerasSummary,
+      communitySignals:
+        dataObj?.communitySignals !== undefined
+          ? dataObj.communitySignals
+          : routeObj.communitySignalsUsed,
+    };
+    const nextSignals = mergedData.communitySignals;
     if (routeObj.streetDistance > 0 && Array.isArray(routeObj.streetSubRoutes) && routeObj.streetSubRoutes.length > 0) {
       const analysed = analyse(
         { ...routeObj, distance: routeObj.streetDistance, km: routeObj.streetDistance / 1000 },
-        dataObj,
+        mergedData,
         startMs,
       );
       return {
@@ -376,15 +524,22 @@ export default function Explorer({ user, login }) {
         km: routeObj.km,
         line: routeObj.line,
         time: routeObj.time,
+        etaMeta: routeObj.etaMeta,
+        rawTimeSec: routeObj.rawTimeSec,
+        baselineTimeSec: routeObj.baselineTimeSec,
         streetSubRoutes: routeObj.streetSubRoutes,
         streetDistance: routeObj.streetDistance,
         metroExcludedKm: routeObj.metroExcludedKm,
+        communitySignalsUsed: nextSignals,
       };
     }
-    return analyse(routeObj, dataObj, startMs);
+    return {
+      ...analyse(routeObj, mergedData, startMs),
+      communitySignalsUsed: nextSignals,
+    };
   }
 
-  async function scoreSingleTarget(targetRoute, nextWidth, nextPages, signal, onQuickLocal) {
+  async function scoreSingleTarget(targetRoute, nextWidth, nextPages, startMs, signal, onQuickLocal) {
     const [catalogRows, localOvertureRows] = await Promise.all([
       fetchCatalogAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
       fetchLocalOvertureAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
@@ -398,16 +553,26 @@ export default function Explorer({ user, login }) {
       discoverGooglePlacesAlongRoute(targetRoute, nextWidth, signal).catch(() => []),
     ]);
     const basePlaces = mergeCatalogPlaces(osmData.places, catalogPlaces);
-    const allMerged = mergeGoogleIntoPlaces(
+    const mergedWithGoogle = mergeGoogleIntoPlaces(
       basePlaces,
       googleRaw,
       targetRoute,
       nextWidth,
     ).filter((p) => p.metres <= nextWidth);
+    const allMerged = await enrichTransportPlacesWithBmtc(
+      mergedWithGoogle,
+      targetRoute,
+      startMs,
+      nextWidth,
+      signal,
+    );
     return { osmData, allMerged };
   }
 
   async function scoreCandidate(r, nextWidth, nextPages, start, signal, onFastLocal) {
+    const camPromise = loadCameraEvidence(r, signal).catch(() => null);
+    const communitySignals = filterCommunitySignalsForRoute(r, community.reports);
+
     // For Bus + Metro routes, evaluate street POIs, gaps, roads & turns ONLY along street legs
     if (Array.isArray(r.streetSubRoutes) && r.streetSubRoutes.length > 0 && r.streetDistance > 0) {
       const totalStreetDist = r.streetDistance;
@@ -418,28 +583,31 @@ export default function Explorer({ user, login }) {
         return { sub, startM };
       });
       const quickBucket = [];
-      const legResults = await Promise.all(
-        legOffsets.map(({ sub, startM }) =>
-          scoreSingleTarget(sub, nextWidth, Math.min(nextPages, 3), signal, (localList) => {
-            for (const p of localList) {
-              quickBucket.push({
-                ...p,
-                progress: (startM + (p.progress || 0) * sub.distance) / totalStreetDist,
-              });
-            }
-            if (onFastLocal && quickBucket.length > 0 && !signal.aborted) {
-              onFastLocal({
-                ...analyseStreetAware(
-                  r,
-                  { places: quickBucket, failed: false, unavailable: [], issues: [] },
-                  start,
-                ),
-                scoringPending: true,
-              });
-            }
-          }),
+      const [legResults, camData] = await Promise.all([
+        Promise.all(
+          legOffsets.map(({ sub, startM }) =>
+            scoreSingleTarget(sub, nextWidth, Math.min(nextPages, 3), start, signal, (localList) => {
+              for (const p of localList) {
+                quickBucket.push({
+                  ...p,
+                  progress: (startM + (p.progress || 0) * sub.distance) / totalStreetDist,
+                });
+              }
+              if (onFastLocal && quickBucket.length > 0 && !signal.aborted) {
+                onFastLocal({
+                  ...analyseStreetAware(
+                    r,
+                    { places: quickBucket, failed: false, unavailable: [], issues: [], communitySignals },
+                    start,
+                  ),
+                  scoringPending: true,
+                });
+              }
+            }),
+          ),
         ),
-      );
+        camPromise,
+      ]);
       const mergedPlaces = [];
       const seenIds = new Set();
       let failedAll = true;
@@ -467,6 +635,8 @@ export default function Explorer({ user, login }) {
             unavailable: [...unavailSet],
             issues: [],
             coverage: legResults[0]?.osmData?.coverage || [],
+            cameras: camData,
+            communitySignals,
           },
           start,
         ),
@@ -474,22 +644,26 @@ export default function Explorer({ user, login }) {
       };
     }
 
-    const { osmData, allMerged } = await scoreSingleTarget(
-      r,
-      nextWidth,
-      nextPages,
-      signal,
-      (catalogPlaces) => {
-        if (onFastLocal && catalogPlaces.length > 0 && !signal.aborted) {
-          const quick = analyseStreetAware(
-            r,
-            { places: catalogPlaces, failed: false, unavailable: [], issues: [] },
-            start,
-          );
-          onFastLocal({ ...quick, scoringPending: true });
-        }
-      },
-    );
+    const [{ osmData, allMerged }, camData] = await Promise.all([
+      scoreSingleTarget(
+        r,
+        nextWidth,
+        nextPages,
+        start,
+        signal,
+        (catalogPlaces) => {
+          if (onFastLocal && catalogPlaces.length > 0 && !signal.aborted) {
+            const quick = analyseStreetAware(
+              r,
+              { places: catalogPlaces, failed: false, unavailable: [], issues: [], communitySignals },
+              start,
+            );
+            onFastLocal({ ...quick, scoringPending: true });
+          }
+        },
+      ),
+      camPromise,
+    ]);
     // Keep very long routes (20-45 km) responsive while preserving every critical/help/open indicator
     let mergedPlaces = allMerged;
     if (allMerged.length > 3000) {
@@ -499,7 +673,8 @@ export default function Explorer({ user, login }) {
         if (
           ["support", "hospital", "clinic", "transport", "fuel"].includes(p.group) ||
           p.googleData?.openNow === true ||
-          p.p?.opening_hours
+          p.p?.opening_hours ||
+          p.transitSchedule
         ) {
           keep.push(p);
         } else {
@@ -510,7 +685,14 @@ export default function Explorer({ user, login }) {
       const step = Math.max(1, Math.ceil(extra.length / remSlots));
       mergedPlaces = [...keep, ...extra.filter((_, i) => i % step === 0).slice(0, remSlots)];
     }
-    return { ...analyseStreetAware(r, { ...osmData, places: mergedPlaces }, start), scoringPending: false };
+    return {
+      ...analyseStreetAware(
+        r,
+        { ...osmData, places: mergedPlaces, cameras: camData, communitySignals },
+        start,
+      ),
+      scoringPending: false,
+    };
   }
 
   function startBackgroundEnrichment(routeList) {
@@ -559,12 +741,16 @@ export default function Explorer({ user, login }) {
     try {
       const start = DateTime.fromISO(date, { zone }).toMillis();
       if (!Number.isFinite(start)) throw Error("Choose a valid departure time.");
-      const raw = await customCandidate(
-        from.coords,
-        nextVias,
-        to.coords,
+      const raw = calibrateRouteBaselineTime(
+        await customCandidate(
+          from.coords,
+          nextVias,
+          to.coords,
+          mode,
+          c.signal,
+        ),
         mode,
-        c.signal,
+        start,
       );
       c.signal.throwIfAborted();
       const instantCustom = {
@@ -626,8 +812,9 @@ export default function Explorer({ user, login }) {
       let streamedFirstId = null;
       const result = await candidates(a.coords, b.coords, nextMode, c.signal, (firstRaw) => {
         if (c.signal.aborted) return;
+        const calibratedFirst = calibrateRouteBaselineTime(firstRaw, nextMode, start);
         const firstCard = {
-          ...analyseStreetAware(firstRaw, { places: [], failed: false, unavailable: [], issues: [] }, start),
+          ...analyseStreetAware(calibratedFirst, { places: [], failed: false, unavailable: [], issues: [] }, start),
           scoringPending: true,
         };
         streamedFirstId = firstCard.id;
@@ -637,8 +824,10 @@ export default function Explorer({ user, login }) {
       }, start);
       c.signal.throwIfAborted();
 
+      const calibratedRoutes = result.routes.map((r) => calibrateRouteBaselineTime(r, nextMode, start));
+
       // Phase 1: Show all route polylines & ETAs immediately before POI scoring starts
-      const out = result.routes.map((r) => ({
+      const out = calibratedRoutes.map((r) => ({
         ...analyseStreetAware(r, { places: [], failed: false, unavailable: [], issues: [] }, start),
         scoringPending: true,
       }));
@@ -656,11 +845,12 @@ export default function Explorer({ user, login }) {
       c.signal.throwIfAborted();
 
       let completedCount = 0;
-      note(`Routes ready — scoring safety & shops in background (0/${result.routes.length})…`);
+      note(`Routes ready — scoring safety & shops in background (0/${calibratedRoutes.length})…`);
 
       // Phase 2: Score all candidates concurrently with instant local Overture first-pass
+      const scoredOut = [...out];
       await Promise.allSettled(
-        result.routes.map(async (r, idx) => {
+        calibratedRoutes.map(async (r, idx) => {
           const analysed = await scoreCandidate(
             r,
             nextWidth,
@@ -668,18 +858,40 @@ export default function Explorer({ user, login }) {
             start,
             c.signal,
             (quick) => {
-              if (c.signal.aborted || !out[idx]?.scoringPending) return;
-              out[idx] = quick;
-              setRoutes([...out]);
+              if (c.signal.aborted || !scoredOut[idx]?.scoringPending) return;
+              scoredOut[idx] = quick;
+              setRoutes((curr) => curr.map((item) => (item.id === quick.id ? quick : item)));
             },
           );
           if (c.signal.aborted) return;
-          out[idx] = analysed;
+          scoredOut[idx] = analysed;
+          setRoutes((curr) =>
+            curr.map((item) => {
+              if (item.id !== analysed.id) return item;
+              if (item.etaMeta?.source?.startsWith("Google")) {
+                const synced = analyseStreetAware(
+                  { ...analysed, time: item.time, steps: item.steps, etaMeta: item.etaMeta },
+                  {
+                    places: analysed.places,
+                    failed: analysed.failed,
+                    unavailable: analysed.unavailable,
+                    issues: analysed.issues,
+                    coverage: analysed.coverage,
+                    cameras: analysed.camerasSummary,
+                    communitySignals: analysed.communitySignalsUsed,
+                  },
+                  analysed.start,
+                );
+                scoredOut[idx] = synced;
+                return synced;
+              }
+              return analysed;
+            }),
+          );
           completedCount += 1;
-          setRoutes([...out]);
-          if (completedCount < result.routes.length) {
+          if (completedCount < calibratedRoutes.length) {
             note(
-              `Routes ready — scored ${completedCount}/${result.routes.length} corridors…`,
+              `Routes ready — scored ${completedCount}/${calibratedRoutes.length} corridors…`,
             );
           }
         }),
@@ -687,13 +899,13 @@ export default function Explorer({ user, login }) {
       c.signal.throwIfAborted();
 
       note(
-        (out.length === 1
+        (calibratedRoutes.length === 1
           ? "One distinct route returned."
-          : "Compare " + out.length + " distinct routes.") +
+          : "Compare " + calibratedRoutes.length + " distinct routes.") +
           (result.failed ? " Some routing requests failed." : ""),
       );
 
-      startBackgroundEnrichment(out);
+      startBackgroundEnrichment(scoredOut);
     } catch (e) {
       if (!c.signal.aborted) note(e.message || "Comparison failed. Try again.");
     } finally {
@@ -2148,7 +2360,7 @@ export default function Explorer({ user, login }) {
     const m = metrics(x).values;
     const isFastest = x.time === Math.min(...routes.map((y) => y.time));
     const displayScore =
-      x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+      x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
     const isTopActivity =
       routes.length > 1 &&
       displayScore ===
@@ -2157,7 +2369,7 @@ export default function Explorer({ user, login }) {
             (y) =>
               y.score ??
               y.estimatedScore ??
-              Math.round((y.raw / (y.maxPoints || 90)) * 100),
+              Math.round((y.raw / (y.maxPoints || 100)) * 100),
           ),
         );
     const scoreBandAttr =
@@ -2166,7 +2378,7 @@ export default function Explorer({ user, login }) {
       displayScore >= 70 ? "High" : displayScore >= 50 ? "Moderate" : "Quiet";
     const scoreLabel =
       x.score === null
-        ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 90)) * 100)}% data`
+        ? `~${displayScore}/100 · ${x.scoreCoveragePct ?? Math.round((x.possible / (x.maxPoints || 100)) * 100)}% data`
         : `${x.score}/100 · ${shortBand}`;
     const altBusesText =
       !x.busMeta?.isMetroCombo && x.busMeta?.altRouteNos?.length > 1
@@ -2213,6 +2425,11 @@ export default function Explorer({ user, login }) {
               className={`route-badge ${x.id === "custom_path" ? "custom" : ""}`}
             >
               {x.id.replace("_", " ")}
+            </span>
+          )}
+          {x.etaMeta?.source?.startsWith("Google") && (
+            <span className="route-badge active">
+              {x.etaMeta.delayMin > 0 ? `Google Traffic · +${x.etaMeta.delayMin}m` : "Google Traffic"}
             </span>
           )}
           {isFastest && <span className="route-badge fastest">Fastest</span>}
@@ -2307,7 +2524,7 @@ export default function Explorer({ user, login }) {
   const ActiveModeIcon = activeMobileModeIcon;
   const selectedRouteIdx = Math.max(0, routes.findIndex((x) => x.id === selected));
   const selectedRouteScore = r
-    ? (r.score ?? r.estimatedScore ?? Math.round((r.raw / (r.maxPoints || 90)) * 100))
+    ? (r.score ?? r.estimatedScore ?? Math.round((r.raw / (r.maxPoints || 100)) * 100))
     : null;
   const filteredMobileRoutes =
     !isTransitView || transitFilter === "all"
@@ -2910,7 +3127,7 @@ export default function Explorer({ user, login }) {
                   <div className="mobile-alt-strip" role="region" aria-label="Route alternatives">
                     {filteredMobileRoutes.map(({ x, idx }) => {
                       const sc =
-                        x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 90)) * 100);
+                        x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
                       const band = sc >= 70 ? "high" : sc >= 50 ? "mid" : "low";
                       const tag = x.busMeta?.isMetroCombo
                         ? "Metro+Bus"

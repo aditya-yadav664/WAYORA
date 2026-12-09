@@ -1129,3 +1129,247 @@
     grid-template-columns: 1fr;
   }
 }
+
+.ch-action-launch,
+.ch-live-modal-close,
+.ch-modal-backdrop {
+  display: none;
+}
+
+/* Native Android Community presentation */
+html.wayora-native-app .ch-shell {
+  min-height: 100dvh;
+  padding-bottom: calc(86px + env(safe-area-inset-bottom));
+  background: radial-gradient(ellipse at 92% 0%, rgba(197, 243, 106, 0.09), transparent 32%), #081116;
+}
+html.wayora-native-app .ch-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(8, 17, 22, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px);
+}
+html.wayora-native-app .ch-header-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 16px 16px 14px;
+}
+html.wayora-native-app .ch-brand-title .kicker {
+  color: #c5f36a;
+  letter-spacing: 0.16em;
+  font-size: 10px;
+}
+html.wayora-native-app .ch-brand-title h1 {
+  font-size: 23px;
+  line-height: 1.12;
+  margin: 5px 0 0;
+  letter-spacing: -0.035em;
+}
+html.wayora-native-app .ch-header-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+html.wayora-native-app .ch-header-actions .ch-explore-link,
+html.wayora-native-app .ch-header-actions > button:not(.ch-action-launch) {
+  display: none;
+}
+html.wayora-native-app .ch-action-launch {
+  display: flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid rgba(197, 243, 106, 0.25);
+  border-radius: 15px;
+  color: #eaf4dc;
+  background: linear-gradient(145deg, rgba(197, 243, 106, 0.15), rgba(197, 243, 106, 0.05));
+  font: 600 13px / 1.1 inherit;
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.09);
+}
+html.wayora-native-app .ch-action-launch.pulse {
+  border-color: rgba(56, 189, 248, 0.26);
+  background: linear-gradient(145deg, rgba(56, 189, 248, 0.15), rgba(56, 189, 248, 0.05));
+}
+html.wayora-native-app .ch-workspace {
+  display: block;
+  width: 100%;
+  max-width: none;
+  padding: 14px 14px 26px;
+}
+html.wayora-native-app .ch-workspace > .ch-live-activity-hero,
+html.wayora-native-app .ch-workspace .ch-left-col > .ch-live-hero {
+  display: none;
+}
+html.wayora-native-app .ch-main-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+html.wayora-native-app .ch-left-col,
+html.wayora-native-app .ch-right-col {
+  display: contents;
+}
+html.wayora-native-app .ch-feed-toolbar {
+  order: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0;
+}
+html.wayora-native-app .ch-feed-toolbar .ch-search-box {
+  flex: 1 1 100%;
+  min-height: 46px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+}
+html.wayora-native-app .ch-feed-toolbar select {
+  min-height: 42px;
+  border-radius: 12px;
+}
+html.wayora-native-app .ch-loc-filter-pills {
+  order: 2;
+  display: flex;
+  gap: 7px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+html.wayora-native-app .ch-cat-pills {
+  order: 3;
+  display: flex;
+  gap: 7px;
+  overflow: auto;
+  padding: 2px 0 6px;
+  scrollbar-width: none;
+}
+html.wayora-native-app .ch-feed-list {
+  order: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html.wayora-native-app .ch-composer {
+  order: 5;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.035);
+}
+html.wayora-native-app .ch-post-card,
+html.wayora-native-app .ch-empty {
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(22, 37, 43, 0.94), rgba(12, 23, 29, 0.96));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18), inset 0 1px rgba(255, 255, 255, 0.04);
+}
+html.wayora-native-app .ch-post-card {
+  padding: 15px;
+}
+html.wayora-native-app .ch-post-head small {
+  display: block;
+  margin-top: 4px;
+  color: #9aaeb0;
+}
+html.wayora-native-app .ch-post-card > p {
+  color: #e5eeee;
+  line-height: 1.55;
+}
+html.wayora-native-app .ch-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: rgba(2, 8, 12, 0.73);
+  backdrop-filter: blur(12px);
+}
+html.wayora-native-app .ch-workspace.ch-popup-live > .ch-live-activity-hero,
+html.wayora-native-app .ch-workspace.ch-popup-pulse .ch-left-col > .ch-live-hero {
+  display: block;
+  position: fixed;
+  z-index: 1201;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 560px);
+  max-height: min(82dvh, 760px);
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  border-radius: 24px;
+  background: linear-gradient(145deg, rgba(25, 42, 48, 0.96), rgba(9, 20, 25, 0.98));
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.62), inset 0 1px rgba(255, 255, 255, 0.11);
+}
+html.wayora-native-app .ch-live-modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  color: #edf5f3;
+  font-size: 22px;
+  line-height: 1;
+}
+html.wayora-native-app .ch-workspace.ch-popup-pulse .ch-live-hero {
+  max-height: 74dvh;
+  padding-top: 54px;
+}
+html.wayora-native-app .ch-workspace.ch-popup-pulse .ch-map-frame {
+  height: 150px;
+  min-height: 150px;
+  border-radius: 16px;
+  overflow: hidden;
+}
+html.wayora-native-app .ch-workspace.ch-popup-live .ch-live-activity-hero {
+  padding-top: 52px;
+}
+html.wayora-native-app .ch-live-hero .ch-card-head,
+html.wayora-native-app .ch-live-activity-hero .ch-card-head {
+  padding-right: 38px;
+}
+html.wayora-native-app .ch-live-activity-hero .ch-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+html.wayora-native-app .ch-live-activity-hero .ch-hero-title-group > span {
+  font-size: 18px;
+  line-height: 1.25;
+}
+html.wayora-native-app .ch-live-activity-hero .ch-live-badge {
+  width: max-content;
+  max-width: calc(100% - 48px);
+  white-space: normal;
+}
+html.wayora-native-app .ch-live-activity-hero .ch-share-cta {
+  min-height: 52px;
+  padding: 13px 16px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+@media (min-width: 700px) {
+  html.wayora-native-app .ch-header-inner {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  html.wayora-native-app .ch-header-actions {
+    width: min(460px, 52vw);
+  }
+  html.wayora-native-app .ch-header-actions .ch-explore-link {
+    display: flex;
+  }
+}

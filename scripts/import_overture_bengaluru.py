@@ -49,33 +49,36 @@ FOOD_CATEGORIES = {
     "eat_and_drink", "dining",
 }
 CLINIC_CATEGORIES = {
-    "pharmacy", "drugstore", "medical_clinic", "clinic", "doctor", "doctors_office",
-    "dentist", "dental_clinic", "diagnostic_center", "diagnostic_imaging",
-    "optician", "veterinarian", "ayurvedic_clinic", "health_and_medical",
-    "health_care", "medical_supply",
+    "pharmacy", "chemist", "medical_shop", "drugstore", "medical_clinic", "clinic",
+    "doctor", "doctors_office", "dentist", "dental_clinic", "diagnostic_center",
+    "diagnostic_imaging", "optician", "veterinarian", "ayurvedic_clinic",
+    "health_and_medical", "health_care", "medical_supply",
 }
 HOSPITAL_CATEGORIES = {
-    "hospital", "emergency_room", "medical_center", "urgent_care_clinic",
+    "hospital", "emergency_room", "medical_center", "urgent_care_clinic", "maternity_hospital",
 }
 SUPPORT_CATEGORIES = {
-    "police_station", "fire_station", "post_office",
+    "police_station", "police_outpost", "police", "fire_station", "post_office",
+    "ambulance_service", "security_services",
 }
 TRANSPORT_CATEGORIES = {
-    "bus_station", "bus_stop", "train_station", "subway_station",
+    "bus_station", "bus_stop", "bus_shelter", "train_station", "subway_station",
     "metro_station", "transit_station", "light_rail_station", "taxi_stand",
-    "public_transportation",
+    "auto_rickshaw_stand", "public_transportation",
 }
 FUEL_CATEGORIES = {
-    "gas_station", "petrol_station", "electric_vehicle_charging_station",
-    "parking", "parking_garage", "automotive_repair",
+    "gas_station", "petrol_station", "petrol_pump", "fuel", "cng_station",
+    "electric_vehicle_charging_station", "ev_charging", "parking", "parking_garage",
+    "automotive_repair",
 }
 RETAIL_KEYWORDS = (
     "store", "shop", "market", "mall", "boutique", "salon", "spa", "gym",
-    "atm", "bank", "credit_union", "hotel", "hostel", "motel", "lodging",
-    "hardware", "jewelry", "electronics", "clothing", "shoe", "book",
+    "atm", "bank", "credit_union", "financial_service", "hotel", "hostel", "motel",
+    "lodging", "hardware", "jewelry", "electronics", "clothing", "shoe", "book",
     "furniture", "florist", "laundry", "dry_cleaning", "tailor", "optical",
     "mobile", "appliances", "bicycle", "sporting", "toy", "gift", "stationery",
-    "cinema", "movie_theater", "bowling", "fitness", "shopping",
+    "cinema", "movie_theater", "bowling", "fitness", "shopping", "convenience",
+    "kirana", "dairy", "super_market", "department_store", "provision",
 )
 EXCLUDE_KEYWORDS = (
     "lake", "river", "park", "historic", "place_of_worship", "temple", "church",
@@ -109,7 +112,14 @@ def classify_overture_category(primary: str, basic: str = "") -> Optional[Tuple[
         or "diagnostic" in combined
     ):
         return "clinic", "clinic"
-    if c in SUPPORT_CATEGORIES or "police" in combined or "fire_station" in combined:
+    if (
+        c in SUPPORT_CATEGORIES
+        or "police" in combined
+        or "fire_station" in combined
+        or "ambulance" in combined
+        or "security_services" in combined
+        or "outpost" in combined
+    ):
         return "support", "support"
     if (
         c in TRANSPORT_CATEGORIES
@@ -118,6 +128,7 @@ def classify_overture_category(primary: str, basic: str = "") -> Optional[Tuple[
         or "train_station" in combined
         or "transit" in combined
         or "railway" in combined
+        or "bus_shelter" in combined
     ):
         return "transport", "transport"
     if (
@@ -218,7 +229,8 @@ def export_grid_tiles(records, out_dir: str, tile_deg: float = 0.03):
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
     for old in target.glob("*.json"):
-        old.unlink()
+        if old.name == "manifest.json" or "_" in old.stem:
+            old.unlink()
 
     buckets = defaultdict(list)
     for r in records:
@@ -280,9 +292,12 @@ def upsert_supabase(records, supabase_url: str, service_key: str):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bbox", default="77.45,12.82,77.78,13.15", help="west,south,east,north")
-    parser.add_argument("--min-confidence", type=float, default=0.58)
+    parser.add_argument("--bbox", default="77.36,12.74,77.86,13.26", help="west,south,east,north (default Greater Bengaluru)")
+    parser.add_argument("--min-confidence", type=float, default=0.45)
+    parser.add_argument("--tile-deg", type=float, default=0.02, help="Grid tile size in degrees (e.g. 0.02 or 0.03)")
     parser.add_argument("--export-tiles", default="", help="Directory to export compact spatial JSON tiles")
+    parser.add_argument("--core-export-dir", default="", help="Optional core-only tile directory for lightweight APK bundling")
+    parser.add_argument("--core-bbox", default="77.45,12.82,77.78,13.15", help="Inner core bbox for --core-export-dir")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -292,7 +307,15 @@ def main():
 
     records = fetch_overture_places(bbox, args.min_confidence)
     if args.export_tiles:
-        export_grid_tiles(records, args.export_tiles)
+        export_grid_tiles(records, args.export_tiles, tile_deg=args.tile_deg)
+    if args.core_export_dir:
+        cw, cs, ce, cn = (float(x.strip()) for x in args.core_bbox.split(","))
+        core_records = [
+            r for r in records
+            if cw <= r["longitude"] <= ce and cs <= r["latitude"] <= cn
+        ]
+        export_grid_tiles(core_records, args.core_export_dir, tile_deg=args.tile_deg)
+    if args.export_tiles or args.core_export_dir:
         if not os.environ.get("SUPABASE_SERVICE_ROLE_KEY"):
             return
 

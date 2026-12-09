@@ -50,18 +50,22 @@ export const rules = {
   turnsPerKm: 6,
 };
 
-// Prototype thresholds. The visible six weights total 90; normalize a complete raw score by maxPoints.
+// Multi-factor safety & activity criteria summing to 100 points across travel modes.
 export const weights = [
-  ["Open places along the route", 25],
-  ["Distance on main roads", 15],
-  ["Open help points nearby", 15],
-  ["Fewer gaps between open places", 15],
-  ["Fewer turns", 10],
-  ["Transport locations listed open", 10],
+  ["Open places along the route", 22],
+  ["Distance on main roads", 14],
+  ["Open help & roadside support", 14],
+  ["Fewer gaps between open places", 14],
+  ["Fewer turns", 8],
+  ["Open public transport along route", 16],
+  ["Surveillance & monitored hubs", 12],
 ];
 
-const walkWeights = [25, 0, 25, 25, 5, 10];
+const walkWeights = [24, 0, 20, 22, 4, 16, 14];
+const busWeights = [22, 14, 14, 14, 4, 20, 12];
 
 export function activityWeights(mode) {
-  return mode === "walk" ? walkWeights : weights.map(([, max]) => max);
+  if (mode === "walk") return walkWeights;
+  if (mode === "bus") return busWeights;
+  return weights.map(([, max]) => max);
 }

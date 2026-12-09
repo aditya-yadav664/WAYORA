@@ -34,11 +34,27 @@ function passingSeconds(r, progress) {
   return progress * r.time;
 }
 
+function evaluateNammaMetroOperatingStatus(passMs) {
+  const local = DateTime.fromMillis(passMs, { zone });
+  if (!local.isValid) return "Unable to verify";
+  const mins = local.hour * 60 + local.minute;
+  const startMin = local.weekday === 7 ? 6 * 60 : 5 * 60;
+  const endMin = 23 * 60 + 5;
+  return mins >= startMin && mins <= endMin ? "Listed open" : "Listed closed";
+}
+
+function isMetroTransitPlace(f) {
+  if (f?.isMetro || f?.displayGroup === "Namma Metro") return true;
+  const cats = (f?.p?.categories || []).join(" ").toLowerCase();
+  const name = (f?.p?.name || "").toLowerCase();
+  return cats.includes("subway") || /\b(?:namma )?metro\b/i.test(name);
+}
+
 export function assessPlace(f, r, start) {
   const pass = start + 1000 * passingSeconds(r, f.progress);
   let osmStatus = f.detailFailed ? "Unable to verify" : "Opening hours not listed";
-  const schedule = hours(f.p);
-  const hoursSource = schedule
+  let schedule = hours(f.p);
+  let hoursSource = schedule
     ? typeof f.p.opening_hours === "string"
       ? "Geoapify"
       : "OpenStreetMap"
@@ -49,7 +65,8 @@ export function assessPlace(f, r, start) {
     cached &&
     cached.pass === pass &&
     cached.schedule === schedule &&
-    cached.failed === f.detailFailed
+    cached.failed === f.detailFailed &&
+    !f.transitSchedule
   ) {
     // Merge cached OSM status with Google data evaluated at exact passing time
     const status = mergeStatus(cached.status, f.googleData, pass);
@@ -82,10 +99,20 @@ export function assessPlace(f, r, start) {
     } catch {
       osmStatus = "Unable to verify";
     }
+  } else if (f.transitSchedule) {
+    osmStatus = f.transitSchedule.active ? "Listed open" : "Listed closed";
+    schedule = f.transitSchedule.label || "Scheduled transit hours";
+    hoursSource = f.transitSchedule.source || "BMTC GTFS";
+  } else if (f.group === "transport" && isMetroTransitPlace(f)) {
+    osmStatus = evaluateNammaMetroOperatingStatus(pass);
+    schedule = "Namma Metro 05:00–23:05 IST";
+    hoursSource = "Namma Metro Schedule";
   }
 
-  evaluations.set(f.p, { pass, schedule, status: osmStatus, failed: f.detailFailed });
-  
+  if (!f.transitSchedule && hoursSource !== "Namma Metro Schedule") {
+    evaluations.set(f.p, { pass, schedule, status: osmStatus, failed: f.detailFailed });
+  }
+
   // Merge with Google live/scheduled data if available
   const status = mergeStatus(osmStatus, f.googleData, pass);
   return { ...f, pass, osmStatus, status, schedule, hoursSource };
@@ -145,7 +172,8 @@ export function analyse(r, data, start) {
       ).length
     : null;
   const activity = open.filter((p) => p.group === "activity").length,
-    transport = open.filter((p) => p.group === "transport").length;
+    transport = open.filter((p) => p.group === "transport").length,
+    openFuel = open.filter((p) => p.group === "fuel").length;
   const everydayOpen = open.filter((p) => p.group === "activity");
   const gapKnown =
     known.some((p) => p.group === "activity") &&
@@ -158,15 +186,44 @@ export function analyse(r, data, start) {
     usable &&
     !g.some((k) => data.unavailable?.includes(k)) &&
     known.some((p) => g.includes(p.group));
+
+  // Combine open public transport along the route with active GTFS/Metro service on the chosen transit route
+  const activeRouteTransitBonus = r.busMeta
+    ? r.busMeta.lateNightWarning
+      ? 0
+      : r.busMeta.isMetroCombo
+        ? 2
+        : 1
+    : 0;
+  const effectiveTransportCount = transport + activeRouteTransitBonus;
+  const hasTransportEvidence =
+    has(["transport"]) || Boolean(r.busMeta);
+
+  // Evaluate CCTV & monitored hubs when cameraEvidence is attached
+  const cameraMeasure = data.cameras
+    ? (() => {
+        const mappedIdx = Number.isFinite(data.cameras.mapped?.index)
+          ? data.cameras.mapped.index
+          : Number.isFinite(data.cameras.index)
+            ? data.cameras.index
+            : 0;
+        const combinedIdx = Number.isFinite(data.cameras.combined?.index)
+          ? data.cameras.combined.index
+          : mappedIdx;
+        return Math.max(0, Math.min(1, (0.65 * mappedIdx + 0.35 * combinedIdx) / 100));
+      })()
+    : null;
+
   const measures = [
     has(["activity"]) ? activity / km / rules.openPerKm : null,
     road,
-    has(["clinic", "hospital", "support"])
-      ? help.length / km / rules.helpPerKm
+    has(["clinic", "hospital", "support"]) || openFuel > 0
+      ? (help.length + openFuel * 0.5) / km / rules.helpPerKm
       : null,
     gapKnown ? 1 - longest / rules.gapMetres : null,
     turns === null ? null : 1 - turns / km / rules.turnsPerKm,
-    has(["transport"]) ? transport / km / rules.transportPerKm : null,
+    hasTransportEvidence ? effectiveTransportCount / km / rules.transportPerKm : null,
+    cameraMeasure,
   ];
   const modeWeights = activityWeights(r.mode);
   const components = weights.map(([name], i) => {
@@ -184,14 +241,30 @@ export function analyse(r, data, start) {
   const available = components.filter((c) => c.value !== null),
     raw = available.reduce((n, c) => n + c.value, 0),
     possible = available.reduce((n, c) => n + c.max, 0);
+
+  let communityAdjustment = 0;
+  let communitySignalCount = 0;
+  if (Array.isArray(data.communitySignals) && data.communitySignals.length > 0) {
+    communitySignalCount = data.communitySignals.length;
+    let delta = 0;
+    for (const sig of data.communitySignals) {
+      const cat = String(sig?.category || sig?.tag || "").toLowerCase();
+      if (/well_lit|active|safe|check_in|crowd/.test(cat)) delta += 2;
+      else if (/dark|hazard|unsafe|closed|alert|incident/.test(cat)) delta -= 4;
+    }
+    communityAdjustment = Math.max(-8, Math.min(6, delta));
+  }
+
   measure("scoring ms", performance.now() - started);
   const score =
-    possible === maxPoints && maxPoints > 0 ? Math.round((raw / maxPoints) * 100) : null;
+    possible === maxPoints && maxPoints > 0
+      ? Math.max(0, Math.min(100, Math.round((raw / maxPoints) * 100 + communityAdjustment)))
+      : null;
   const estimatedScore =
     score !== null
       ? score
       : possible > 0
-        ? Math.round((raw / possible) * 100)
+        ? Math.max(0, Math.min(100, Math.round((raw / possible) * 100 + communityAdjustment)))
         : null;
   const scoreCoveragePct =
     maxPoints > 0 ? Math.round((possible / maxPoints) * 100) : 0;
@@ -205,22 +278,27 @@ export function analyse(r, data, start) {
           : "Quiet stretches";
   return {
     ...r,
-    analysisVersion: "osm-activity-v3-google",
+    analysisVersion: "osm-activity-v4-multifactor",
     start,
     unavailable: data.unavailable,
     coverage: data.coverage,
     places,
     open,
     help,
+    openFuel,
     known,
     road,
     turns,
     activity,
     transport,
+    effectiveTransportCount,
     longest,
     everydayOpen,
     majorRoadDistance: major,
     helpGap,
+    camerasSummary: data.cameras || null,
+    communityAdjustment,
+    communitySignalCount,
     components,
     maxPoints,
     raw,

@@ -93,7 +93,7 @@ test("score is deterministic, missing evidence stays unknown, external layers do
   );
   assert.equal(a.score, null);
   assert.equal(a.possible, 0);
-  assert.equal(a.analysisVersion, "osm-activity-v3-google");
+  assert.equal(a.analysisVersion, "osm-activity-v4-multifactor");
 });
 test("overnight and split hours use estimated passing time in India", () => {
   const f = {
@@ -236,6 +236,7 @@ test("canonical scoring only considers everyday businesses for the gap and prese
       place("transport", "transport", 0.8, "24/7"),
       place("unknown", "activity", 0.7, undefined),
     ],
+    cameras: { index: 75, combined: { index: 80 } },
     issues: [],
   };
   const result = analyse(route, data, Date.parse("2026-11-29T12:00:00+05:30"));
@@ -244,11 +245,11 @@ test("canonical scoring only considers everyday businesses for the gap and prese
   assert.equal(result.turns, 1);
   assert.equal(result.help.length, 1);
   assert.equal(result.known.length, 3);
-  assert.equal(result.possible, 90);
+  assert.equal(result.possible, 100);
   assert.equal(
     result.score,
     Math.round(
-      (result.components.reduce((sum, c) => sum + c.value, 0) / 90) * 100,
+      (result.components.reduce((sum, c) => sum + c.value, 0) / 100) * 100,
     ),
   );
   assert.equal(
@@ -337,10 +338,11 @@ test("Overture catalog merge deduplicates nearby same-name shops and Google peri
 });
 
 
-test("walking mode adapts activity weights and preserves 90-point total", async () => {
+test("walking and bus modes adapt activity weights and preserve 100-point total", async () => {
   const { activityWeights } = await import("../src/explore/config.js");
-  assert.deepEqual(activityWeights("walk"), [25, 0, 25, 25, 5, 10]);
-  assert.deepEqual(activityWeights("drive"), [25, 15, 15, 15, 10, 10]);
+  assert.deepEqual(activityWeights("walk"), [24, 0, 20, 22, 4, 16, 14]);
+  assert.deepEqual(activityWeights("bus"), [22, 14, 14, 14, 4, 20, 12]);
+  assert.deepEqual(activityWeights("drive"), [22, 14, 14, 14, 8, 16, 12]);
   const r = {
     mode: "walk",
     km: 1,
@@ -350,7 +352,7 @@ test("walking mode adapts activity weights and preserves 90-point total", async 
     line: { type: "LineString", coordinates: [[77.6, 12.97], [77.609, 12.97]] },
   };
   const out = analyse(r, { places: [], issues: [] }, Date.now());
-  assert.equal(out.maxPoints, 90);
+  assert.equal(out.maxPoints, 100);
   assert.equal(out.score, null);
 });
 
@@ -799,6 +801,11 @@ test("matchMetroStationsFromList resolves Bengaluru metro spelling variants like
   assert.ok(svHits.length >= 1);
   assert.equal(svHits[0].name, "Swami Vivekananda Road");
 
+  const svPartialHits = matchMetroStationsFromList(stations, "Swami Vivekananda Road metr");
+  assert.ok(svPartialHits.length >= 1);
+  assert.equal(svPartialHits[0].name, "Swami Vivekananda Road");
+  assert.deepEqual(svPartialHits[0].coords, [77.644897, 12.985931]);
+
   const nearestMetro = matchMetroStationsFromList(stations, "metro station", [77.672, 12.976], 3);
   assert.equal(nearestMetro.length, 3);
   assert.ok(["Baiyappanahalli", "Swami Vivekananda Road", "Benniganahalli"].includes(nearestMetro[0].name));
@@ -1232,4 +1239,104 @@ test("Guardian Shield route deviation alert evaluates threshold and cooldown cle
   assert.ok(trackUrl.includes("sid=ws-demo-123"));
   assert.ok(trackUrl.includes("lat=12.985931"));
   assert.ok(trackUrl.includes("lng=77.644897"));
+});
+
+test("Bengaluru traffic-calibrated ETA and Google live traffic scaling work across modes", async () => {
+  const {
+    getIstTrafficRegime,
+    calibrateRouteBaselineTime,
+    applyGoogleTrafficToRoute,
+  } = await import("../src/explore/travelTime.js");
+
+  const peakMs = Date.parse("2026-12-02T18:30:00+05:30"); // 6:30 PM IST weekday peak
+  const nightMs = Date.parse("2026-12-03T01:15:00+05:30"); // 1:15 AM IST night
+  assert.equal(getIstTrafficRegime(peakMs), "peak");
+  assert.equal(getIstTrafficRegime(nightMs), "night");
+
+  const rawDrive = {
+    id: "balanced",
+    mode: "drive",
+    km: 6.0,
+    distance: 6000,
+    time: 420, // Optimistic Geoapify 7 min free-flow
+    steps: [
+      { distance: 3500, time: 230, road_class: "primary", instruction: { type: "Right" } },
+      { distance: 2500, time: 190, road_class: "secondary", instruction: { type: "Left" } },
+    ],
+  };
+
+  const peakDrive = calibrateRouteBaselineTime(rawDrive, "drive", peakMs);
+  const peakBike = calibrateRouteBaselineTime(rawDrive, "motorcycle", peakMs);
+  const nightDrive = calibrateRouteBaselineTime(rawDrive, "drive", nightMs);
+
+  assert.ok(peakDrive.time > rawDrive.time * 2, `Expected peak drive > 14m, got ${peakDrive.time}s`);
+  assert.ok(peakBike.time < peakDrive.time, "Expected 2-wheeler to filter faster than car in peak congestion");
+  assert.ok(nightDrive.time < peakDrive.time, "Expected night drive to be faster than 6:30 PM rush");
+
+  const gTraffic = {
+    distanceKm: "6.00",
+    liveSec: 1500,
+    staticSec: 960,
+    liveMin: 25,
+    staticMin: 16,
+    delayMin: 9,
+    normalPct: 45,
+    slowPct: 35,
+    jamPct: 20,
+    updatedIst: "6:30:00 PM",
+  };
+
+  const exactCalibrated = applyGoogleTrafficToRoute(peakDrive, gTraffic, true);
+  assert.equal(exactCalibrated.time, 1500);
+  assert.equal(exactCalibrated.etaMeta.source, "Google live traffic");
+  assert.equal(exactCalibrated.etaMeta.delayMin, 9);
+
+  // Longer user-chosen preferred route scales using Google's live speed rather than snapping to shorter time
+  const customLong = { ...peakDrive, id: "custom_path", km: 8.4, distance: 8400 };
+  const customCalibrated = applyGoogleTrafficToRoute(customLong, gTraffic, true);
+  assert.ok(customCalibrated.time >= 2000, `Expected longer preferred path >= 2000s, got ${customCalibrated.time}`);
+});
+
+test("multi-factor 100-point scoring incorporates open Metro/BMTC transport, CCTV hubs, and community signals", async () => {
+  const route = {
+    mode: "drive",
+    km: 1.0,
+    distance: 1000,
+    time: 600,
+    steps: [
+      { distance: 800, time: 460, road_class: "primary", instruction: { type: "Right" } },
+      { distance: 200, time: 140, road_class: "residential", instruction: { type: "Continue" } },
+    ],
+  };
+  const places = [
+    { id: "shop1", group: "activity", progress: 0.25, coords: [77.6, 12.97], p: { opening_hours: "24/7" } },
+    { id: "shop2", group: "activity", progress: 0.65, coords: [77.6, 12.97], p: { opening_hours: "24/7" } },
+    { id: "fuel1", group: "fuel", progress: 0.45, coords: [77.6, 12.97], p: { opening_hours: "24/7" } },
+    { id: "metro1", group: "transport", isMetro: true, progress: 0.5, coords: [77.6, 12.97], p: { name: "Indiranagar Metro Station" } },
+    { id: "bus1", group: "transport", progress: 0.75, coords: [77.6, 12.97], p: { name: "BMTC Stop" }, transitSchedule: { active: true, label: "05:30–22:45 IST", source: "BMTC GTFS" } },
+  ];
+
+  const eveningMs = Date.parse("2026-12-02T20:00:00+05:30");
+  const lateNightMs = Date.parse("2026-12-03T01:30:00+05:30");
+
+  const evResult = analyse(route, {
+    places,
+    cameras: { mapped: { index: 80, count: 4 }, combined: { index: 90 } },
+    communitySignals: [{ category: "well_lit" }],
+    issues: [],
+  }, eveningMs);
+
+  const lateResult = analyse(route, {
+    places: places.map((p) => (p.id === "bus1" ? { ...p, transitSchedule: { active: false, label: "Closed", source: "BMTC GTFS" } } : p)),
+    cameras: { mapped: { index: 80, count: 4 }, combined: { index: 90 } },
+    communitySignals: [{ category: "dark_stretch" }],
+    issues: [],
+  }, lateNightMs);
+
+  assert.equal(evResult.effectiveTransportCount, 2);
+  assert.equal(lateResult.effectiveTransportCount, 0);
+  assert.equal(evResult.possible, 100);
+  assert.ok(evResult.score > lateResult.score + 10, `Expected evening ${evResult.score} >> late night ${lateResult.score}`);
+  assert.equal(evResult.communityAdjustment, 2);
+  assert.equal(lateResult.communityAdjustment, -4);
 });

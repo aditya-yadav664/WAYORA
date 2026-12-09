@@ -14,7 +14,6 @@ import {
   Save,
   Send,
   ShieldAlert,
-  ShieldCheck,
   Sliders,
 } from "lucide-react";
 import { DateTime } from "luxon";
@@ -57,6 +56,20 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
     setConfig(nextCfg);
     setDriftDraft(String(nextCfg.deviationMeters));
     setLogs(loadAlertLogs(userId));
+  }, [userId]);
+
+  useEffect(() => {
+    const syncConfig = () => {
+      const nextCfg = loadSafetyConfig(userId);
+      setConfig(nextCfg);
+      setDriftDraft(String(nextCfg.deviationMeters));
+    };
+    window.addEventListener("wayora-safety-config-changed", syncConfig);
+    window.addEventListener("storage", syncConfig);
+    return () => {
+      window.removeEventListener("wayora-safety-config-changed", syncConfig);
+      window.removeEventListener("storage", syncConfig);
+    };
   }, [userId]);
 
   function applyDriftMeters(val) {
@@ -129,7 +142,7 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
 
   if (!user) {
     return (
-      <main className="sg-shell">
+      <main className="sg-shell sg-signin-screen">
         <div className="wrap sg-stage">
           <section className="sg-command-deck">
             <div className="sg-deck-left">
@@ -139,12 +152,9 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                   PERSONAL SETTINGS · SIGN-IN REQUIRED
                 </span>
               </div>
-              <h1>Wayora SafeTrack</h1>
+              <h1>SafeTrack</h1>
               <p className="sg-lead">
-                Guardian guidelines, drift thresholds, and your personal live-tracking
-                link are private to your account. Sign in with Google to configure{" "}
-                <strong>Wayora SafeTrack</strong> — appointed guardians can open your
-                shared <code>/track</code> link without signing in.
+                Sign in to set your guardian, choose your route alert distance, and share a live location link.
               </p>
               <div className="sg-deck-controls">
                 <button
@@ -152,7 +162,7 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                   className="sg-action-lime"
                   onClick={() => onSignIn?.()}
                 >
-                  Sign in with Google <ArrowRight size={15} />
+                  Sign in <ArrowRight size={15} />
                 </button>
                 <a className="sg-action-ghost" href="/explore">
                   <Compass size={15} /> Back to Explorer
@@ -279,32 +289,17 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
               <span className="sg-session-tag">SID · {sessionId.slice(0, 14)}</span>
             </div>
 
-            <h1>Wayora SafeTrack</h1>
+            <h1>SafeTrack</h1>
             <p className="sg-lead">
-              Precision off-route corridor guard. Deviation is measured strictly from your{" "}
-              <strong>original planned route</strong> (even if the map reroutes) — stray
-              beyond <strong>{config.deviationMeters} m</strong> and Wayora automatically
-              sends a <strong>live moving-map link</strong> to your guardian.
+              Get an alert when you move more than <strong>{config.deviationMeters} m</strong> from
+              your planned route. Your guardian receives a live location link.
             </p>
 
             <div className="sg-deck-controls">
-              <label className="sg-tactile-switch">
-                <input
-                  type="checkbox"
-                  checked={config.enabled}
-                  onChange={(e) => {
-                    const next = saveSafetyConfig(
-                      { ...config, enabled: e.target.checked },
-                      userId,
-                    );
-                    setConfig(next);
-                  }}
-                />
-                <span className="sg-switch-track">
-                  <span className="sg-switch-thumb" />
-                </span>
-                <span>{config.enabled ? "Auto-Guard On" : "Auto-Guard Paused"}</span>
-              </label>
+              <span className={`sg-sentinel-pill ${isArmed ? "armed" : "idle"}`}>
+                <span className="sg-dot-pulse" />
+                {isArmed ? "SAFETRACK ON · MANAGE IN PROFILE" : "SAFETRACK OFF · MANAGE IN PROFILE"}
+              </span>
 
               <a className="sg-action-lime" href="/explore">
                 <Compass size={15} /> Start Guarded Navigation
@@ -465,42 +460,16 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
             </div>
 
             <div className="sg-fields-row">
-              <label>
-                Guardian Name
-                <input
-                  type="text"
-                  placeholder="e.g. Mom, Aarav"
-                  value={config.guardianName}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, guardianName: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                Guardian Email
-                <input
-                  type="email"
-                  required
-                  placeholder="guardian@example.com"
-                  value={config.guardianEmail}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, guardianEmail: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                Your Alert Name
-                <input
-                  type="text"
-                  placeholder={travelerName}
-                  value={config.senderName}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, senderName: e.target.value }))
-                  }
-                />
-              </label>
+              <div className="sg-profile-route-row">
+                <span>Personal and guardian details are managed from your profile.</span>
+                <button
+                  type="button"
+                  className="sg-edit-profile-btn"
+                  onClick={() => window.dispatchEvent(new Event("wayora:open-profile-editor"))}
+                >
+                  Edit details
+                </button>
+              </div>
 
               <label>
                 Alert Cooldown

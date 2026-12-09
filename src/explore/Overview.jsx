@@ -26,7 +26,8 @@ const factors = [
     "Longest distance between listed-open everyday places, including the endpoints.",
   ],
   ["Meaningful turns", "↱", "Recorded turn instructions per kilometre."],
-  ["Open transport", "▰", "Listed-open transport locations per kilometre."],
+  ["Open transport", "▰", "Active Metro stations, BMTC stops & open transport locations per km."],
+  ["CCTV & hubs", "◉", "Mapped surveillance cameras & monitored ATMs, Metro, police, and fuel hubs."],
 ];
 export function metrics(r) {
   const distance = r.distance,
@@ -63,9 +64,12 @@ export function metrics(r) {
         : r.help.length,
       r.longest !== null ? km(r.longest) : "Unknown",
       r.turns ?? "Unknown",
-      unavailable(["transport"]) || !observed(["transport"])
+      unavailable(["transport"]) || (!observed(["transport"]) && !r.busMeta)
         ? "Unknown"
-        : r.transport,
+        : r.effectiveTransportCount ?? r.transport,
+      r.camerasSummary?.mapped
+        ? `${r.camerasSummary.mapped.index}/100`
+        : "Unknown",
     ],
     distance,
   };
@@ -104,7 +108,10 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
     r.turns === null
       ? "Turn instructions are unavailable."
       : `${(r.turns / (r.distance / 1000)).toFixed(1)} meaningful turns per km.`,
-    `${r.transport} retrieved transport facilities listed open at estimated passing time.`,
+    `${r.effectiveTransportCount ?? r.transport} active Metro stations, BMTC stops, or listed-open transport points at passing time.`,
+    r.camerasSummary?.mapped
+      ? `${r.camerasSummary.mapped.count} mapped cameras across ${r.camerasSummary.mapped.occupied}/${r.camerasSummary.mapped.sections} sections (combined hub index ${r.camerasSummary.combined?.index ?? r.camerasSummary.mapped.index}/100).`
+      : "Camera surveillance data pending for this corridor.",
   ];
   // Group fine-grained sections into 5 clean 20%-stretch buckets (zero horizontal scroll)
   const stretchBuckets = useMemo(() => {
@@ -143,6 +150,7 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
           </h3>
           <p>
             Arrives {clock(r.start + r.time * 1000)} IST · {r.known.length}/{r.places.length} schedules
+            {r.etaMeta?.delayMin > 0 ? ` · +${r.etaMeta.delayMin}m traffic` : ""}
           </p>
         </div>
         <div
@@ -178,7 +186,7 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
       </div>
       {r.scoreBand && (
         <div className="overview-tier-pill" data-band={displayScore >= 70 ? "high" : displayScore >= 50 ? "mid" : "low"}>
-          {r.scoreBand} · {r.raw.toFixed(1)} / {r.possible || 0} pts ({r.maxPoints || 90} max)
+          {r.scoreBand} · {r.raw.toFixed(1)} / {r.possible || 0} pts ({r.maxPoints || 100} max)
           {r.metroExcludedKm > 0 ? ` · Excl. ${r.metroExcludedKm} km Metro rail` : ""}
         </div>
       )}

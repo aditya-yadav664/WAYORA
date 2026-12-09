@@ -476,6 +476,10 @@ export class GeminiLiveSession {
     this.echoCooldownUntil = 0;
     this.awaitingReplyUntil = 0;
     this.muted = false;
+    this.assistantSpeaking = false;
+    this.serverTurnComplete = false;
+    this.nativeMicAutoPaused = false;
+    this.userInterrupted = false;
     this.closed = false;
     this.setupDone = false;
     this.speechGate = new AdaptiveSpeechGate();
@@ -629,11 +633,10 @@ export class GeminiLiveSession {
       }
       const down = downsampleFloat32(floatBuf, this.inCtx.sampleRate, 16000);
       const rms = computeRms(down);
-      // Skip streaming during Gemini playback/brief cooldown unless user intentionally speaks over (barge-in),
-      // avoiding continuous 0-PCM silence frames that stall subsequent turn transcription
       if (
-        (this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) &&
-        rms < 0.045
+        this.assistantSpeaking ||
+        this.activeSources.size > 0 ||
+        Date.now() < this.echoCooldownUntil
       ) {
         this.onMicLevel?.(0);
         return;
@@ -672,6 +675,10 @@ export class GeminiLiveSession {
   }
 
   startNativeMic() {
+    if (this.assistantSpeaking) {
+      this.nativeMicAutoPaused = true;
+      return;
+    }
     const bridge = window.WayoraNative;
     const streamId = Math.floor(Math.random() * 0x7fffffff) + 1;
     this.nativeAudioId = streamId;
@@ -679,7 +686,12 @@ export class GeminiLiveSession {
       if (id !== this.nativeAudioId || this.closed || !this.ws
           || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return;
       const level = Number(rms) || 0;
-      if (this.muted || ((this.activeSources.size > 0 || Date.now() < this.echoCooldownUntil) && level < 0.045)) {
+      if (
+        this.muted ||
+        this.assistantSpeaking ||
+        this.activeSources.size > 0 ||
+        Date.now() < this.echoCooldownUntil
+      ) {
         this.onMicLevel?.(0);
         return;
       }
@@ -725,13 +737,21 @@ export class GeminiLiveSession {
       this.onMicLevel?.(0);
     }
     this.muted = next;
-    this.onState?.(this.muted ? "muted" : "listening");
+    if (!next && !this.assistantSpeaking && this.nativeMicAutoPaused) {
+      this.resumeMicAfterAssistant();
+    } else if (this.micStream && !this.assistantSpeaking) {
+      this.micStream.getAudioTracks().forEach((track) => {
+        track.enabled = !next;
+      });
+    }
+    this.onState?.(this.muted ? "muted" : this.assistantSpeaking ? "speaking" : "listening");
   }
 
   sendText(text) {
     const clean = String(text || "").trim();
     if (!clean || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.interruptPlayback();
+    this.userInterrupted = false;
     this.onTranscript?.({ role: "user", text: clean, final: true });
     this.ws.send(
       JSON.stringify({
@@ -745,6 +765,9 @@ export class GeminiLiveSession {
   }
 
   interruptPlayback() {
+    this.userInterrupted = true;
+    this.serverTurnComplete = true;
+    this.assistantSpeaking = false;
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -759,12 +782,53 @@ export class GeminiLiveSession {
     if (this.outCtx) {
       this.nextPlayTime = this.outCtx.currentTime;
     }
+    this.resumeMicAfterAssistant();
+    if (!this.closed) {
+      this.onState?.(this.muted ? "muted" : "listening");
+    }
+  }
+
+  pauseMicForAssistant() {
+    if (this.assistantSpeaking) return;
+    this.assistantSpeaking = true;
+    this.serverTurnComplete = false;
+    this.onMicLevel?.(0);
+    if (this.nativeAudioId !== null) {
+      this.nativeMicAutoPaused = true;
+      this.stopNativeMic();
+    } else if (this.micStream) {
+      this.micStream.getAudioTracks().forEach((track) => {
+        track.enabled = false;
+      });
+    }
+  }
+
+  resumeMicAfterAssistant() {
+    if (this.nativeMicAutoPaused) {
+      if (!this.closed && !this.muted) {
+        this.nativeMicAutoPaused = false;
+        this.startNativeMic();
+      }
+    } else if (this.micStream) {
+      this.micStream.getAudioTracks().forEach((track) => {
+        track.enabled = !this.muted;
+      });
+    }
+  }
+
+  finishAssistantResponse() {
+    if (!this.serverTurnComplete || this.activeSources.size > 0) return;
+    this.assistantSpeaking = false;
+    this.echoCooldownUntil = Date.now() + 180;
+    this.speechGate.resetSpeech();
+    this.resumeMicAfterAssistant();
     if (!this.closed) {
       this.onState?.(this.muted ? "muted" : "listening");
     }
   }
 
   playPcmChunk(base64) {
+    if (this.userInterrupted) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!this.outCtx) {
       this.outCtx = new AudioCtx({ sampleRate: 24000 });
@@ -783,14 +847,17 @@ export class GeminiLiveSession {
 
     const startAt = Math.max(this.outCtx.currentTime + 0.02, this.nextPlayTime);
     this.nextPlayTime = startAt + buf.duration;
+    this.pauseMicForAssistant();
     this.activeSources.add(src);
     this.onState?.("speaking");
     src.onended = () => {
       this.activeSources.delete(src);
       if (this.activeSources.size === 0 && !this.closed) {
-        this.echoCooldownUntil = Date.now() + 120;
+        this.echoCooldownUntil = Date.now() + 180;
         this.speechGate.resetSpeech();
-        this.onState?.(this.muted ? "muted" : "listening");
+        if (this.serverTurnComplete) {
+          this.finishAssistantResponse();
+        }
       }
     };
     src.start(startAt);
@@ -801,6 +868,7 @@ export class GeminiLiveSession {
     const sc = msg.serverContent;
     if (sc?.interrupted) {
       this.interruptPlayback();
+      this.userInterrupted = false;
       this.onState?.(this.muted ? "muted" : "listening");
     }
 
@@ -835,9 +903,11 @@ export class GeminiLiveSession {
 
     if (sc?.turnComplete) {
       this.awaitingReplyUntil = 0;
+      this.serverTurnComplete = true;
+      this.userInterrupted = false;
       this.onTranscript?.({ role: "model", final: true });
       if (this.activeSources.size === 0 && !this.speechGate.inSpeech && !this.closed) {
-        this.onState?.(this.muted ? "muted" : "listening");
+        this.finishAssistantResponse();
       }
     }
 

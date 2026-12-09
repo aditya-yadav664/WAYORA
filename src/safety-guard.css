@@ -634,3 +634,120 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.sg-profile-route-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.sg-profile-route-row span {
+  color: #9aaba5;
+  font-size: 11.5px;
+}
+.sg-edit-profile-btn {
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid rgba(197, 243, 106, 0.42);
+  border-radius: 8px;
+  background: rgba(197, 243, 106, 0.1);
+  color: #d8f99b;
+  font-size: 11px;
+  font-weight: 700;
+}
+.sg-profile-route-row + .sg-fields-row {
+  grid-template-columns: 1fr;
+}
+.sg-vault-card .sg-profile-route-row {
+  margin: 10px 0;
+}
+@media (max-width: 767px) {
+  .sg-profile-route-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sg-edit-profile-btn {
+    width: 100%;
+    min-height: 38px;
+  }
+}
+
+
+/* Native SafeTrack dashboard */
+html.wayora-native-app body.route-safety .sg-shell{position:relative;isolation:isolate;min-height:calc(100dvh - var(--mobile-header-h,54px) - var(--safe-top,0px));overflow:hidden;padding:12px 0 calc(94px + env(safe-area-inset-bottom,0px));background:radial-gradient(620px circle at 96% 2%,rgba(101,220,164,.16),transparent 42%),radial-gradient(540px circle at 0% 48%,rgba(83,146,232,.13),transparent 48%),linear-gradient(180deg,#081014,#080c10 68%,#090d10);color:#f3f8f5}
+html.wayora-native-app body.route-safety .sg-stage{width:min(100% - 24px,680px);gap:13px;margin-inline:auto}
+html.wayora-native-app body.route-safety .sg-command-deck{position:relative;isolation:isolate;display:block;overflow:hidden;padding:19px;border:1px solid rgba(205,244,220,.16);border-radius:23px;background:linear-gradient(145deg,rgba(21,37,39,.9),rgba(10,18,23,.87) 58%,rgba(15,24,29,.92));box-shadow:0 16px 38px rgba(0,0,0,.28),inset 0 1px rgba(255,255,255,.1);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px)}
+html.wayora-native-app body.route-safety .sg-command-deck:before{content:"";position:absolute;z-index:-1;width:210px;height:210px;right:-72px;top:-105px;border-radius:50%;background:radial-gradient(circle,rgba(197,243,106,.2),rgba(56,189,248,.08) 45%,transparent 72%);filter:blur(5px);pointer-events:none}
+html.wayora-native-app body.route-safety .sg-command-deck:after{content:"";position:absolute;z-index:-1;width:112px;height:112px;right:-54px;top:98px;border:1px solid rgba(197,243,106,.12);border-radius:50%;box-shadow:0 0 0 14px rgba(197,243,106,.025),0 0 0 29px rgba(56,189,248,.02);pointer-events:none}
+html.wayora-native-app body.route-safety .sg-deck-left{position:relative;z-index:1;min-width:0}
+html.wayora-native-app body.route-safety .sg-deck-badge-row{gap:7px}
+html.wayora-native-app body.route-safety .sg-sentinel-pill{min-height:27px;padding:5px 10px;font-size:9px;letter-spacing:.055em}
+html.wayora-native-app body.route-safety .sg-session-tag{display:none}
+html.wayora-native-app body.route-safety .sg-deck-left h1{margin:11px 0 6px;font-size:27px;line-height:1.08;letter-spacing:-.04em}
+html.wayora-native-app body.route-safety .sg-lead{max-width:42ch;margin:0 0 14px;color:#a8bbb5;font-size:12.5px;line-height:1.5}
+html.wayora-native-app body.route-safety .sg-lead strong{color:#e9f7d3;font-weight:750}
+html.wayora-native-app body.route-safety .sg-deck-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px}
+html.wayora-native-app body.route-safety .sg-deck-controls>.sg-sentinel-pill{grid-column:1/-1;width:max-content;max-width:100%}
+html.wayora-native-app body.route-safety .sg-action-lime,html.wayora-native-app body.route-safety .sg-action-ghost{justify-content:center;min-height:44px;padding:10px 11px;border-radius:13px;font-size:12px;text-align:center}
+html.wayora-native-app body.route-safety .sg-action-lime{box-shadow:0 7px 20px rgba(197,243,106,.13)}
+html.wayora-native-app body.route-safety .sg-action-ghost{border-color:rgba(221,239,230,.15);background:rgba(255,255,255,.055)}
+html.wayora-native-app body.route-safety .sg-visualizer-frame{display:none!important}
+html.wayora-native-app body.route-safety .sg-workspace-grid{display:flex;flex-direction:column;gap:12px;align-items:stretch}
+html.wayora-native-app body.route-safety .sg-workspace-grid>.sg-vault-card{order:2}
+html.wayora-native-app body.route-safety .sg-right-col{display:contents}
+html.wayora-native-app body.route-safety .sg-right-col>.sg-stream-card{order:1}
+html.wayora-native-app body.route-safety .sg-right-col>.sg-vault-card:not(.sg-stream-card){order:3}
+html.wayora-native-app body.route-safety .sg-vault-card{position:relative;overflow:hidden;gap:14px;padding:16px;border:1px solid rgba(217,242,228,.13);border-radius:20px;background:linear-gradient(145deg,rgba(20,31,36,.88),rgba(10,16,20,.9));box-shadow:0 12px 28px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.07);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+html.wayora-native-app body.route-safety .sg-stream-card{background:radial-gradient(300px circle at 100% 0%,rgba(56,189,248,.1),transparent 60%),linear-gradient(145deg,rgba(18,37,39,.93),rgba(10,17,21,.93));border-color:rgba(100,221,179,.2)}
+html.wayora-native-app body.route-safety .sg-section-head{align-items:center;gap:8px}
+html.wayora-native-app body.route-safety .sg-section-head h2{font-size:14px;line-height:1.25;letter-spacing:-.01em}
+html.wayora-native-app body.route-safety .sg-section-head h2 svg{flex:none;color:#c5f36a}
+html.wayora-native-app body.route-safety .sg-section-head small{max-width:36ch;margin-top:4px;color:#91a39e;font-size:10.5px;line-height:1.4}
+html.wayora-native-app body.route-safety .sg-saved-chip,html.wayora-native-app body.route-safety .sg-count-chip{flex:none;padding:5px 8px;border:1px solid rgba(134,239,172,.18);background:rgba(34,197,94,.1);color:#a7f3c2;font-size:9px}
+html.wayora-native-app body.route-safety .sg-dial-deck{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:12px;border:1px solid rgba(226,245,234,.09);border-radius:16px;background:linear-gradient(135deg,rgba(5,13,16,.72),rgba(12,22,27,.65))}
+html.wayora-native-app body.route-safety .sg-dial-value{min-width:0;padding:0 11px 0 0;border-right:1px solid rgba(255,255,255,.1);border-bottom:0}
+html.wayora-native-app body.route-safety .sg-dial-value small{font-size:8px;letter-spacing:.07em}
+html.wayora-native-app body.route-safety .sg-dial-value strong{font-size:29px;color:#d7fb8a}
+html.wayora-native-app body.route-safety .sg-dial-value span{font-size:10px}
+html.wayora-native-app body.route-safety .sg-dial-controls{min-width:0;gap:8px;align-content:center}
+html.wayora-native-app body.route-safety .sg-dial-controls input[type=range]{height:22px;margin:0}
+html.wayora-native-app body.route-safety .sg-preset-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+html.wayora-native-app body.route-safety .sg-preset-strip button{min-width:0;min-height:32px;padding:5px 4px;border-radius:9px;background:rgba(255,255,255,.045);border-color:rgba(255,255,255,.09);font-size:9.5px}
+html.wayora-native-app body.route-safety .sg-num-input{grid-column:1/-1;width:100%;min-height:38px;margin:0;border-color:rgba(255,255,255,.12);border-radius:10px;background:rgba(4,12,15,.62);font-size:13px}
+html.wayora-native-app body.route-safety .sg-profile-route-row{align-items:center;padding:9px 10px;border-color:rgba(255,255,255,.09);border-radius:13px;background:rgba(255,255,255,.035)}
+html.wayora-native-app body.route-safety .sg-profile-route-row span{font-size:10px;line-height:1.4}
+html.wayora-native-app body.route-safety .sg-edit-profile-btn{min-height:34px;padding:6px 10px;border-radius:10px;background:rgba(197,243,106,.12);font-size:10px}
+html.wayora-native-app body.route-safety .sg-fields-row{grid-template-columns:1fr;gap:9px}
+html.wayora-native-app body.route-safety .sg-fields-row select,html.wayora-native-app body.route-safety .sg-note-field textarea{min-height:42px;border-color:rgba(255,255,255,.12);border-radius:12px;background:rgba(4,12,15,.6);font-size:14px}
+html.wayora-native-app body.route-safety .sg-note-field{font-size:10.5px}
+html.wayora-native-app body.route-safety .sg-note-field textarea{resize:vertical}
+html.wayora-native-app body.route-safety .sg-channels-strip{gap:6px}
+html.wayora-native-app body.route-safety .sg-chan{padding:6px 8px;border-radius:999px;background:rgba(255,255,255,.045);border-color:rgba(255,255,255,.09);font-size:9.5px}
+html.wayora-native-app body.route-safety .sg-chan.active{border-color:rgba(134,239,172,.2);background:rgba(34,197,94,.1);color:#a7f3c2}
+html.wayora-native-app body.route-safety .sg-vault-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+html.wayora-native-app body.route-safety .sg-vault-actions .sg-action-lime,html.wayora-native-app body.route-safety .sg-vault-actions .sg-action-ghost{min-height:43px;padding:8px;font-size:10.5px}
+html.wayora-native-app body.route-safety .sg-vault-actions .sg-action-lime{grid-column:1/-1}
+html.wayora-native-app body.route-safety .sg-toast{padding:10px 11px;border-radius:12px;font-size:11px;line-height:1.45}
+html.wayora-native-app body.route-safety .sg-url-bar{gap:7px;padding:7px 8px;border-color:rgba(255,255,255,.1);border-radius:12px;background:rgba(4,12,15,.55)}
+html.wayora-native-app body.route-safety .sg-url-bar code{font-size:9.5px}
+html.wayora-native-app body.route-safety .sg-url-bar button{min-width:38px;min-height:38px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.07)}
+html.wayora-native-app body.route-safety .sg-stream-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+html.wayora-native-app body.route-safety .sg-stream-actions a{min-height:42px;padding:8px;text-align:center;font-size:10.5px}
+html.wayora-native-app body.route-safety .sg-empty-state{padding:12px;border:1px dashed rgba(202,236,215,.15);border-radius:14px;background:rgba(255,255,255,.035);font-size:11px}
+html.wayora-native-app body.route-safety .sg-timeline{max-height:none;gap:13px;padding-left:13px}
+html.wayora-native-app body.route-safety .sg-tl-top{gap:8px;font-size:11px}
+html.wayora-native-app body.route-safety .sg-tl-body small,html.wayora-native-app body.route-safety .sg-tl-body em{font-size:9.5px;line-height:1.45}
+html.wayora-native-app body.route-safety .sg-tl-dot{box-shadow:0 0 12px rgba(74,222,128,.8)}
+html.wayora-native-app body.route-safety .sg-empty-state svg{flex:none;color:#c5f36a}
+html.wayora-native-app body.route-safety .sg-deck-badge-row .sg-dot-pulse{animation:sg-status-breathe 2.2s ease-in-out infinite}
+@keyframes sg-status-breathe{50%{opacity:.45;box-shadow:0 0 4px currentColor}}
+@media(max-width:380px){html.wayora-native-app body.route-safety .sg-command-deck{padding:16px}.wayora-native-app body.route-safety .sg-vault-card{padding:13px}.wayora-native-app body.route-safety .sg-dial-deck{grid-template-columns:76px minmax(0,1fr);gap:9px}.wayora-native-app body.route-safety .sg-section-head h2{font-size:13px}}
+@media(prefers-reduced-motion:reduce){html.wayora-native-app body.route-safety .sg-deck-badge-row .sg-dot-pulse{animation:none}}
+
+html.wayora-native-app body.route-safety .sg-signin-screen{display:flex;align-items:center;justify-content:center;min-height:calc(100dvh - var(--mobile-header-h,54px) - 92px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));padding-top:18px;padding-bottom:18px}
+html.wayora-native-app body.route-safety .sg-signin-screen .sg-stage{width:min(100% - 24px,540px);margin-inline:auto}
+html.wayora-native-app body.route-safety .sg-signin-screen .sg-command-deck{width:100%}

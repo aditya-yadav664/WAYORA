@@ -222,15 +222,21 @@ export async function fetchGoogleTrafficRoute({
   routeCoords = null,
   routeKey = "",
   travelMode = "DRIVE",
+  departureMs = null,
   signal,
 }) {
   const startPt = routeCoords?.length >= 2 ? routeCoords[0] : origin;
   const endPt = routeCoords?.length >= 2 ? routeCoords[routeCoords.length - 1] : dest;
   const viaPts = routeCoords?.length >= 4 ? sampleRouteViaPoints(routeCoords, 10) : [];
+  const futureDepartureIso =
+    Number.isFinite(departureMs) && departureMs > Date.now() + 90000
+      ? new Date(departureMs).toISOString()
+      : null;
+  const depBucket = futureDepartureIso ? futureDepartureIso.slice(0, 15) : "now";
 
-  const cacheKey = `${routeKey}|${startPt.join(",")}|${endPt.join(",")}|${viaPts.length}|${travelMode}`;
+  const cacheKey = `${routeKey}|${startPt.join(",")}|${endPt.join(",")}|${viaPts.length}|${travelMode}|${depBucket}`;
   const hit = trafficCache.get(cacheKey);
-  if (hit && Date.now() - hit.ts < 60000) {
+  if (hit && Date.now() - hit.ts < 240000) {
     return hit.data;
   }
 
@@ -258,6 +264,7 @@ export async function fetchGoogleTrafficRoute({
         }
       : {}),
     travelMode,
+    ...(futureDepartureIso ? { departureTime: futureDepartureIso } : {}),
     routingPreference: "TRAFFIC_AWARE",
     extraComputations: ["TRAFFIC_ON_POLYLINE"],
     polylineQuality: "HIGH_QUALITY",
@@ -317,6 +324,8 @@ export async function fetchGoogleTrafficRoute({
     coords,
     features,
     distanceKm: ((r0.distanceMeters || 0) / 1000).toFixed(2),
+    liveSec: durSec,
+    staticSec: statSec,
     liveMin: Math.round(durSec / 60),
     staticMin: Math.round(statSec / 60),
     delayMin: Math.max(0, Math.round((durSec - statSec) / 60)),
