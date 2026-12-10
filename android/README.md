@@ -11,9 +11,7 @@ Requires JDK 17 and Android SDK 36. The debug APK is written to `app/build/outpu
 
 ## Website assets
 
-The app includes a snapshot of WAYORA's web client in `app/src/main/assets/www`. Gradle uses this checked-in snapshot and does not read or overwrite files from the website repository. This keeps Android builds independent from future website commits.
-
-To intentionally bring a website release into the app, build the website there and copy the generated `dist` contents into `app/src/main/assets/www`, then commit that update here.
+The Android build script first builds the website, then Gradle syncs the generated `dist` contents into `app/src/main/assets/www`. APK files are kept in Android's local build output and are not copied into the website's public download directory.
 
 ## Navigation updates
 

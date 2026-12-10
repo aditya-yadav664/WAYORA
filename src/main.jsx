@@ -615,16 +615,11 @@ function App() {
     return () => conn.disconnect?.();
   }, [user?.id]);
 
-  // Sync user Gemini API key (never hardcoded in Android Java) & handle global "Hey Wayora" triggers
+  // Clear any previously cached client-side Gemini key. Gemini credentials are server-side now.
   useEffect(() => {
     try {
-      const k =
-        (typeof import.meta !== "undefined" && import.meta.env?.VITE_GEMINI_API_KEY) ||
-        localStorage.getItem("wayora_gemini_api_key_v1") ||
-        "";
-      if (k && window.WayoraNative?.setWakeGeminiKey) {
-        window.WayoraNative.setWakeGeminiKey(String(k).trim());
-      }
+      localStorage.removeItem("wayora_gemini_api_key_v1");
+      window.WayoraNative?.setWakeGeminiKey?.("");
     } catch {
       /* ignore */
     }
@@ -945,7 +940,7 @@ function App() {
                 <a className="nav__link" href="#formula">Scoring</a>
               </div>
               <div className="nav__item">
-                <a className="nav__link" href="#download">Android App</a>
+                <a className="nav__link" href="#launch-film">Android App Preview</a>
               </div>
               <div className="nav__item">
                 <a className="nav__link" href="/community">Community</a>

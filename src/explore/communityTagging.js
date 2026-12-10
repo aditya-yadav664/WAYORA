@@ -1,4 +1,4 @@
-import { getStoredGeminiKey } from "./geminiLive.js";
+import { supabase } from "../supabase.js";
 
 export const COMMUNITY_CATEGORIES = [
   "Route Advisory",
@@ -87,52 +87,16 @@ export function classifyCommunityPost(body = "", fallback = "Route Advisory") {
  * Non-blocking background Gemini tagger: confirms or corrects a post category
  * asynchronously so UI publishing remains instantaneous and spam-resistant.
  */
-export async function verifyPostTagWithGemini(body, currentTag, apiKeyOverride = "") {
-  const key = (apiKeyOverride || getStoredGeminiKey() || "").trim();
+export async function verifyPostTagWithGemini(body, currentTag) {
   const cleanBody = String(body || "").trim();
-  if (!key || cleanBody.length < 8) return null;
+  if (!supabase || cleanBody.length < 8) return null;
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: [
-                    "Classify this Bengaluru street safety community post into EXACTLY ONE category from this list:",
-                    COMMUNITY_CATEGORIES.join(", "),
-                    "",
-                    "Rules:",
-                    "- Advice suggesting a road/route or avoiding a shortcut -> Route Advisory",
-                    "- Reporting a personal safe arrival -> Safe Check-in",
-                    "- Describing busy shops/crowd -> Active Crowd",
-                    "- Warning about dark/empty/quiet lanes or broken lights -> Quiet / Dark Stretch",
-                    "- Reporting BMTC bus / Namma Metro schedules or stops -> Transit / Metro",
-                    "- Looking for someone to walk with -> Companion / Escort",
-                    "",
-                    `Post: "${cleanBody}"`,
-                    "Reply with ONLY the exact category name.",
-                  ].join("\n"),
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            temperature: 0,
-            maxOutputTokens: 16,
-          },
-        }),
-      },
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+    const { data, error } = await supabase.functions.invoke("gemini-community-tag", {
+      body: { body: cleanBody.slice(0, 2000), categories: COMMUNITY_CATEGORIES },
+    });
+    if (error) return null;
+    const raw = String(data?.category || "").trim();
     const matched = COMMUNITY_CATEGORIES.find(
       (c) => c.toLowerCase() === raw.toLowerCase() || raw.toLowerCase().includes(c.toLowerCase()),
     );

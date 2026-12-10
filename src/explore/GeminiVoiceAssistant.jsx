@@ -2,7 +2,6 @@ import React, { startTransition, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
-  KeyRound,
   LocateFixed,
   Mic,
   MicOff,
@@ -39,11 +38,9 @@ function WavyBotIcon({ size = 20, state = "idle" }) {
     </svg>
   );
 }
-import { supabase } from "../supabase";
 import {
   GeminiLiveSession,
-  getStoredGeminiKey,
-  setStoredGeminiKey,
+  requestGeminiLiveToken,
 } from "./geminiLive";
 import "./gemini-voice.css";
 
@@ -124,8 +121,6 @@ export function GeminiVoiceAssistant({
   const touchStartYRef = useRef(null);
   const [state, setState] = useState("idle"); // idle | connecting | listening | muted | thinking | speaking | ready
   const [error, setError] = useState("");
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [hasKey, setHasKey] = useState(() => Boolean(getStoredGeminiKey()));
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [textDraft, setTextDraft] = useState("");
@@ -182,25 +177,15 @@ export function GeminiVoiceAssistant({
   }
 
   async function resolveLiveCredential() {
-    const localKey = getStoredGeminiKey();
-    if (localKey) return localKey;
-    if (supabase) {
-      try {
-        const { data, error: fnErr } = await supabase.functions.invoke("gemini-live-token");
-        if (!fnErr && data?.token) return data.token;
-      } catch {
-        /* ignore if edge function is not deployed yet */
-      }
-    }
-    return "";
+    return requestGeminiLiveToken();
   }
 
-  async function startLiveSession(explicitKey) {
+  async function startLiveSession() {
     setError("");
-    const credential = (explicitKey || (await resolveLiveCredential())).trim();
+    const credential = (await resolveLiveCredential()).trim();
     if (!credential) {
       setOpen(true);
-      setHasKey(false);
+      setError("Wavy could not get a Gemini session. Check the Supabase Gemini function and its server secret, then try again.");
       return;
     }
 
@@ -324,18 +309,7 @@ export function GeminiVoiceAssistant({
       window.removeEventListener("wayora:pause-gemini-mic", onPauseMicForSos);
       window.removeEventListener("wayora:close-gemini", closeAssistant);
     };
-  }, [hasKey, state]);
-
-  function handleSaveKey(e) {
-    e.preventDefault();
-    const cleaned = apiKeyDraft.trim();
-    if (!cleaned) return;
-    setStoredGeminiKey(cleaned);
-    try { window.WayoraNative?.setWakeGeminiKey?.(cleaned); } catch {}
-    setHasKey(true);
-    setApiKeyDraft("");
-    startLiveSession(cleaned);
-  }
+  }, [state]);
 
   function stopSession() {
     sessionRef.current?.stop();
@@ -401,7 +375,7 @@ export function GeminiVoiceAssistant({
           className={`gva-fab ${isLive ? "live" : ""}`}
           onClick={() => {
             setOpen(true);
-            if (!isLive && hasKey) startLiveSession();
+            if (!isLive) startLiveSession();
           }}
           title="Talk to Wavy — WAYORA's hands-free robot co-pilot"
         >
@@ -463,56 +437,13 @@ export function GeminiVoiceAssistant({
                   <LocateFixed size={14} />
                 </button>
               )}
-              {hasKey && !import.meta.env?.VITE_GEMINI_API_KEY && (
-                <button
-                  type="button"
-                  title="Change Gemini API key"
-                  onClick={() => {
-                    stopSession();
-                    setStoredGeminiKey("");
-                    setHasKey(false);
-                  }}
-                >
-                  <KeyRound size={14} />
-                </button>
-              )}
               <button type="button" onClick={() => setOpen(false)} aria-label="Minimize voice drawer">
                 <X size={15} />
               </button>
             </div>
           </div>
 
-          {!hasKey && !isLive ? (
-            <form className="gva-key-card" onSubmit={handleSaveKey}>
-              <p>
-                Connect a real <strong>Gemini API Key</strong> from{" "}
-                <a
-                  href="https://aistudio.google.com/apikey"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Google AI Studio
-                </a>{" "}
-                to talk hands-free with Gemini Multimodal Live (answers any question, Search
-                grounding, and live Wayora map/route control).
-              </p>
-              <div className="gva-key-row">
-                <input
-                  type="password"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="Paste AIza... Gemini API key"
-                />
-                <button type="submit" className="primary compact" disabled={!apiKeyDraft.trim()}>
-                  Connect
-                </button>
-              </div>
-              <small>
-                Or add <code>VITE_GEMINI_API_KEY</code> to <code>.env.local</code>.
-              </small>
-            </form>
-          ) : (
-            <>
+          <>
               <div className="gva-feed">
                 {messages.length === 0 ? (
                   <div className="gva-empty">
@@ -622,8 +553,7 @@ export function GeminiVoiceAssistant({
                   <Send size={14} />
                 </button>
               </form>
-            </>
-          )}
+          </>
         </section>
       )}
     </div>

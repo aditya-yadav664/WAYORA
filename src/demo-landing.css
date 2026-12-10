@@ -608,23 +608,6 @@ section.lf-studio > .wrap.lf-studio__grid {
   color: #c5f36a; font-family: var(--font-mono); font-size: 11px;
 }
 
-.wl-download-band {
-  border-radius: 22px; padding: clamp(24px, 4vw, 44px);
-  border: 1px solid rgba(197, 243, 106, 0.28);
-  background: linear-gradient(145deg, rgba(22, 34, 24, 0.94), rgba(11, 15, 13, 0.98));
-  display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 28px; align-items: center;
-}
-.wl-dl-meta { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
-.wl-dl-spec {
-  padding: 7px 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.03); font-family: var(--font-mono); font-size: 12px; color: #d6ddd4;
-}
-.wl-qr-card {
-  display: grid; justify-items: center; gap: 12px; padding: 20px; border-radius: 18px;
-  background: rgba(8, 12, 10, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); text-align: center;
-}
-.wl-qr-frame { padding: 12px; border-radius: 14px; background: #f4f6f1; }
-
 .wl-formula-bars { display: grid; gap: 10px; margin-top: 8px; }
 .wl-bar-item { display: grid; grid-template-columns: 230px 1fr 64px; gap: 14px; align-items: center; font-size: 14px; }
 .wl-bar-track { height: 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
@@ -634,9 +617,6 @@ section.lf-studio > .wrap.lf-studio__grid {
   section.vv-hero > .wrap.vv-hero__grid,
   section.lf-studio > .wrap.lf-studio__grid,
   .wl-sim-shell,
-  .wl-download-band {
-    grid-template-columns: 1fr !important;
-  }
   .vv-ring-stage { height: 420px; }
   .vv-ring-orbit { transform: scale(0.68); }
   .lf-phone-stage { transform: none !important; }

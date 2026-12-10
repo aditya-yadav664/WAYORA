@@ -1,7 +1,7 @@
 import {
   DEFAULT_LIVE_MODEL,
   discoverLiveModel,
-  getStoredGeminiKey,
+  requestGeminiLiveToken,
   pcm16Base64ToFloat32,
 } from "./geminiLive.js";
 
@@ -158,13 +158,13 @@ export function createNavVoiceSpeaker() {
   }
 
   function ensureConnection() {
-    const key = getStoredGeminiKey();
-    if (!key) return Promise.resolve(false);
     if (ws && ws.readyState === WebSocket.OPEN && setupDone) return Promise.resolve(true);
     if (connectPromise) return connectPromise;
 
     connectPromise = (async () => {
       try {
+        const key = await requestGeminiLiveToken();
+        if (!key) return false;
         const model = await discoverLiveModel(key).catch(() => DEFAULT_LIVE_MODEL);
         const isEphemeral = key.startsWith("auth_tokens/");
         const url = isEphemeral

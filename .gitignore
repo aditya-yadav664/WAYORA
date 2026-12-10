@@ -1,6 +1,7 @@
 .env*
 node_modules/
 dist/
+public/downloads/*.apk
 __pycache__/
 *.pyc
 !.env.example

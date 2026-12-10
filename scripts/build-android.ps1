@@ -61,11 +61,6 @@ try {
   Get-ChildItem -LiteralPath $apkDir -Filter "WAYORA-*.apk" -File -ErrorAction SilentlyContinue | Remove-Item -Force
   $versionedApk = Join-Path $apkDir $versionedName
   Copy-Item -LiteralPath $apk -Destination $versionedApk -Force
-  $publicDownloads = Join-Path $projectRoot "public\downloads"
-  if (-not (Test-Path -LiteralPath $publicDownloads)) {
-    New-Item -ItemType Directory -Path $publicDownloads -Force | Out-Null
-  }
-  Copy-Item -LiteralPath $apk -Destination (Join-Path $publicDownloads "WAYORA-latest.apk") -Force
   Get-Item -LiteralPath $apk, $versionedApk | Select-Object FullName, Length, LastWriteTime
 }
 finally {

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { buildInviteQrMatrix } from "./explore/coRide";
 import "./demo-landing.css";
 
 const VORTEX_FEATURES = [
@@ -160,8 +159,8 @@ const VORTEX_FEATURES = [
       ["Cold load", "Cache-busted + fast splash"],
       ["Permissions", "Opt-in inside Settings"],
     ],
-    ctaHref: "#download",
-    ctaLabel: "Download APK",
+    ctaHref: "#launch-film",
+    ctaLabel: "Preview Android app",
   },
 ];
 
@@ -640,12 +639,6 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
   const windowData = activeCorridor.windows[depTime] || activeCorridor.windows["21:45"];
   const formulaRows = MODE_BREAKDOWN[formulaMode] || MODE_BREAKDOWN.walk;
 
-  const apkUrl = useMemo(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://wayora.app";
-    return `${origin}/downloads/WAYORA-latest.apk`;
-  }, []);
-  const qrMatrix = useMemo(() => buildInviteQrMatrix(apkUrl), [apkUrl]);
-
   useEffect(() => {
     document.documentElement.dataset.ready = "1";
   }, []);
@@ -703,8 +696,8 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                   <span>Compare routes now</span>
                   <span aria-hidden="true">&rarr;</span>
                 </a>
-                <a className="btn btn--secondary vv-apk-pill" href="#download">
-                  Download Android APK
+                <a className="btn btn--secondary" href="#launch-film">
+                  Preview Android app
                 </a>
               </div>
               <p className="vv-hint">Click any orbiting WAYORA feature card to expand details.</p>
@@ -959,64 +952,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
           </div>
         </section>
 
-        {/* 4. DOWNLOAD ANDROID APK */}
-        <section className="section wl-section" id="download" aria-labelledby="download-h">
-          <div className="wrap">
-            <div className="wl-download-band">
-              <div>
-                <span className="wl-app__label" style={{ color: "#c5f36a" }}>Native Android Companion App</span>
-                <h2 id="download-h">Download the WAYORA Android APK.</h2>
-                <p style={{ marginTop: 12, color: "#cfd6ce", maxWidth: "56ch" }}>
-                  Includes non-blocking splash resilience, web cache busting on updates, arm64-v8a + armeabi-v7a compatibility, Android 16 Dynamic Island, CameraX plate OCR, and Keystore SafeTrack.
-                </p>
-
-                <div className="wl-dl-meta">
-                  <span className="wl-dl-spec">Version 1.2.3 (b15)</span>
-                  <span className="wl-dl-spec">arm64-v8a + armv7</span>
-                  <span className="wl-dl-spec">Android 8.0 - 16</span>
-                  <span className="wl-dl-spec">HD Live SOS Stream</span>
-                </div>
-
-                <div className="btn-row">
-                  <a className="btn btn--primary" href="/downloads/WAYORA-latest.apk" download="WAYORA-v1.2.3-b15.apk">
-                    Download Android APK
-                  </a>
-                  <a className="btn btn--secondary" href="https://github.com/aditya-yadav664/WAYORA" target="_blank" rel="noreferrer">
-                    View GitHub Source
-                  </a>
-                </div>
-              </div>
-
-              <div className="wl-qr-card">
-                <span className="mono" style={{ fontSize: 12, color: "#c5f36a" }}>SCAN TO INSTALL ON PHONE</span>
-                <div className="wl-qr-frame">
-                  <svg
-                    width="164"
-                    height="164"
-                    viewBox={`-2 -2 ${qrMatrix.length + 4} ${qrMatrix.length + 4}`}
-                    shapeRendering="crispEdges"
-                    role="img"
-                    aria-label="Scannable QR code to download WAYORA Android APK"
-                  >
-                    <rect x="-2" y="-2" width={qrMatrix.length + 4} height={qrMatrix.length + 4} fill="#f4f6f1" />
-                    {qrMatrix.map((row, y) =>
-                      row.map((on, x) =>
-                        on ? <rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" fill="#111613" /> : null,
-                      ),
-                    )}
-                  </svg>
-                </div>
-                <span style={{ fontSize: 12.5, color: "#b7bdb8" }}>
-                  {typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-                    ? "Live ISO QR (open on your LAN IP or hosted URL to scan directly from mobile)."
-                    : "Enable \"Install unknown apps\" in Android Settings after download."}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 5. MODE-ADAPTIVE SCORING */}
+        {/* 4. MODE-ADAPTIVE SCORING */}
         <section className="section wl-section" id="formula" aria-labelledby="formula-h">
           <div className="wrap stack-5">
             <div className="section-head">
@@ -1052,7 +988,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
           </div>
         </section>
 
-        {/* 6. HONEST EVIDENCE & FAQ */}
+        {/* 5. HONEST EVIDENCE & FAQ */}
         <section className="section wl-section" id="faq" aria-labelledby="faq-h">
           <div className="wrap stack-5">
             <div className="section-head">
@@ -1082,7 +1018,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
             <p className="closing__sub">Compare real routes, live business hours, preferred roads, and CCTV coverage across Bengaluru.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="/explore">Compare routes now</a>
-              <a className="btn btn--secondary" href="#download">Download APK</a>
+              <a className="btn btn--secondary" href="#launch-film">Preview the Android app</a>
               {!user && onOpenDialog && (
                 <button type="button" className="btn btn--secondary" onClick={() => onOpenDialog("Log in")}>
                   Sign in for SafeTrack
@@ -1110,7 +1046,6 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
             </div>
             <div>
               <p className="t-label">Resources</p>
-              <a href="#download">Android APK Download</a>
               <a href="#launch-film">Feature Showcase</a>
               <a href="#formula">100-Point Rubric</a>
               <a href="https://github.com/aditya-yadav664/WAYORA" target="_blank" rel="noreferrer">GitHub Repository</a>

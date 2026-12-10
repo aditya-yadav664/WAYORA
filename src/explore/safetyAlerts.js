@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
 import { buildLiveTrackUrl, getOrCreateSafetySessionId } from "./liveTracking.js";
+import { supabase } from "../supabase.js";
 
 export const SAFETY_STORAGE_KEY = "wayora_safety_guard_v1";
 export const SAFETY_LOG_KEY = "wayora_safety_alert_logs_v1";
@@ -195,7 +196,6 @@ export async function sendMissedUpdateGuardianAlert({
   lastUpdateMs = 0,
   missedMinutes = 5,
   sessionId = "",
-  apiKeyOverride = "",
 } = {}) {
   return sendBrevoDeviationAlert({
     alertType: "missed_update",
@@ -212,7 +212,6 @@ export async function sendMissedUpdateGuardianAlert({
     missedMinutes,
     sessionId,
     isTest: false,
-    apiKeyOverride,
   });
 }
 
@@ -327,7 +326,6 @@ export async function sendBrevoDeviationAlert({
   distressStreamActive = false,
   sessionId = "",
   isTest = false,
-  apiKeyOverride = "",
 } = {}) {
   const cleanCfg = { ...DEFAULT_SAFETY_CONFIG, ...(config || {}) };
   const recipientEmail = String(cleanCfg.guardianEmail || "").trim();
@@ -335,12 +333,7 @@ export async function sendBrevoDeviationAlert({
     throw new Error("Please enter a valid Guardian Email address first.");
   }
 
-  const envKey =
-    typeof import.meta !== "undefined" ? import.meta.env?.VITE_BREVO_API_KEY : "";
-  const apiKey = String(apiKeyOverride || envKey || "").trim();
-  if (!apiKey) {
-    throw new Error("Alert email service is unavailable right now.");
-  }
+  if (!supabase) throw new Error("SafeTrack email service is unavailable right now.");
 
   const traveler = String(cleanCfg.senderName || travelerName || "Wayora Commuter").trim();
   const guardian = String(cleanCfg.guardianName || "Trusted Contact").trim();
@@ -420,14 +413,8 @@ export async function sendBrevoDeviationAlert({
     <div style="font-size:11px;color:#64748b;">The Wayora live link continuously updates the traveler's moving location on the map.</div>
   </div>`;
 
-  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
-    method: "POST",
-    headers: {
-      accept: "application/json",
-      "api-key": apiKey,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
+  const { data: payload, error: sendError } = await supabase.functions.invoke("safetrack-email", {
+    body: {
       sender: {
         name: "Wayora SafeTrack",
         email: "adityadav664@gmail.com",
@@ -438,12 +425,10 @@ export async function sendBrevoDeviationAlert({
       textContent: `${subject}\nTime: ${timeIst}\nDestination: ${destinationLabel}\n${copy.metricLabel}: ${copy.metricValue}\nWatch Live Moving Map on WAYORA: ${wayoraLiveUrl}${
         googleMapsUrl ? `\nGoogle Maps Snapshot: ${googleMapsUrl}` : ""
       }`,
-    }),
+    },
   });
-
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const errMsg = payload?.message || `Email delivery failed (${res.status})`;
+  if (sendError || payload?.error) {
+    const errMsg = payload?.error || sendError?.message || "Email delivery failed.";
     appendAlertLog(
       {
         type: copy.logType,

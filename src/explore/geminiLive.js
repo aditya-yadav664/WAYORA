@@ -1,4 +1,4 @@
-const GEMINI_KEY_STORAGE = "wayora_gemini_api_key_v1";
+import { supabase } from "../supabase.js";
 export const DEFAULT_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025";
 
 export const WAYORA_TOOL_DECLARATIONS = [
@@ -281,19 +281,25 @@ export const WAYORA_TOOL_DECLARATIONS = [
 ];
 
 export function getStoredGeminiKey() {
-  const envKey = import.meta.env?.VITE_GEMINI_API_KEY;
-  if (envKey && envKey.trim()) return envKey.trim();
   if (typeof localStorage !== "undefined") {
-    return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+    localStorage.removeItem("wayora_gemini_api_key_v1");
   }
   return "";
 }
 
 export function setStoredGeminiKey(key) {
-  if (typeof localStorage === "undefined") return;
-  const trimmed = String(key || "").trim();
-  if (trimmed) localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
-  else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  if (typeof localStorage !== "undefined") localStorage.removeItem("wayora_gemini_api_key_v1");
+}
+
+export async function requestGeminiLiveToken() {
+  if (!supabase) return "";
+  try {
+    const { data, error } = await supabase.functions.invoke("gemini-live-token");
+    if (error || !data?.token) return "";
+    return String(data.token);
+  } catch {
+    return "";
+  }
 }
 
 const modelDiscoveryCache = new Map();
