@@ -190,6 +190,18 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
           {r.metroExcludedKm > 0 ? ` · Excl. ${r.metroExcludedKm} km Metro rail` : ""}
         </div>
       )}
+      {r.intelligenceSummary?.explanations?.length > 0 && (
+        <div className="intel-route-reasons" aria-label="Environmental & intelligence route effects">
+          <strong>
+            Route Intelligence ({r.intelligenceSummary.delta >= 0 ? `+${r.intelligenceSummary.delta}` : r.intelligenceSummary.delta} pts):
+          </strong>
+          <ul>
+            {r.intelligenceSummary.explanations.map((line, idx) => (
+              <li key={idx}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {Array.isArray(r.components) && r.components.some((c) => c.max > 0) && (
         <div className="factor-bars" aria-label="Score factor breakdown">
           {r.components

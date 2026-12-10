@@ -2,27 +2,39 @@ package com.wayora.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.BroadcastReceiver;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
+import android.util.Rational;
 import android.util.Base64;
 import android.view.View;
+import android.view.Gravity;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -35,12 +47,28 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 
 import org.json.JSONObject;
 
@@ -48,6 +76,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -57,51 +88,103 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class WayoraActivity extends Activity {
+    public static final String ACTION_STOP_NAVIGATION_FROM_NOTIFICATION =
+            "com.wayora.app.action.STOP_NAVIGATION_FROM_NOTIFICATION";
     private static final String TAG = "Wayora";
-    private static final String APP_HOST = "wayora.app";
-    private static final String APP_URL = "https://wayora.app/explore";
+    private static final String APP_HOST = "wayora.ai.studio";
+    private static final String APP_URL = "https://wayora.ai.studio/explore";
     private static final int LOCATION_PERMISSION_REQUEST = 7101;
     private static final int MEDIA_PERMISSION_REQUEST = 7102;
     private static final int FILE_PICKER_REQUEST = 7103;
     private static final int NAVIGATION_NOTIFICATION_PERMISSION_REQUEST = 7104;
+    private static final int VEHICLE_SCANNER_REQUEST = 7105;
+    private static final int ACOUSTIC_PERMISSION_REQUEST = 7106;
+    private static final int CAMERA_PERMISSION_REQUEST = 7107;
+    private static final int SETTINGS_PERMISSION_REQUEST = 7108;
+    private static final int WAKE_WORD_PERMISSION_REQUEST = 7109;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
+    private View pipDirectionsView;
+    private TextView pipInstructionView;
+    private TextView pipDetailView;
+    private boolean navigationProgressReceiverRegistered;
     private boolean pageReady;
     private Uri pendingOAuthCallback;
     private int callbackAttempts;
+    private String pendingTrackUrl;
+    private boolean nativeGoogleSignInInFlight;
+    private CancellationSignal nativeGoogleCancellation;
+    private String pendingNativeGoogleToken;
+    private String pendingNativeGoogleNonce;
+    private String pendingNativeGoogleError;
+    private int nativeGoogleDeliveryAttempts;
     private GeolocationPermissions.Callback pendingLocationCallback;
     private String pendingLocationOrigin;
     private PermissionRequest pendingMediaRequest;
     private ValueCallback<Uri[]> pendingFileCallback;
     private LocationManager locationManager;
+    private SafeTrackVaultManager vaultManager;
+    private AcousticActivityClassifier acousticClassifier;
+    private RoadConditionSensorManager roadSensorManager;
+    private boolean pendingAcousticBatteryMode = true;
+    private static final String APP_PREFS = "wayora_app_prefs";
+    private static final String PREF_ALLOW_BG = "allow_background_execution";
+    private boolean wakeReceiverRegistered;
+    private String pendingWakeTranscript;
+    private String pendingWakeCommand;
+    private int wakeDeliveryAttempts;
+    private boolean acousticPausedForWebMedia;
+    private boolean wakePausedForWebMedia;
+    private long lastBackToastAt;
+    private android.window.OnBackInvokedCallback backInvokedCallback;
     private boolean locationPermissionInFlight;
+    private boolean startupLocationPermissionRequested;
     private final Map<Integer, NativeLocationSpec> pendingNativeLocations = new HashMap<>();
     private final Map<Integer, NativeLocationRequest> activeNativeLocations = new HashMap<>();
     private final Map<Integer, NativeAudioCapture> activeNativeAudio = new HashMap<>();
     private int pendingMicPermissionId = -1;
     private String pendingNavigationPayload;
     private boolean navigationTrackingStarted;
+    private boolean pendingNativeNavigationStop;
+    private int navigationStopAttempts;
+    private View splashOverlay;
+    private long splashShownAt;
+    private boolean splashDismissScheduled;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prepareSystemBars();
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(11, 16, 17));
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        configureWebView(webView);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(11, 16, 17));
-        root.addView(webView, new FrameLayout.LayoutParams(
+        splashOverlay = createSplashOverlay();
+        splashShownAt = SystemClock.elapsedRealtime();
+        root.addView(splashOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
 
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.rgb(11, 16, 17));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        configureWebView(webView);
+        root.addView(webView, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        pipDirectionsView = createPipDirectionsView();
+        pipDirectionsView.setVisibility(View.GONE);
+        root.addView(pipDirectionsView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
-            Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+            Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
             FrameLayout.LayoutParams content = (FrameLayout.LayoutParams) webView.getLayoutParams();
             content.setMargins(insets.left, insets.top, insets.right, insets.bottom);
             webView.setLayoutParams(content);
@@ -109,8 +192,467 @@ public final class WayoraActivity extends Activity {
         });
         ViewCompat.requestApplyInsets(root);
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+            setPictureInPictureContent(true);
+        }
+
         handleIntent(getIntent());
-        webView.loadUrl(APP_URL);
+        vaultManager = new SafeTrackVaultManager(this);
+        acousticClassifier = new AcousticActivityClassifier(this, new AcousticActivityClassifier.ObservationListener() {
+            @Override
+            public void onObservation(String jsonPayload) {
+                mainHandler.post(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.WAYORA_NATIVE_ACOUSTIC_OBSERVATION&&window.WAYORA_NATIVE_ACOUSTIC_OBSERVATION("
+                                        + JSONObject.quote(jsonPayload) + ");",
+                                null
+                        );
+                    }
+                });
+            }
+
+            @Override
+            public void onStateChanged(String state, String detail) {
+                mainHandler.post(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.WAYORA_NATIVE_ACOUSTIC_STATE&&window.WAYORA_NATIVE_ACOUSTIC_STATE("
+                                        + JSONObject.quote(state) + "," + JSONObject.quote(detail) + ");",
+                                null
+                        );
+                    }
+                });
+            }
+        });
+        roadSensorManager = new RoadConditionSensorManager(this, jsonPayload -> mainHandler.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_NATIVE_ROAD_ANOMALY&&window.WAYORA_NATIVE_ROAD_ANOMALY("
+                                + JSONObject.quote(jsonPayload) + ");",
+                        null
+                );
+            }
+        }));
+        vaultManager.registerConnectivityMonitor(online -> mainHandler.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_NATIVE_CONNECTIVITY_CHANGE&&window.WAYORA_NATIVE_CONNECTIVITY_CHANGE("
+                                + online + ");",
+                        null
+                );
+            }
+        }));
+        registerWakeWordReceiver();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = this::handleBackGesture;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backInvokedCallback
+            );
+        }
+        webView.loadUrl(pendingTrackUrl != null ? pendingTrackUrl : APP_URL);
+        pendingTrackUrl = null;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        IntentFilter filter = new IntentFilter(NavigationTrackingService.ACTION_PROGRESS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(navigationProgressReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(navigationProgressReceiver, filter);
+        }
+        navigationProgressReceiverRegistered = true;
+        String savedProgress = NavigationTrackingService.readLatestProgress(this);
+        if (savedProgress != null) updatePipDirections(savedProgress);
+        navigationTrackingStarted = navigationTrackingStarted
+                || NavigationTrackingService.hasActiveNavigation(this);
+        updatePictureInPictureParams();
+        if (WayoraWakeWordService.isWakeEnabledPref(this)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && !wakePausedForWebMedia) {
+            dispatchWakeServiceAction(WayoraWakeWordService.ACTION_START);
+        }
+        android.content.SharedPreferences wakePrefs = getSharedPreferences("wayora_wake_prefs", MODE_PRIVATE);
+        long pendingWakeTs = wakePrefs.getLong("pending_wake_ts", 0L);
+        if (pendingWakeTs > 0L && (System.currentTimeMillis() - pendingWakeTs) < 20000L) {
+            pendingWakeTranscript = wakePrefs.getString("pending_wake_transcript", "Wayora");
+            pendingWakeCommand = wakePrefs.getString("pending_wake_command", "");
+            wakePrefs.edit().remove("pending_wake_ts").apply();
+            deliverPendingWakeTrigger();
+        }
+        if (navigationTrackingStarted) {
+            updatePictureInPictureParams();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (navigationProgressReceiverRegistered) {
+            unregisterReceiver(navigationProgressReceiver);
+            navigationProgressReceiverRegistered = false;
+        }
+        // Minimizing must keep live navigation, PiP, sensors, and wake listener active even if
+        // background-after-close is turned off; stopping on close happens in onTaskRemoved / onDestroy.
+        super.onStop();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        Log.i(TAG, "User left WAYORA; navigation PiP active=" + navigationTrackingStarted);
+        if (navigationTrackingStarted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !isInPictureInPictureMode()) {
+            updatePictureInPictureParams();
+            try {
+                enterPictureInPictureMode(buildPictureInPictureParams());
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Could not enter picture-in-picture for live directions.", failure);
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPictureInPictureMode, android.content.res.Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, configuration);
+        Log.i(TAG, "Picture-in-picture mode changed: " + inPictureInPictureMode);
+        setPictureInPictureContent(inPictureInPictureMode);
+        if (inPictureInPictureMode) updatePictureInPictureParams();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setPictureInPictureContent(isInPictureInPictureMode());
+        }
+    }
+
+    private void setPictureInPictureContent(boolean inPictureInPictureMode) {
+        if (webView != null) {
+            webView.setVisibility(View.VISIBLE);
+            initializeWebPipDirections(inPictureInPictureMode);
+            String pipScript = "document.documentElement.classList.toggle('wayora-pip-mode',"
+                    + inPictureInPictureMode
+                    + ");window.dispatchEvent(new Event('resize'));"
+                    + "window.dispatchEvent(new CustomEvent('wayora:pip-changed',{detail:{active:"
+                    + inPictureInPictureMode + "}}));";
+            webView.evaluateJavascript(pipScript, null);
+        }
+        if (pipDirectionsView != null) {
+            // Directions are rendered inside the WebView so the map and text
+            // share the exact PiP viewport and cannot overlap as separate panels.
+            pipDirectionsView.setVisibility(View.GONE);
+        }
+    }
+
+    private final BroadcastReceiver wakeWordReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (WayoraWakeWordService.ACTION_WAKE_TRIGGERED.equals(action)) {
+                pendingWakeTranscript = intent.getStringExtra(WayoraWakeWordService.EXTRA_TRANSCRIPT);
+                pendingWakeCommand = intent.getStringExtra(WayoraWakeWordService.EXTRA_COMMAND);
+                deliverPendingWakeTrigger();
+            } else if (WayoraWakeWordService.ACTION_WAKE_STATE.equals(action)) {
+                String st = intent.getStringExtra(WayoraWakeWordService.EXTRA_STATE);
+                if (webView != null && st != null) {
+                    webView.evaluateJavascript(
+                            "window.WAYORA_WAKE_WORD_STATE&&window.WAYORA_WAKE_WORD_STATE(" + JSONObject.quote(st) + ");",
+                            null
+                    );
+                }
+            }
+        }
+    };
+
+    private void registerWakeWordReceiver() {
+        if (wakeReceiverRegistered) return;
+        IntentFilter wf = new IntentFilter();
+        wf.addAction(WayoraWakeWordService.ACTION_WAKE_TRIGGERED);
+        wf.addAction(WayoraWakeWordService.ACTION_WAKE_STATE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(wakeWordReceiver, wf, ContextCompat.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(wakeWordReceiver, wf);
+        }
+        wakeReceiverRegistered = true;
+    }
+
+    private void deliverPendingWakeTrigger() {
+        if (!pageReady || webView == null || pendingWakeTranscript == null) return;
+        String transcript = pendingWakeTranscript;
+        String command = pendingWakeCommand != null ? pendingWakeCommand : "";
+        String script = "(function(){if(typeof window.WAYORA_WAKE_WORD_TRIGGERED==='function'){window.WAYORA_WAKE_WORD_TRIGGERED("
+                + JSONObject.quote(transcript) + "," + JSONObject.quote(command) + ");return true;}return false;})()";
+        webView.evaluateJavascript(script, result -> {
+            if ("true".equals(result)) {
+                pendingWakeTranscript = null;
+                pendingWakeCommand = null;
+                wakeDeliveryAttempts = 0;
+            } else if (++wakeDeliveryAttempts < 40) {
+                mainHandler.postDelayed(this::deliverPendingWakeTrigger, 250);
+            } else {
+                pendingWakeTranscript = null;
+                pendingWakeCommand = null;
+                wakeDeliveryAttempts = 0;
+            }
+        });
+    }
+
+    private final BroadcastReceiver navigationProgressReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            String progress = intent.getStringExtra(NavigationTrackingService.EXTRA_PROGRESS);
+            if (progress != null) updatePipDirections(progress);
+        }
+    };
+
+    private View createPipDirectionsView() {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.TRANSPARENT);
+        frame.setClickable(false);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable background = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(238, 24, 43, 48), Color.argb(242, 9, 20, 25)}
+        );
+        background.setCornerRadius(dp(14));
+        background.setStroke(dp(1), Color.argb(150, 197, 243, 106));
+        card.setBackground(background);
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        cardParams.setMargins(dp(5), dp(5), dp(5), dp(5));
+        frame.addView(card, cardParams);
+
+        TextView eyebrow = new TextView(this);
+        eyebrow.setText("WAYORA  ·  LIVE DIRECTIONS");
+        eyebrow.setTextColor(Color.rgb(197, 243, 106));
+        eyebrow.setTextSize(7);
+        eyebrow.setLetterSpacing(.1f);
+        card.addView(eyebrow);
+
+        pipInstructionView = new TextView(this);
+        pipInstructionView.setText("Preparing directions…");
+        pipInstructionView.setTextColor(Color.WHITE);
+        pipInstructionView.setTextSize(15);
+        pipInstructionView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        pipInstructionView.setMaxLines(1);
+        pipInstructionView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams instructionParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        instructionParams.topMargin = dp(2);
+        card.addView(pipInstructionView, instructionParams);
+
+        pipDetailView = new TextView(this);
+        pipDetailView.setTextColor(Color.rgb(190, 209, 207));
+        pipDetailView.setTextSize(9);
+        pipDetailView.setMaxLines(1);
+        pipDetailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        detailParams.topMargin = dp(1);
+        card.addView(pipDetailView, detailParams);
+        frame.setContentDescription("WAYORA live turn-by-turn directions");
+        return frame;
+    }
+
+    private PictureInPictureParams buildPictureInPictureParams() {
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(9, 16));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(navigationTrackingStarted);
+        }
+        if (webView != null && webView.getWidth() > 0 && webView.getHeight() > 0) {
+            builder.setSourceRectHint(new Rect(0, 0, webView.getWidth(), webView.getHeight()));
+        }
+        return builder.build();
+    }
+
+    private void updatePictureInPictureParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            setPictureInPictureParams(buildPictureInPictureParams());
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Could not update picture-in-picture layout.", failure);
+        }
+    }
+
+    private void updatePipDirections(String progressJson) {
+        if (pipInstructionView == null || pipDetailView == null) return;
+        try {
+            JSONObject progress = new JSONObject(progressJson);
+            if (progress.optBoolean("stopped", false)) {
+                navigationTrackingStarted = false;
+                pipInstructionView.setText("Navigation ended");
+                pipDetailView.setText("Return to WAYORA to plan another route");
+                updateWebPipDirections("Navigation ended", "Return to WAYORA to plan another route");
+                updatePictureInPictureParams();
+                return;
+            }
+            boolean arrived = progress.optBoolean("arrived", false);
+            boolean offRoute = progress.optBoolean("offRoute", false);
+            String instruction = progress.optString("instruction", "Continue along the route");
+            int turnMetres = progress.optInt("distanceToTurnMetres", -1);
+            double remainingKm = Math.max(0, progress.optDouble("remainingKm", 0));
+            int remainingSeconds = Math.max(0, progress.optInt("remainingSeconds", 0));
+            pipInstructionView.setText(arrived ? "You have arrived" : instruction);
+            String turn = arrived ? "Destination reached"
+                    : offRoute ? "Route update needed"
+                    : turnMetres >= 0 ? "In " + formatPipDistance(turnMetres)
+                    : "Continue on route";
+            String remaining = arrived ? "Navigation complete"
+                    : formatPipDistance((int) Math.round(remainingKm * 1000)) + " left · "
+                    + formatPipDuration(remainingSeconds);
+            pipDetailView.setText(turn + "  ·  " + remaining);
+            updateWebPipDirections(instruction, turn + "  ·  " + remaining);
+            updatePictureInPictureParams();
+        } catch (org.json.JSONException invalidProgress) {
+            Log.w(TAG, "Ignoring invalid directions for the picture-in-picture card.");
+        }
+    }
+
+    private void updateWebPipDirections(String instruction, String detail) {
+        if (webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return;
+        String script = "if(window.WayoraPipDirections)window.WayoraPipDirections.update("
+                + JSONObject.quote(instruction) + "," + JSONObject.quote(detail) + ");";
+        webView.evaluateJavascript(script, null);
+    }
+
+    private void initializeWebPipDirections(boolean visible) {
+        if (webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return;
+        String instruction = pipInstructionView == null ? "Preparing directions…" : pipInstructionView.getText().toString();
+        String detail = pipDetailView == null ? "" : pipDetailView.getText().toString();
+        String script = "(()=>{"
+                + "let card=document.getElementById('wayora-pip-directions');"
+                + "if(!card){card=document.createElement('div');card.id='wayora-pip-directions';card.className='wayora-pip-directions';"
+                + "card.innerHTML='<div class=\"wayora-pip-instruction\"></div><div class=\"wayora-pip-detail\"></div>';"
+                + "(document.querySelector('.mapspace')||document.body).appendChild(card)}"
+                + "const instruction=card.querySelector('.wayora-pip-instruction'),detail=card.querySelector('.wayora-pip-detail');"
+                + "window.WayoraPipDirections={update:(i,d)=>{instruction.textContent=i||'Continue along the route';detail.textContent=d||''},setVisible:v=>{card.style.display=v?'block':'none'}};"
+                + "window.WayoraPipDirections.update(" + JSONObject.quote(instruction) + "," + JSONObject.quote(detail) + ");"
+                + "window.WayoraPipDirections.setVisible(" + visible + ");})()";
+        webView.evaluateJavascript(script, null);
+    }
+
+    private String formatPipDistance(int metres) {
+        if (metres < 1000) return Math.max(0, metres) + " m";
+        return String.format(Locale.getDefault(), "%.1f km", metres / 1000d);
+    }
+
+    private String formatPipDuration(int seconds) {
+        int minutes = Math.max(0, (int) Math.round(seconds / 60d));
+        if (minutes < 60) return minutes + " min";
+        return (minutes / 60) + " hr " + (minutes % 60) + " min";
+    }
+
+    private View createSplashOverlay() {
+        FrameLayout splash = new FrameLayout(this);
+        splash.setBackgroundColor(Color.rgb(11, 16, 17));
+        splash.setClickable(true);
+        splash.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        splash.setContentDescription("WAYORA is loading");
+
+        LinearLayout stack = new LinearLayout(this);
+        stack.setGravity(Gravity.CENTER_HORIZONTAL);
+        stack.setOrientation(LinearLayout.VERTICAL);
+
+        FrameLayout logoHalo = new FrameLayout(this);
+        GradientDrawable halo = new GradientDrawable();
+        halo.setShape(GradientDrawable.OVAL);
+        halo.setColor(Color.rgb(20, 36, 34));
+        halo.setStroke(dp(1), Color.argb(90, 197, 243, 106));
+        logoHalo.setBackground(halo);
+        logoHalo.setElevation(dp(12));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher_foreground);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams logoParams = new FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER);
+        logoHalo.addView(logo, logoParams);
+        LinearLayout.LayoutParams haloParams = new LinearLayout.LayoutParams(dp(108), dp(108));
+        stack.addView(logoHalo, haloParams);
+
+        TextView name = new TextView(this);
+        name.setText("WAYORA");
+        name.setTextColor(Color.rgb(244, 248, 240));
+        name.setTextSize(25);
+        name.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        name.setLetterSpacing(0.18f);
+        name.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nameParams.topMargin = dp(18);
+        stack.addView(name, nameParams);
+
+        TextView tagline = new TextView(this);
+        tagline.setText("Know more than the way.");
+        tagline.setTextColor(Color.rgb(157, 178, 169));
+        tagline.setTextSize(13);
+        tagline.setLetterSpacing(0.035f);
+        tagline.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams taglineParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        taglineParams.topMargin = dp(5);
+        stack.addView(tagline, taglineParams);
+
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(197, 243, 106)));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(112), dp(3));
+        progressParams.topMargin = dp(32);
+        stack.addView(progress, progressParams);
+
+        FrameLayout.LayoutParams stackParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+        );
+        splash.addView(stack, stackParams);
+
+        logoHalo.setAlpha(0f);
+        logoHalo.setScaleX(0.72f);
+        logoHalo.setScaleY(0.72f);
+        logoHalo.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(620).setInterpolator(new DecelerateInterpolator(1.6f)).start();
+        name.setAlpha(0f);
+        name.setTranslationY(dp(9));
+        name.animate().alpha(1f).translationY(0f).setStartDelay(160)
+                .setDuration(480).setInterpolator(new DecelerateInterpolator()).start();
+        tagline.setAlpha(0f);
+        tagline.animate().alpha(1f).setStartDelay(330).setDuration(420).start();
+        return splash;
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void dismissSplashWhenReady() {
+        if (splashOverlay == null || splashDismissScheduled) return;
+        splashDismissScheduled = true;
+        long readyAt = SystemClock.elapsedRealtime();
+        long remaining = Math.max(900, 1050 - (readyAt - splashShownAt));
+        mainHandler.postDelayed(() -> {
+            View overlay = splashOverlay;
+            if (overlay == null) return;
+            overlay.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+                if (overlay.getParent() instanceof FrameLayout) {
+                    ((FrameLayout) overlay.getParent()).removeView(overlay);
+                }
+                if (splashOverlay == overlay) splashOverlay = null;
+            }).start();
+        }, remaining);
     }
 
     private void prepareSystemBars() {
@@ -138,7 +680,7 @@ public final class WayoraActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
-        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
@@ -175,7 +717,18 @@ public final class WayoraActivity extends Activity {
             super.onPageFinished(view, url);
             if (isAppUrl(Uri.parse(url))) {
                 pageReady = true;
+                initializeWebPipDirections(isInPictureInPictureMode());
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+                    setPictureInPictureContent(true);
+                }
+                dismissSplashWhenReady();
                 deliverPendingOAuthCallback();
+                deliverPendingNativeGoogleResult();
+                deliverPendingNativeNavigationStop();
+                deliverPendingWakeTrigger();
+                if ("/explore".equals(Uri.parse(url).getPath())) {
+                    requestStartupLocationPermission();
+                }
             }
         }
     }
@@ -335,7 +888,18 @@ public final class WayoraActivity extends Activity {
             allGranted &= checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
         }
         if (allGranted) {
-            request.grant(request.getResources());
+            if (androidPermissions.contains(Manifest.permission.RECORD_AUDIO) && pauseConflictingMicClientsForWeb()) {
+                mainHandler.postDelayed(() -> {
+                    if (!isFinishing()) {
+                        try {
+                            request.grant(request.getResources());
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }, 360L);
+            } else {
+                request.grant(request.getResources());
+            }
             return;
         }
 
@@ -343,9 +907,67 @@ public final class WayoraActivity extends Activity {
         requestPermissions(androidPermissions.toArray(new String[0]), MEDIA_PERMISSION_REQUEST);
     }
 
+    private boolean pauseConflictingMicClientsForWeb() {
+        boolean pausedAny = false;
+        if (!activeNativeAudio.isEmpty()) {
+            for (Integer streamId : new ArrayList<>(activeNativeAudio.keySet())) {
+                stopNativeMicrophone(streamId);
+                pausedAny = true;
+            }
+        }
+        if (acousticClassifier != null && acousticClassifier.isRunning() && !acousticClassifier.isPaused()) {
+            acousticClassifier.pause();
+            acousticPausedForWebMedia = true;
+            pausedAny = true;
+        }
+        if (WayoraWakeWordService.pauseSynchronously()) {
+            wakePausedForWebMedia = true;
+            pausedAny = true;
+        } else if (WayoraWakeWordService.isWakeEnabledPref(this)
+                && !"paused".equals(WayoraWakeWordService.currentState)
+                && !"stopped".equals(WayoraWakeWordService.currentState)) {
+            dispatchWakeServiceAction(WayoraWakeWordService.ACTION_PAUSE);
+            wakePausedForWebMedia = true;
+            pausedAny = true;
+        }
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) am.setMode(android.media.AudioManager.MODE_NORMAL);
+        } catch (Exception ignored) {
+        }
+        return pausedAny;
+    }
+
+    private void restoreMicClientsAfterWeb() {
+        if (acousticPausedForWebMedia) {
+            acousticPausedForWebMedia = false;
+            if (acousticClassifier != null && acousticClassifier.isRunning() && acousticClassifier.isPaused()) {
+                acousticClassifier.resume();
+            }
+        }
+        if (wakePausedForWebMedia) {
+            wakePausedForWebMedia = false;
+            if (WayoraWakeWordService.isWakeEnabledPref(this)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                dispatchWakeServiceAction(WayoraWakeWordService.ACTION_RESUME);
+            }
+        }
+    }
+
     private boolean hasLocationPermission() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestStartupLocationPermission() {
+        if (startupLocationPermissionRequested) return;
+        startupLocationPermissionRequested = true;
+        if (hasLocationPermission() || locationPermissionInFlight) return;
+        locationPermissionInFlight = true;
+        requestPermissions(
+                new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION},
+                LOCATION_PERMISSION_REQUEST
+        );
     }
 
     @Override
@@ -360,6 +982,67 @@ public final class WayoraActivity extends Activity {
             startPendingNavigationService();
             return;
         }
+        if (requestCode == ACOUSTIC_PERMISSION_REQUEST) {
+            boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (granted && acousticClassifier != null) {
+                acousticClassifier.start(pendingAcousticBatteryMode);
+            } else if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_NATIVE_ACOUSTIC_STATE&&window.WAYORA_NATIVE_ACOUSTIC_STATE('permission_denied','Microphone permission denied');",
+                        null
+                );
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.WAYORA_NATIVE_PERM_REFRESH&&window.WAYORA_NATIVE_PERM_REFRESH();", null);
+            }
+            return;
+        }
+        if (requestCode == CAMERA_PERMISSION_REQUEST || requestCode == SETTINGS_PERMISSION_REQUEST) {
+            boolean allGranted = grantResults.length > 0;
+            for (int res : grantResults) {
+                if (res != PackageManager.PERMISSION_GRANTED) allGranted = false;
+            }
+            if (!allGranted && permissions.length > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                boolean blockedForever = false;
+                for (int i = 0; i < permissions.length; i++) {
+                    if (grantResults[i] != PackageManager.PERMISSION_GRANTED
+                            && !shouldShowRequestPermissionRationale(permissions[i])) {
+                        blockedForever = true;
+                        break;
+                    }
+                }
+                if (blockedForever) {
+                    Toast.makeText(
+                            this,
+                            "Permission blocked in Android Settings — opening App Settings so you can Allow it.",
+                            Toast.LENGTH_LONG
+                    ).show();
+                    mainHandler.postDelayed(() -> {
+                        Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        intent.setData(Uri.fromParts("package", getPackageName(), null));
+                        startActivity(intent);
+                    }, 350L);
+                }
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.WAYORA_NATIVE_PERM_REFRESH&&window.WAYORA_NATIVE_PERM_REFRESH();", null);
+            }
+            return;
+        }
+        if (requestCode == WAKE_WORD_PERMISSION_REQUEST) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                dispatchWakeServiceAction(WayoraWakeWordService.ACTION_START);
+            } else if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_WAKE_WORD_STATE&&window.WAYORA_WAKE_WORD_STATE('permission_denied');",
+                        null
+                );
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.WAYORA_NATIVE_PERM_REFRESH&&window.WAYORA_NATIVE_PERM_REFRESH();", null);
+            }
+            return;
+        }
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
             boolean granted = hasLocationPermission();
             if (pendingLocationCallback != null) {
@@ -371,7 +1054,18 @@ public final class WayoraActivity extends Activity {
             PermissionRequest request = pendingMediaRequest;
             pendingMediaRequest = null;
             if (webPermissionsGranted(request.getResources())) {
-                request.grant(request.getResources());
+                if (pauseConflictingMicClientsForWeb()) {
+                    mainHandler.postDelayed(() -> {
+                        if (!isFinishing()) {
+                            try {
+                                request.grant(request.getResources());
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }, 360L);
+                } else {
+                    request.grant(request.getResources());
+                }
             } else {
                 request.deny();
             }
@@ -398,6 +1092,9 @@ public final class WayoraActivity extends Activity {
                 }
             }
         }
+        if (webView != null) {
+            webView.evaluateJavascript("window.WAYORA_NATIVE_PERM_REFRESH&&window.WAYORA_NATIVE_PERM_REFRESH();", null);
+        }
     }
 
     private boolean webPermissionsGranted(String[] resources) {
@@ -421,10 +1118,35 @@ public final class WayoraActivity extends Activity {
             Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
             pendingFileCallback.onReceiveValue(results);
             pendingFileCallback = null;
+        } else if (requestCode == VEHICLE_SCANNER_REQUEST) {
+            JSONObject out = new JSONObject();
+            try {
+                if (resultCode == RESULT_OK && data != null) {
+                    out.put("status", "ok");
+                    out.put("rawText", data.getStringExtra(VehiclePlateScannerActivity.EXTRA_RAW_TEXT));
+                    out.put("candidatePlate", data.getStringExtra(VehiclePlateScannerActivity.EXTRA_CANDIDATE_PLATE));
+                    out.put("previewDataUrl", data.getStringExtra(VehiclePlateScannerActivity.EXTRA_PREVIEW_DATA_URL));
+                } else {
+                    out.put("status", "cancelled");
+                }
+            } catch (Exception ignored) {
+            }
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_NATIVE_OCR_RESULT&&window.WAYORA_NATIVE_OCR_RESULT(" + out + ");",
+                        null
+                );
+            }
         }
     }
 
     private final class NativeBridge {
+        @JavascriptInterface
+        public boolean startNativeGoogleSignIn() {
+            runOnUiThread(WayoraActivity.this::startNativeGoogleSignInFlow);
+            return true;
+        }
+
         @JavascriptInterface
         public boolean openAuth(String rawUrl) {
             Uri uri;
@@ -514,6 +1236,395 @@ public final class WayoraActivity extends Activity {
         public void stopMicrophone(int streamId) {
             runOnUiThread(() -> stopNativeMicrophone(streamId));
         }
+
+        // Phase 2: SafeTrack Resilience & Android Keystore Incident Timeline Vault
+        @JavascriptInterface
+        public boolean isNetworkOnline() {
+            return vaultManager != null && vaultManager.isOnline();
+        }
+
+        @JavascriptInterface
+        public void saveOfflineRoute(String routeJson) {
+            if (vaultManager != null) vaultManager.savePlannedRoute(routeJson);
+        }
+
+        @JavascriptInterface
+        public String loadOfflineRoute() {
+            return vaultManager != null ? vaultManager.loadPlannedRoute() : "";
+        }
+
+        @JavascriptInterface
+        public int queueSafeTrackEvent(String eventJson) {
+            return vaultManager != null ? vaultManager.queueEvent(eventJson) : 0;
+        }
+
+        @JavascriptInterface
+        public String getQueuedSafeTrackEvents() {
+            return vaultManager != null ? vaultManager.getQueuedEventsJson() : "[]";
+        }
+
+        @JavascriptInterface
+        public int getQueuedSafeTrackCount() {
+            return vaultManager != null ? vaultManager.getQueueCount() : 0;
+        }
+
+        @JavascriptInterface
+        public int ackSyncedSafeTrackEvents(String idsJsonArray) {
+            return vaultManager != null ? vaultManager.acknowledgeSyncedEvents(idsJsonArray) : 0;
+        }
+
+        @JavascriptInterface
+        public boolean appendVaultEvent(String entryJson, int retentionDays) {
+            return vaultManager != null && vaultManager.appendVaultEntry(entryJson, retentionDays);
+        }
+
+        @JavascriptInterface
+        public String listVaultEvents(boolean decryptForExport) {
+            return vaultManager != null ? vaultManager.listVaultEntries(decryptForExport) : "[]";
+        }
+
+        @JavascriptInterface
+        public int purgeExpiredVault() {
+            return vaultManager != null ? vaultManager.purgeExpiredVault(System.currentTimeMillis()) : 0;
+        }
+
+        @JavascriptInterface
+        public void clearVault() {
+            if (vaultManager != null) vaultManager.clearAllVaultEntries();
+        }
+
+        // Phase 3: Vehicle Journey Verification (CameraX + ML Kit OCR)
+        @JavascriptInterface
+        public void launchVehiclePlateScanner() {
+            runOnUiThread(() -> {
+                Intent scanIntent = new Intent(WayoraActivity.this, VehiclePlateScannerActivity.class);
+                startActivityForResult(scanIntent, VEHICLE_SCANNER_REQUEST);
+            });
+        }
+
+        // Phase 4: Acoustic Street Activity Intelligence
+        @JavascriptInterface
+        public void startAcousticSensing(boolean batteryConscious) {
+            runOnUiThread(() -> {
+                pendingAcousticBatteryMode = batteryConscious;
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ACOUSTIC_PERMISSION_REQUEST);
+                    return;
+                }
+                if (acousticClassifier != null) acousticClassifier.start(batteryConscious);
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseAcousticSensing() {
+            runOnUiThread(() -> {
+                if (acousticClassifier != null) acousticClassifier.pause();
+            });
+        }
+
+        @JavascriptInterface
+        public void resumeAcousticSensing() {
+            runOnUiThread(() -> {
+                if (acousticClassifier != null) acousticClassifier.resume();
+            });
+        }
+
+        @JavascriptInterface
+        public void stopAcousticSensing() {
+            runOnUiThread(() -> {
+                if (acousticClassifier != null) acousticClassifier.stop();
+            });
+        }
+
+        @JavascriptInterface
+        public String getAcousticStatus() {
+            JSONObject st = new JSONObject();
+            try {
+                boolean perm = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                st.put("permissionGranted", perm);
+                st.put("running", acousticClassifier != null && acousticClassifier.isRunning());
+                st.put("paused", acousticClassifier != null && acousticClassifier.isPaused());
+                st.put("batteryConscious", acousticClassifier == null || acousticClassifier.isBatteryConscious());
+            } catch (Exception ignored) {
+            }
+            return st.toString();
+        }
+
+        // Phase 5: Two-Wheeler Passive Road-Condition Intelligence (SensorManager)
+        @JavascriptInterface
+        public boolean isRoadSensorSupported() {
+            return roadSensorManager != null && roadSensorManager.isHardwareSupported();
+        }
+
+        @JavascriptInterface
+        public boolean isRoadSensorRunning() {
+            return roadSensorManager != null && roadSensorManager.isRunning();
+        }
+
+        @JavascriptInterface
+        public boolean startRoadConditionSensing() {
+            return roadSensorManager != null && roadSensorManager.startRideMonitoring();
+        }
+
+        @JavascriptInterface
+        public void stopRoadConditionSensing() {
+            if (roadSensorManager != null) roadSensorManager.stopRideMonitoring();
+        }
+
+        // Settings Permissions & Privacy Panel Bridges
+        @JavascriptInterface
+        public String getAllPermissionStatuses() {
+            JSONObject st = new JSONObject();
+            try {
+                boolean loc = hasLocationPermission();
+                boolean cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                boolean notif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                        || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+                boolean motion = roadSensorManager != null && roadSensorManager.isHardwareSupported();
+                boolean batteryOk = isBatteryOptimizationIgnored();
+                st.put("location", loc ? "granted" : "prompt");
+                st.put("camera", cam ? "granted" : "prompt");
+                st.put("microphone", mic ? "granted" : "prompt");
+                st.put("notifications", notif ? "granted" : "prompt");
+                st.put("motionSensors", motion ? "granted" : "denied");
+                st.put("backgroundBattery", batteryOk ? "granted" : "prompt");
+                st.put("overlay", canDrawOverlaysSync() ? "granted" : "prompt");
+                st.put("wakeStatus", WayoraWakeWordService.currentState);
+            } catch (Exception ignored) {
+            }
+            return st.toString();
+        }
+
+        @JavascriptInterface
+        public void requestCameraPermission() {
+            runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST));
+        }
+
+        @JavascriptInterface
+        public void requestLocationPermission() {
+            runOnUiThread(() -> requestPermissions(
+                    new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                    SETTINGS_PERMISSION_REQUEST
+            ));
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, SETTINGS_PERMISSION_REQUEST);
+                } else if (webView != null) {
+                    webView.evaluateJavascript("window.WAYORA_NATIVE_PERM_REFRESH&&window.WAYORA_NATIVE_PERM_REFRESH();", null);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestAllSafetyPermissions() {
+            runOnUiThread(() -> {
+                List<String> perms = new ArrayList<>();
+                perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+                perms.add(Manifest.permission.CAMERA);
+                perms.add(Manifest.permission.RECORD_AUDIO);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms.add(Manifest.permission.POST_NOTIFICATIONS);
+                }
+                requestPermissions(perms.toArray(new String[0]), SETTINGS_PERMISSION_REQUEST);
+            });
+        }
+
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.fromParts("package", getPackageName(), null));
+                startActivity(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public String getActiveNavigationSnapshot() {
+            JSONObject out = new JSONObject();
+            try {
+                boolean active = NavigationTrackingService.hasActiveNavigation(WayoraActivity.this);
+                String routeJson = NavigationTrackingService.readActiveRouteJson(WayoraActivity.this);
+                String progressJson = NavigationTrackingService.readLatestProgress(WayoraActivity.this);
+                out.put("active", active);
+                out.put("routeJson", routeJson != null ? routeJson : "");
+                out.put("progressJson", progressJson != null ? progressJson : "");
+            } catch (Exception ignored) {
+            }
+            return out.toString();
+        }
+
+        @JavascriptInterface
+        public void setDistressForegroundMode(boolean enabled) {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(WayoraActivity.this, NavigationTrackingService.class);
+                intent.setAction(enabled
+                        ? NavigationTrackingService.ACTION_START_DISTRESS
+                        : NavigationTrackingService.ACTION_STOP_DISTRESS);
+                try {
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent);
+                    } else {
+                        startService(intent);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isIgnoringBatteryOptimizations() {
+            return isBatteryOptimizationIgnored();
+        }
+
+        @JavascriptInterface
+        public void requestIgnoreBatteryOptimizations() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isBatteryOptimizationIgnored()) {
+                    try {
+                        Intent intent = new Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + getPackageName())
+                        );
+                        startActivity(intent);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+                openAppSettings();
+            });
+        }
+
+        // Hey Wayora Wake-Word Background Service Bridges
+        @JavascriptInterface
+        public boolean isBackgroundExecutionAllowed() {
+            return WayoraActivity.isBackgroundExecutionAllowed(WayoraActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setAllowBackgroundExecution(boolean allowed) {
+            runOnUiThread(() -> {
+                WayoraActivity.setAllowBackgroundExecutionPref(WayoraActivity.this, allowed);
+                // Preference controls whether services survive after closing the app (onTaskRemoved);
+                // active open/minimized features continue running until closed.
+                updatePictureInPictureParams();
+            });
+        }
+
+        @JavascriptInterface
+        public void setWakeGeminiKey(String apiKey) {
+            WayoraWakeWordService.setGeminiKeyPref(WayoraActivity.this, apiKey);
+        }
+
+        @JavascriptInterface
+        public void startWakeWordService() {
+            runOnUiThread(() -> {
+                List<String> needed = new ArrayList<>();
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.RECORD_AUDIO);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.POST_NOTIFICATIONS);
+                }
+                if (!needed.isEmpty()) {
+                    requestPermissions(needed.toArray(new String[0]), WAKE_WORD_PERMISSION_REQUEST);
+                    return;
+                }
+                dispatchWakeServiceAction(WayoraWakeWordService.ACTION_START);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopWakeWordService() {
+            runOnUiThread(() -> {
+                WayoraWakeWordService.setWakeEnabledPref(WayoraActivity.this, false);
+                Intent intent = new Intent(WayoraActivity.this, WayoraWakeWordService.class)
+                        .setAction(WayoraWakeWordService.ACTION_STOP)
+                        .putExtra("user_disable", true);
+                try {
+                    startService(intent);
+                } catch (RuntimeException ignored) {
+                    stopService(new Intent(WayoraActivity.this, WayoraWakeWordService.class));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseWakeWordService() {
+            runOnUiThread(() -> dispatchWakeServiceAction(WayoraWakeWordService.ACTION_PAUSE));
+        }
+
+        @JavascriptInterface
+        public void resumeWakeWordService() {
+            runOnUiThread(() -> dispatchWakeServiceAction(WayoraWakeWordService.ACTION_RESUME));
+        }
+
+        @JavascriptInterface
+        public boolean isWakeWordRunning() {
+            return !"stopped".equals(WayoraWakeWordService.currentState);
+        }
+
+        @JavascriptInterface
+        public void prepareWebMediaCapture(boolean active) {
+            runOnUiThread(() -> {
+                if (active) {
+                    pauseConflictingMicClientsForWeb();
+                } else {
+                    restoreMicClientsAfterWeb();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean canDrawOverlays() {
+            return canDrawOverlaysSync();
+        }
+
+        @JavascriptInterface
+        public void requestOverlayPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !canDrawOverlaysSync()) {
+                    try {
+                        Intent intent = new Intent(
+                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName())
+                        );
+                        startActivity(intent);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+                openAppSettings();
+            });
+        }
+    }
+
+    private boolean canDrawOverlaysSync() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || android.provider.Settings.canDrawOverlays(this);
+    }
+
+    private void dispatchWakeServiceAction(String action) {
+        Intent intent = new Intent(this, WayoraWakeWordService.class).setAction(action);
+        try {
+            if (WayoraWakeWordService.ACTION_START.equals(action) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isBatteryOptimizationIgnored() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
     }
 
     private void queueNavigationStart(String routeJson) {
@@ -559,8 +1670,10 @@ public final class WayoraActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(start);
             else startService(start);
             navigationTrackingStarted = true;
+            updatePictureInPictureParams();
         } catch (RuntimeException failure) {
             navigationTrackingStarted = false;
+            updatePictureInPictureParams();
             Log.e(TAG, "Could not start background navigation tracking.", failure);
             Toast.makeText(this, "Background directions could not start. Keep WAYORA open and retry.", Toast.LENGTH_LONG).show();
         }
@@ -570,6 +1683,7 @@ public final class WayoraActivity extends Activity {
         pendingNavigationPayload = null;
         if (!navigationTrackingStarted) return;
         navigationTrackingStarted = false;
+        updatePictureInPictureParams();
         Intent stop = new Intent(this, NavigationTrackingService.class)
                 .setAction(NavigationTrackingService.ACTION_STOP);
         try {
@@ -844,15 +1958,66 @@ public final class WayoraActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
-        if (intent == null || intent.getData() == null) return;
-        Uri uri = intent.getData();
-        if ("wayora".equalsIgnoreCase(uri.getScheme())
-                && "auth".equalsIgnoreCase(uri.getHost())
-                && "/callback".equals(uri.getPath())) {
-            pendingOAuthCallback = uri;
+        if (intent == null) return;
+        if (ACTION_STOP_NAVIGATION_FROM_NOTIFICATION.equals(intent.getAction())) {
+            stopNavigationTrackingFromNotification();
+            return;
+        }
+        if (WayoraWakeWordService.ACTION_WAKE_TRIGGERED.equals(intent.getAction())
+                || intent.getBooleanExtra("wayora_wake_triggered", false)) {
+            pendingWakeTranscript = intent.getStringExtra(WayoraWakeWordService.EXTRA_TRANSCRIPT);
+            pendingWakeCommand = intent.getStringExtra(WayoraWakeWordService.EXTRA_COMMAND);
+            deliverPendingWakeTrigger();
+            return;
+        }
+        if (intent.getData() == null) return;
+        Uri incoming = intent.getData();
+        if ("https".equalsIgnoreCase(incoming.getScheme())
+                && APP_HOST.equalsIgnoreCase(incoming.getHost())
+                && "/track".equals(incoming.getPath())) {
+            String trackUrl = "https://" + APP_HOST + "/track"
+                    + (incoming.getEncodedQuery() == null ? "" : "?" + incoming.getEncodedQuery());
+            if (webView != null) webView.loadUrl(trackUrl);
+            else pendingTrackUrl = trackUrl;
+            return;
+        }
+        Uri callback = normalizeOAuthCallback(intent.getData());
+        if (callback != null) {
+            pendingOAuthCallback = callback;
             callbackAttempts = 0;
             deliverPendingOAuthCallback();
         }
+    }
+
+    private Uri normalizeOAuthCallback(Uri uri) {
+        if (uri == null || !"wayora".equalsIgnoreCase(uri.getScheme())) return null;
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+        while (path.length() > 1 && path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+
+        boolean standard = "auth".equals(host)
+                && ("/callback".equals(path) || "/auth/callback".equals(path));
+        boolean browserNormalized = host.isEmpty()
+                && ("/auth/callback".equals(path) || "/callback".equals(path));
+        boolean shortHost = "callback".equals(host) && (path.isEmpty() || "/".equals(path));
+        boolean oauthResult = uri.getQueryParameter("code") != null
+                || uri.getQueryParameter("error") != null
+                || uri.getQueryParameter("error_description") != null;
+        if (!standard && !browserNormalized && !shortHost && !oauthResult) {
+            // Deliberately log only the URI shape. OAuth codes and tokens must never enter logs.
+            Log.w(TAG, "Ignored non-callback WAYORA link: host=" + host + ", path=" + path);
+            return null;
+        }
+        Log.i(TAG, "Accepted Google sign-in return link and normalized it for WAYORA.");
+        return new Uri.Builder()
+                .scheme("wayora")
+                .authority("auth")
+                .path("/callback")
+                .encodedQuery(uri.getEncodedQuery())
+                .encodedFragment(uri.getEncodedFragment())
+                .build();
     }
 
     private void deliverPendingOAuthCallback() {
@@ -872,11 +2037,184 @@ public final class WayoraActivity extends Activity {
     }
 
     private void handleOAuthCallback(Uri uri) {
-        if ("wayora".equalsIgnoreCase(uri.getScheme())) {
-            pendingOAuthCallback = uri;
+        Uri callback = normalizeOAuthCallback(uri);
+        if (callback != null) {
+            pendingOAuthCallback = callback;
             callbackAttempts = 0;
             deliverPendingOAuthCallback();
         }
+    }
+
+    private void startNativeGoogleSignInFlow() {
+        if (nativeGoogleSignInInFlight) return;
+        if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) {
+            deliverNativeGoogleError("Google sign-in is not configured for this build.");
+            return;
+        }
+
+        final String rawNonce;
+        final String hashedNonce;
+        try {
+            rawNonce = createGoogleNonce();
+            hashedNonce = hashGoogleNonce(rawNonce);
+        } catch (Exception failure) {
+            deliverNativeGoogleError("Could not prepare secure Google sign-in.");
+            return;
+        }
+
+        nativeGoogleSignInInFlight = true;
+        try {
+            GetSignInWithGoogleOption googleOption =
+                    new GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+                            .setNonce(hashedNonce)
+                            .build();
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                    .addCredentialOption(googleOption)
+                    .build();
+            CredentialManager manager = CredentialManager.create(this);
+            nativeGoogleCancellation = new CancellationSignal();
+            manager.getCredentialAsync(
+                    this,
+                    request,
+                    nativeGoogleCancellation,
+                    ContextCompat.getMainExecutor(this),
+                    new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                        @Override
+                        public void onResult(GetCredentialResponse result) {
+                            nativeGoogleSignInInFlight = false;
+                            nativeGoogleCancellation = null;
+                            Credential credential = result.getCredential();
+                            if (!(credential instanceof CustomCredential)
+                                    || !GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                                            .equals(((CustomCredential) credential).getType())) {
+                                deliverNativeGoogleError("Google did not return a valid sign-in credential.");
+                                return;
+                            }
+                            try {
+                                GoogleIdTokenCredential googleCredential =
+                                        GoogleIdTokenCredential.createFrom(
+                                                ((CustomCredential) credential).getData());
+                                deliverNativeGoogleToken(googleCredential.getIdToken(), rawNonce);
+                            } catch (RuntimeException invalidCredential) {
+                                deliverNativeGoogleError("Google returned an unreadable sign-in credential.");
+                            }
+                        }
+
+                        @Override
+                        public void onError(GetCredentialException error) {
+                            nativeGoogleSignInInFlight = false;
+                            nativeGoogleCancellation = null;
+                            if (error instanceof GetCredentialCancellationException) {
+                                deliverNativeGoogleError("Google sign-in was cancelled.");
+                            } else {
+                                deliverNativeGoogleError("Google sign-in could not be completed. Please try again.");
+                            }
+                        }
+                    });
+        } catch (RuntimeException failure) {
+            nativeGoogleSignInInFlight = false;
+            nativeGoogleCancellation = null;
+            deliverNativeGoogleError("Google sign-in could not be started on this device.");
+        }
+    }
+
+    private String createGoogleNonce() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.encodeToString(
+                bytes, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    private String hashGoogleNonce(String nonce) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(nonce.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder(digest.length * 2);
+        for (byte value : digest) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        return hex.toString();
+    }
+
+    private void deliverNativeGoogleToken(String token, String nonce) {
+        pendingNativeGoogleToken = token;
+        pendingNativeGoogleNonce = nonce;
+        pendingNativeGoogleError = null;
+        nativeGoogleDeliveryAttempts = 0;
+        deliverPendingNativeGoogleResult();
+    }
+
+    private void deliverNativeGoogleError(String error) {
+        pendingNativeGoogleToken = null;
+        pendingNativeGoogleNonce = null;
+        pendingNativeGoogleError = error;
+        nativeGoogleDeliveryAttempts = 0;
+        deliverPendingNativeGoogleResult();
+    }
+
+    private void deliverPendingNativeGoogleResult() {
+        if (!pageReady || webView == null) return;
+        final String script;
+        if (pendingNativeGoogleError != null) {
+            script = "(function(){if(typeof window.WAYORA_NATIVE_GOOGLE_ERROR==='function'){window.WAYORA_NATIVE_GOOGLE_ERROR("
+                    + JSONObject.quote(pendingNativeGoogleError)
+                    + ");return true;}return false;})()";
+        } else if (pendingNativeGoogleToken != null && pendingNativeGoogleNonce != null) {
+            script = "(function(){if(typeof window.WAYORA_COMPLETE_NATIVE_GOOGLE==='function'){window.WAYORA_COMPLETE_NATIVE_GOOGLE("
+                    + JSONObject.quote(pendingNativeGoogleToken) + ","
+                    + JSONObject.quote(pendingNativeGoogleNonce)
+                    + ");return true;}return false;})()";
+        } else {
+            return;
+        }
+
+        webView.evaluateJavascript(script, result -> {
+            if ("true".equals(result)) {
+                clearPendingNativeGoogleResult();
+            } else if (++nativeGoogleDeliveryAttempts < 40) {
+                mainHandler.postDelayed(this::deliverPendingNativeGoogleResult, 250);
+            } else {
+                clearPendingNativeGoogleResult();
+                Toast.makeText(this, "WAYORA could not finish Google sign-in.", Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void clearPendingNativeGoogleResult() {
+        pendingNativeGoogleToken = null;
+        pendingNativeGoogleNonce = null;
+        pendingNativeGoogleError = null;
+        nativeGoogleDeliveryAttempts = 0;
+    }
+
+    private void stopNavigationTrackingFromNotification() {
+        pendingNavigationPayload = null;
+        navigationTrackingStarted = false;
+        updatePictureInPictureParams();
+        pendingNativeNavigationStop = true;
+        navigationStopAttempts = 0;
+        Intent stop = new Intent(this, NavigationTrackingService.class)
+                .setAction(NavigationTrackingService.ACTION_STOP);
+        try {
+            startService(stop);
+        } catch (RuntimeException failure) {
+            stopService(new Intent(this, NavigationTrackingService.class));
+        }
+        deliverPendingNativeNavigationStop();
+    }
+
+    private void deliverPendingNativeNavigationStop() {
+        if (!pendingNativeNavigationStop || !pageReady || webView == null) return;
+        webView.evaluateJavascript(
+                "(function(){if(typeof window.WAYORA_STOP_NAVIGATION_FROM_NATIVE==='function'){"
+                        + "window.WAYORA_STOP_NAVIGATION_FROM_NATIVE();return true;}return false;})()",
+                result -> {
+                    if ("true".equals(result)) {
+                        pendingNativeNavigationStop = false;
+                    } else if (++navigationStopAttempts < 40) {
+                        mainHandler.postDelayed(this::deliverPendingNativeNavigationStop, 250);
+                    } else {
+                        Log.w(TAG, "The app screen did not become ready to close live directions.");
+                    }
+                }
+        );
     }
 
     @Override
@@ -888,16 +2226,71 @@ public final class WayoraActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
+        handleBackGesture();
+    }
+
+    private void handleBackGesture() {
+        if (webView == null || !pageReady) {
+            finishOrMinimizeOnBack();
+            return;
         }
+        webView.evaluateJavascript(
+                "(function(){try{if(typeof window.WAYORA_HANDLE_ANDROID_BACK==='function'){return Boolean(window.WAYORA_HANDLE_ANDROID_BACK());}}catch(e){}return false;})()",
+                res -> runOnUiThread(() -> {
+                    if ("true".equals(res)) return;
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        finishOrMinimizeOnBack();
+                    }
+                })
+        );
+    }
+
+    private void finishOrMinimizeOnBack() {
+        long now = SystemClock.elapsedRealtime();
+        if (navigationTrackingStarted || WayoraWakeWordService.isWakeEnabledPref(this)) {
+            // Keep active tracking / Hey Wayora alive while minimized; background-after-close
+            // preference is enforced when the user closes/swipes away the app (onTaskRemoved).
+            moveTaskToBack(true);
+            return;
+        }
+        if (now - lastBackToastAt < 2000L) {
+            moveTaskToBack(true);
+        } else {
+            lastBackToastAt = now;
+            Toast.makeText(this, "Press back again to minimize WAYORA.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    public static boolean isBackgroundExecutionAllowed(android.content.Context context) {
+        return context.getSharedPreferences(APP_PREFS, MODE_PRIVATE).getBoolean(PREF_ALLOW_BG, true);
+    }
+
+    public static void setAllowBackgroundExecutionPref(android.content.Context context, boolean allowed) {
+        context.getSharedPreferences(APP_PREFS, MODE_PRIVATE).edit().putBoolean(PREF_ALLOW_BG, allowed).apply();
     }
 
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        if (!isChangingConfigurations() && isFinishing() && !isBackgroundExecutionAllowed(this)) {
+            dispatchWakeServiceAction(WayoraWakeWordService.ACTION_STOP);
+            stopNavigationTrackingFromApp();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            try { getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback); } catch (Exception ignored) {}
+            backInvokedCallback = null;
+        }
+        if (wakeReceiverRegistered) {
+            try { unregisterReceiver(wakeWordReceiver); } catch (Exception ignored) {}
+            wakeReceiverRegistered = false;
+        }
+        if (vaultManager != null) vaultManager.unregisterConnectivityMonitor();
+        if (acousticClassifier != null) acousticClassifier.stop();
+        if (roadSensorManager != null) roadSensorManager.stopRideMonitoring();
+        if (nativeGoogleCancellation != null) nativeGoogleCancellation.cancel();
+        clearPendingNativeGoogleResult();
         for (Integer id : new ArrayList<>(activeNativeLocations.keySet())) stopNativeLocation(id);
         for (Integer id : new ArrayList<>(activeNativeAudio.keySet())) stopNativeMicrophone(id);
         if (pendingFileCallback != null) pendingFileCallback.onReceiveValue(null);

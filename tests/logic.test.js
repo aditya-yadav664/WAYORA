@@ -1340,3 +1340,392 @@ test("multi-factor 100-point scoring incorporates open Metro/BMTC transport, CCT
   assert.equal(evResult.communityAdjustment, 2);
   assert.equal(lateResult.communityAdjustment, -4);
 });
+
+test("Phase 1: environmental weather passing-time lookup, low-lying elevation screening, deduplication & route penalty", async () => {
+  const {
+    evaluateWeatherAtTime,
+    detectLowLyingScreeningZones,
+    matchHazardsToRoute,
+  } = await import("../src/explore/environmentalHazards.js");
+
+  const passMs = Date.parse("2026-12-09T21:20:00+05:30");
+  const wx = evaluateWeatherAtTime(
+    {
+      time: ["2026-12-09T20:00", "2026-12-09T21:00", "2026-12-09T22:00"],
+      precipitation: [0.0, 5.4, 1.2],
+      precipitation_probability: [10, 82, 40],
+      weather_code: [1, 63, 51],
+    },
+    passMs,
+  );
+  assert.equal(wx.precipitationMm, 5.4);
+  assert.equal(wx.precipProbPct, 82);
+  assert.equal(wx.condition, "Rain");
+
+  const dipZones = detectLowLyingScreeningZones(
+    [
+      [77.64, 12.978],
+      [77.642, 12.979],
+      [77.644, 12.98],
+    ],
+    [912, 905, 913],
+    [{ precipitationMm: 0 }, wx, { precipitationMm: 0 }],
+  );
+  assert.equal(dipZones.length, 1);
+  assert.equal(dipZones[0].wetRisk, "elevated");
+  assert.match(dipZones[0].disclaimer, /not proof of flooding/i);
+
+  const route = {
+    mode: "motorcycle",
+    km: 1.0,
+    distance: 1000,
+    time: 600,
+    line: {
+      coordinates: [
+        [77.64, 12.978],
+        [77.642, 12.979],
+        [77.644, 12.98],
+      ],
+    },
+    steps: [
+      { distance: 1000, time: 600, road_class: "primary", instruction: { type: "Continue" } },
+    ],
+  };
+
+  // Same cluster_id appears twice + 1 expired report — only 1 active cluster penalty should apply
+  const hazardMatch = matchHazardsToRoute({
+    route,
+    mode: "motorcycle",
+    weatherEval: { floodScreeningZones: dipZones, worstWeather: wx },
+    observations: [
+      {
+        id: "h1",
+        cluster_id: "c-flood-1",
+        hazard_type: "waterlogging",
+        latitude: 12.979,
+        longitude: 77.642,
+        severity: "severe",
+        confidence_score: 0.9,
+        verification_status: "verified",
+        affected_modes: ["walk", "scooter", "car"],
+        observed_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+      },
+      {
+        id: "h1-dup",
+        cluster_id: "c-flood-1",
+        hazard_type: "waterlogging",
+        latitude: 12.97905,
+        longitude: 77.64205,
+        severity: "high",
+        confidence_score: 0.6,
+        verification_status: "corroborated",
+        affected_modes: ["walk", "scooter", "car"],
+        observed_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+      },
+      {
+        id: "h-expired",
+        hazard_type: "pothole",
+        latitude: 12.978,
+        longitude: 77.64,
+        severity: "severe",
+        confidence_score: 1,
+        verification_status: "verified",
+        observed_at: new Date(Date.now() - 86400000).toISOString(),
+        expires_at: new Date(Date.now() - 1000).toISOString(),
+      },
+    ],
+  });
+
+  assert.equal(hazardMatch.matchedHazards.length, 1);
+  assert.equal(hazardMatch.hasSevereVerifiedExclusion, true);
+  assert.ok(hazardMatch.hazardPenalty >= 10);
+  assert.ok(hazardMatch.explanations.some((e) => /Waterlogging/i.test(e)));
+});
+
+test("Phase 2: SafeTrack resilience, Guardian live vs confirmed vs offline state, encrypted vault & missed-update threshold", async () => {
+  const {
+    evaluateGuardianConnectionState,
+    encryptVaultPayload,
+    decryptVaultPayload,
+    recordIncidentEvent,
+    listVaultTimelineEntries,
+    exportVaultEvidenceBundle,
+    getOfflineQueueCount,
+    clearLocalVaultEntries,
+  } = await import("../src/explore/incidentVault.js");
+  const { shouldTriggerMissedUpdateAlert } = await import("../src/explore/safetyAlerts.js");
+
+  const origStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+
+  try {
+    clearLocalVaultEntries();
+    const now = Date.now();
+
+    assert.equal(
+      evaluateGuardianConnectionState({ updatedAt: now - 10_000, accuracyM: 12 }, now, 5).statusKind,
+      "live",
+    );
+    const staleConfirmed = evaluateGuardianConnectionState(
+      { updatedAt: now - 120_000, accuracyM: 28, connectionState: "offline", pendingQueueCount: 4 },
+      now,
+      5,
+    );
+    assert.equal(staleConfirmed.statusKind, "offline");
+    assert.equal(staleConfirmed.isOutdated, true);
+    assert.equal(staleConfirmed.accuracyLabel, "±28 m");
+    assert.match(staleConfirmed.syncLabel, /4 queued/);
+
+    const missed = evaluateGuardianConnectionState({ updatedAt: now - 420_000 }, now, 5);
+    assert.equal(missed.statusKind, "missed");
+
+    const missedAlert = shouldTriggerMissedUpdateAlert(
+      now - 420_000,
+      { enabled: true, guardianEmail: "mom@example.com", missedUpdateThresholdMin: 5 },
+      0,
+      now,
+    );
+    assert.equal(missedAlert.trigger, true);
+    assert.equal(missedAlert.missedMinutes, 7);
+
+    // Client-side AES-256-GCM encryption round-trip
+    const cipherToken = await encryptVaultPayload({ secretNote: "Gate B checkpoint", lat: 12.985 });
+    const plainBack = await decryptVaultPayload(cipherToken);
+    assert.equal(plainBack.secretNote, "Gate B checkpoint");
+
+    // Offline incident recording + deduplicated queue + bundle export
+    await recordIncidentEvent({
+      journeyId: "j-test-01",
+      eventType: "user_incident",
+      latitude: 12.978,
+      longitude: 77.641,
+      accuracyM: 16,
+      summaryPublic: "Streetlight outage near underpass",
+      sensitiveDetails: { landmark: "Near 100 Ft Rd junction" },
+      retentionDays: 14,
+    });
+    assert.equal(getOfflineQueueCount(), 1);
+    const list = await listVaultTimelineEntries("j-test-01");
+    assert.equal(list.length, 1);
+    const bundle = await exportVaultEvidenceBundle("j-test-01");
+    assert.equal(bundle.entries[0].details.landmark, "Near 100 Ft Rd junction");
+  } finally {
+    clearLocalVaultEntries();
+    if (origStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = origStorage;
+  }
+});
+
+test("Phase 3: vehicle registration candidate OCR parser and extended diversion/destination progress monitoring", async () => {
+  const {
+    extractRegistrationCandidate,
+    evaluateVehicleRouteMonitoring,
+  } = await import("../src/explore/vehicleVerification.js");
+
+  assert.equal(
+    extractRegistrationCandidate("KARNATAKA STATE\nKA 03 AB 4567\nTAXI"),
+    "KA 03 AB 4567",
+  );
+  assert.equal(
+    extractRegistrationCandidate("22 BH 1234 AA"),
+    "22 BH 1234 AA",
+  );
+  assert.equal(extractRegistrationCandidate("blurry image no text"), "");
+
+  // Diversion near documented road excavation while still making progress to destination
+  const diversion = evaluateVehicleRouteMonitoring({
+    currentCoords: [77.644, 12.980],
+    destinationCoords: [77.660, 12.986],
+    offRouteMetres: 610,
+    deviationDurationSec: 45,
+    thresholdMeters: 500,
+    prevDestDistM: 2100,
+    activeHazards: [
+      { hazard_type: "road_excavation", longitude: 77.643, latitude: 12.979 },
+    ],
+  });
+  assert.equal(diversion.status, "diversion_suspected");
+  assert.equal(diversion.nearClosureOrDiversion, true);
+  assert.equal(diversion.alertGuardian, false);
+
+  // Sustained deviation moving away from destination triggers meaningful deviation + Guardian alert
+  const straying = evaluateVehicleRouteMonitoring({
+    currentCoords: [77.610, 12.960],
+    destinationCoords: [77.660, 12.986],
+    offRouteMetres: 720,
+    deviationDurationSec: 65,
+    thresholdMeters: 500,
+    prevDestDistM: 4200,
+    activeHazards: [],
+  });
+  assert.equal(straying.status, "meaningful_deviation");
+  assert.equal(straying.progressingTowardDest, false);
+  assert.equal(straying.alertGuardian, true);
+});
+
+test("Phase 4: acoustic street intelligence, time-window matching, reliability filtering & model validation metrics", async () => {
+  const {
+    resolveAcousticTimeWindow,
+    classifyActivityVisualBand,
+    buildSegmentKey,
+    evaluateAcousticRouteSupport,
+    evaluateClassifierValidationMetrics,
+  } = await import("../src/explore/acousticIntelligence.js");
+
+  assert.equal(resolveAcousticTimeWindow(Date.parse("2026-12-09T19:00:00+05:30")), "evening");
+  assert.equal(resolveAcousticTimeWindow(Date.parse("2026-12-09T21:45:00+05:30")), "late_evening");
+  assert.equal(resolveAcousticTimeWindow(Date.parse("2026-12-09T23:55:00+05:30")), "night");
+  assert.equal(resolveAcousticTimeWindow(Date.parse("2026-12-09T04:45:00+05:30")), "early_morning");
+
+  // Single low-confidence frame must remain 'insufficient'
+  assert.equal(
+    classifyActivityVisualBand({ observation_count: 1, confidence: 0.42, sound_level_band: "loud" }),
+    "insufficient",
+  );
+  assert.equal(
+    classifyActivityVisualBand({ observation_count: 4, contributing_sessions: 3, confidence: 0.78, sound_level_band: "moderate" }),
+    "moderate",
+  );
+
+  const routeCoords = [
+    [77.638, 12.978],
+    [77.641, 12.980],
+    [77.644, 12.982],
+  ];
+  const seg1 = buildSegmentKey(77.641, 12.980);
+  const startLateEvening = Date.parse("2026-12-09T21:15:00+05:30");
+  const support = evaluateAcousticRouteSupport({
+    route: { time: 600, line: { coordinates: routeCoords } },
+    startMs: startLateEvening,
+    observations: [
+      {
+        segment_id: seg1,
+        time_window: "late_evening",
+        sound_category: "moderate_traffic",
+        sound_level_band: "moderate",
+        confidence: 0.74,
+        observation_count: 4,
+        contributing_sessions: 3,
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+      },
+      {
+        segment_id: buildSegmentKey(77.644, 12.982),
+        time_window: "late_evening",
+        sound_category: "quiet_ambient",
+        sound_level_band: "quiet",
+        confidence: 0.85,
+        observation_count: 3,
+        contributing_sessions: 2,
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+      },
+    ],
+  });
+  assert.equal(support.evaluatedSegments, 2);
+  assert.equal(support.scoreDelta, 1); // supportive & bounded (never lets quiet penalize or noise dominate)
+
+  const validation = evaluateClassifierValidationMetrics([
+    { expected: "quiet_ambient", predicted: "quiet_ambient", confidence: 0.82 },
+    { expected: "quiet_ambient", predicted: "quiet_ambient", confidence: 0.79 },
+    { expected: "moderate_traffic", predicted: "moderate_traffic", confidence: 0.71 },
+    { expected: "heavy_traffic", predicted: "heavy_traffic", confidence: 0.76 },
+    { expected: "construction_activity", predicted: "construction_activity", confidence: 0.74 },
+  ]);
+  assert.equal(validation.accuracy, 1);
+  assert.equal(validation.falsePositiveRate, 0);
+  assert.equal(validation.stabilityPct, 100);
+});
+
+test("Phase 5: two-wheeler road condition detector filters phone handling and requires independent multi-journey corroboration", async () => {
+  const {
+    evaluateRoadSensorCandidate,
+    corroborateRoadCandidates,
+    matchRoadAnomaliesToRoute,
+  } = await import("../src/explore/roadConditions.js");
+  const { computeUnifiedIntelligenceAdjustment } = await import("../src/explore/intelligence.js");
+
+  // High gyro angular velocity filters out phone pickup/handling even with large accel delta
+  assert.equal(
+    evaluateRoadSensorCandidate({ deltaG: 1.9, gyroRadS: 2.3 }).reason,
+    "phone_handling_filtered",
+  );
+  assert.equal(
+    evaluateRoadSensorCandidate({ deltaG: 1.7, gyroRadS: 0.3 }).type,
+    "pothole",
+  );
+  assert.equal(
+    evaluateRoadSensorCandidate({ deltaG: 0.55, gyroRadS: 0.2, sustainedCount: 10 }).type,
+    "rough_road",
+  );
+
+  // Single vibration remains 'candidate'; only >=2 distinct journeys promotes to 'corroborated'
+  const grouped = corroborateRoadCandidates([
+    { lat: 12.9781, lon: 77.6412, type: "pothole", peakG: 1.7, journeyId: "rider-1" },
+    { lat: 12.97811, lon: 77.64121, type: "pothole", peakG: 1.8, journeyId: "rider-1" },
+    { lat: 12.9820, lon: 77.6450, type: "rough_road", peakG: 0.7, journeyId: "rider-1" },
+    { lat: 12.98201, lon: 77.64501, type: "rough_road", peakG: 0.8, journeyId: "rider-2" },
+  ]);
+  const potholeSeg = grouped.find((g) => g.anomaly_type === "pothole");
+  const roughSeg = grouped.find((g) => g.anomaly_type === "rough_road");
+  assert.equal(potholeSeg.status, "candidate");
+  assert.equal(roughSeg.status, "corroborated");
+
+  const route = { line: { coordinates: [[77.641, 12.978], [77.645, 12.982]] } };
+  const matched = matchRoadAnomaliesToRoute(route, grouped);
+  assert.equal(matched.matchedAnomalies.length, 1);
+  assert.equal(matched.matchedAnomalies[0].anomaly_type, "rough_road");
+
+  const unified = computeUnifiedIntelligenceAdjustment({
+    roadAnomalyResult: matched,
+    mode: "motorcycle",
+  });
+  assert.ok(unified.delta < 0);
+  assert.ok(unified.explanations.some((e) => /road-condition/i.test(e)));
+});
+
+test("Phase 6: Co-Ride short-lived invite hash, QR matrix & strict peer destination/location redaction", async () => {
+  const {
+    hashInviteToken,
+    generateShortInviteToken,
+    redactMemberForViewer,
+    buildInviteQrMatrix,
+  } = await import("../src/explore/coRide.js");
+
+  const code = generateShortInviteToken();
+  assert.equal(code.length, 6);
+  const hashA = await hashInviteToken(code);
+  const hashB = await hashInviteToken(code);
+  assert.equal(hashA, hashB);
+  assert.ok(hashA.length >= 6);
+
+  const memberWithoutConsent = {
+    id: "m1",
+    user_id: "user-a",
+    display_name: "Ananya",
+    arrival_status: "en_route",
+    destination_label: "HSR Layout Sector 2",
+    individual_journey_id: "ws-secret-123",
+    share_destination_with_peers: false,
+    share_live_location_with_peers: false,
+  };
+
+  // Peer must NEVER see destination or journey ID without explicit consent
+  const peerView = redactMemberForViewer(memberWithoutConsent, "user-b");
+  assert.equal(peerView.destinationLabel, "Private destination (hidden)");
+  assert.equal(peerView.sharedJourneyId, null);
+
+  // Self ALWAYS retains own destination and journey ID
+  const selfView = redactMemberForViewer(memberWithoutConsent, "user-a");
+  assert.equal(selfView.destinationLabel, "HSR Layout Sector 2");
+  assert.equal(selfView.sharedJourneyId, "ws-secret-123");
+
+  const matrix = buildInviteQrMatrix("https://wayora.ai.studio/safety?coride=1&code=ABC123");
+  assert.equal(matrix.length, 21);
+  assert.equal(matrix[0].length, 21);
+});

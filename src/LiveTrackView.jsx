@@ -5,9 +5,12 @@ import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 import {
   ArrowUpRight,
+  Camera,
   LocateFixed,
   Radio,
   ShieldCheck,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { DateTime } from "luxon";
 import { useViewport } from "./useViewport";
@@ -15,8 +18,13 @@ import { MobileBottomSheet } from "./MobileBottomSheet";
 import { mapStyle } from "./explore/style";
 import {
   getOrCreateSafetySessionId,
+  subscribeDistressWebRtcViewer,
   subscribeLiveTrack,
 } from "./explore/liveTracking";
+import {
+  EVENT_TYPE_LABELS,
+  evaluateGuardianConnectionState,
+} from "./explore/incidentVault";
 import "./live-track.css";
 
 export function LiveTrackView() {
@@ -55,6 +63,48 @@ export function LiveTrackView() {
   const mapRef = useRef(null);
   const markerRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
+  const [distressStream, setDistressStream] = useState(null);
+  const [relayFrame, setRelayFrame] = useState(null);
+  const [distressStatus, setDistressStatus] = useState("idle"); // idle | connecting | streaming | relay | ended
+  const [distressMuted, setDistressMuted] = useState(false);
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
+  const distressVideoRef = useRef(null);
+  const distressMutedRef = useRef(false);
+  distressMutedRef.current = distressMuted;
+
+  useEffect(() => {
+    const unsubRtc = subscribeDistressWebRtcViewer(
+      sid,
+      (stream) => setDistressStream(stream),
+      (st) => setDistressStatus(st),
+      (frame) => setRelayFrame(frame),
+      (audioDataUrl) => {
+        if (distressMutedRef.current || !audioDataUrl) return;
+        try {
+          const a = new Audio(audioDataUrl);
+          a.play()
+            .then(() => setAudioAutoplayBlocked(false))
+            .catch(() => setAudioAutoplayBlocked(true));
+        } catch {
+          setAudioAutoplayBlocked(true);
+        }
+      },
+    );
+    return unsubRtc;
+  }, [sid]);
+
+  useEffect(() => {
+    if (distressStream || relayFrame || distressStatus === "streaming" || distressStatus === "relay") {
+      setSheetSnap((s) => (s === "peek" ? "half" : s));
+    }
+  }, [distressStream, relayFrame, distressStatus]);
+
+  useEffect(() => {
+    if (distressVideoRef.current) {
+      distressVideoRef.current.srcObject = distressStream || null;
+      if (distressStream) distressVideoRef.current.play().catch(() => {});
+    }
+  }, [distressStream]);
 
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 1000);
@@ -185,10 +235,9 @@ export function LiveTrackView() {
   }, [mapReady, snapshot, followCam]);
 
   const hasCoords = Array.isArray(snapshot.coords) && snapshot.coords.length >= 2;
-  const secsAgo = snapshot.updatedAt
-    ? Math.max(0, Math.round((nowTick - snapshot.updatedAt) / 1000))
-    : null;
-  const isWaitingForGps = !hasCoords || secsAgo === null || secsAgo > 200;
+  const connEval = evaluateGuardianConnectionState(snapshot, nowTick, 5);
+  const secsAgo = connEval.ageSec;
+  const isWaitingForGps = connEval.statusKind !== "live";
   const ageText =
     secsAgo === null
       ? "Waiting…"
@@ -205,15 +254,27 @@ export function LiveTrackView() {
   const statusPillJsx = (
     <span
       className={`lt-status-pill ${
-        isWaitingForGps ? "waiting" : isDeviated ? "alert" : "ok"
+        connEval.statusKind === "offline" || connEval.statusKind === "missed"
+          ? "alert"
+          : isWaitingForGps
+            ? "waiting"
+            : isDeviated
+              ? "alert"
+              : "ok"
       }`}
     >
       <Radio size={13} />
-      {isWaitingForGps
-        ? "WAITING FOR LIVE GPS"
-        : isDeviated
-          ? "ROUTE DEVIATION LIVE"
-          : "LIVE STREAM ACTIVE"}
+      {connEval.statusKind === "offline"
+        ? "CONNECTION UNAVAILABLE"
+        : connEval.statusKind === "missed"
+          ? "LAST CONFIRMED (SIGNAL GAP)"
+          : connEval.statusKind === "confirmed"
+            ? "LAST CONFIRMED POSITION"
+            : isWaitingForGps
+              ? "WAITING FOR LIVE GPS"
+              : isDeviated
+                ? "ROUTE DEVIATION LIVE"
+                : "LIVE GPS ACTIVE"}
     </span>
   );
 
@@ -227,7 +288,7 @@ export function LiveTrackView() {
         <span>Limit {snapshot.thresholdMeters} m</span>
       </div>
       <div>
-        <small>LAST GPS UPDATE</small>
+        <small>{connEval.isOutdated ? "LAST CONFIRMED UPDATE" : "LIVE GPS UPDATE"}</small>
         <strong>{ageText}</strong>
         <span>
           {snapshot.updatedAt
@@ -235,19 +296,78 @@ export function LiveTrackView() {
                 .setZone("Asia/Kolkata")
                 .toFormat("h:mm:ss a")
             : "Start Explore navigation"}
+          {" · "}{connEval.accuracyLabel}
         </span>
       </div>
       <div>
-        <small>LIVE COORDINATES</small>
-        <strong className="lt-coords">
+        <small>SYNC &amp; CONNECTION</small>
+        <strong>{connEval.syncLabel}</strong>
+        <span>
           {hasCoords
-            ? `${snapshot.coords[1].toFixed(5)}, ${snapshot.coords[0].toFixed(5)}`
+            ? `${snapshot.coords[1].toFixed(4)}, ${snapshot.coords[0].toFixed(4)}`
             : "No GPS fix yet"}
-        </strong>
-        <span>{snapshot.trail?.length || 0} track points</span>
+        </span>
       </div>
     </div>
   );
+
+  const distressPanelJsx =
+    distressStatus === "streaming" || distressStatus === "relay" || distressStatus === "connecting" || distressStream || relayFrame ? (
+      <div
+        style={{
+          margin: "8px 0 10px",
+          padding: 10,
+          borderRadius: 12,
+          background: "rgba(38, 12, 16, 0.85)",
+          border: "1px solid rgba(239, 68, 68, 0.55)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+          <strong style={{ fontSize: 12, color: "#fecaca", display: "flex", alignItems: "center", gap: 6 }}>
+            <Camera size={13} color="#ef4444" />
+            {distressStatus === "streaming"
+              ? "LIVE DISTRESS VIDEO & MIC FEED"
+              : distressStatus === "relay" || relayFrame
+                ? "LIVE CELLULAR RELAY (CAM & MIC)"
+                : "Connecting live distress feed…"}
+          </strong>
+          <button
+            type="button"
+            className="lt-btn"
+            style={{ padding: "4px 9px", fontSize: 11 }}
+            onClick={() => {
+              const nextMuted = !distressMuted;
+              setDistressMuted(nextMuted);
+              if (!nextMuted) {
+                setAudioAutoplayBlocked(false);
+                if (distressVideoRef.current) {
+                  distressVideoRef.current.muted = false;
+                  distressVideoRef.current.play().catch(() => {});
+                }
+              }
+            }}
+          >
+            {distressMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            {distressMuted ? "Unmute Audio" : audioAutoplayBlocked ? "Tap to Hear Audio" : "Mute Audio"}
+          </button>
+        </div>
+        {distressStream ? (
+          <video
+            ref={distressVideoRef}
+            autoPlay
+            playsInline
+            muted={distressMuted}
+            style={{ width: "100%", maxHeight: 200, borderRadius: 8, background: "#050a0c", objectFit: "cover" }}
+          />
+        ) : relayFrame ? (
+          <img
+            src={relayFrame}
+            alt="Traveler live distress camera feed"
+            style={{ width: "100%", maxHeight: 200, borderRadius: 8, background: "#050a0c", objectFit: "cover", display: "block" }}
+          />
+        ) : null}
+      </div>
+    ) : null;
 
   const actionsJsx = (
     <div className="lt-actions">
@@ -287,17 +407,34 @@ export function LiveTrackView() {
             <small className="lt-sid">Session {sid}</small>
           </div>
 
-          <h1>{snapshot.travelerName} — Live Location Feed</h1>
+          <h1>{snapshot.travelerName} — {connEval.isOutdated ? "Last Confirmed Feed" : "Live Location Feed"}</h1>
           <p className="lt-dest">
             Heading toward <strong>{snapshot.destinationLabel}</strong>
             {hasCoords && isWaitingForGps && (
               <span className="lt-reconnect-note">
                 {" "}
-                · Showing last known spot — tracking resumes automatically when GPS reconnects.
+                · {connEval.statusLabel} (never extrapolated as live GPS).
               </span>
             )}
           </p>
+          {snapshot.vehicleInfo?.plate && (
+            <p className="lt-dest" style={{ color: "#c5f36a", marginTop: 4 }}>
+              Vehicle noted ({snapshot.vehicleInfo.confirmed ? "User confirmed" : "Pending confirmation"}):{" "}
+              <strong>{snapshot.vehicleInfo.plate}</strong>
+            </p>
+          )}
+          {Array.isArray(snapshot.recentTimeline) && snapshot.recentTimeline.length > 0 && (
+            <div style={{ margin: "6px 0 10px", fontSize: 11.5, color: "#cbd5e1" }}>
+              <strong>Journey Events:</strong>{" "}
+              {snapshot.recentTimeline.slice(0, 3).map((ev, i) => (
+                <span key={i} style={{ marginRight: 10 }}>
+                  • {EVENT_TYPE_LABELS[ev.eventType] || ev.eventType}
+                </span>
+              ))}
+            </div>
+          )}
 
+          {distressPanelJsx}
           {telemetryGridJsx}
           {actionsJsx}
         </section>
@@ -324,6 +461,7 @@ export function LiveTrackView() {
             subtitle={`Heading toward ${snapshot.destinationLabel} · ${ageText}`}
             peekContent={
               <div className="lt-mobile-peek">
+                {distressPanelJsx}
                 <div className="lt-mobile-kpis">
                   <span>
                     Drift:{" "}

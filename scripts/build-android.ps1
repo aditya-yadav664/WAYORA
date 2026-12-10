@@ -52,7 +52,14 @@ try {
   if (-not (Test-Path -LiteralPath $apk)) {
     throw "Gradle finished without producing the expected debug APK."
   }
-  Get-Item -LiteralPath $apk | Select-Object FullName, Length, LastWriteTime
+  $gradleText = Get-Content -LiteralPath (Join-Path $androidRoot "app\build.gradle.kts") -Raw
+  $vName = if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1] } else { "1.0.0" }
+  $vCode = if ($gradleText -match 'versionCode\s*=\s*(\d+)') { $Matches[1] } else { "1" }
+  $stamp = Get-Date -Format "yyyyMMdd-HHmm"
+  $versionedName = "WAYORA-v$vName-b$vCode-$stamp.apk"
+  $versionedApk = Join-Path (Split-Path -Parent $apk) $versionedName
+  Copy-Item -LiteralPath $apk -Destination $versionedApk -Force
+  Get-Item -LiteralPath $apk, $versionedApk | Select-Object FullName, Length, LastWriteTime
 }
 finally {
   Pop-Location

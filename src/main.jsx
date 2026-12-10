@@ -32,11 +32,20 @@ const DemoLanding = React.lazy(() =>
 const AnimatedDemoLanding = React.lazy(() =>
   import("./AnimatedDemoLanding").then((m) => ({ default: m.AnimatedDemoLanding })),
 );
+const RemoteDemoPage = React.lazy(() =>
+  import("./RemoteDemoPage").then((m) => ({ default: m.RemoteDemoPage })),
+);
+import {
+  connectRemoteDemoChannel,
+  DEMO_TRIGGER_EVENT,
+} from "./explore/remoteDemoBridge";
 import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
 } from "./explore/liveTracking";
 import { loadSafetyConfig, saveSafetyConfig } from "./explore/safetyAlerts";
+import { loadFeatureSettings, saveFeatureSettings } from "./explore/featureSettings";
+import { SettingsModal } from "./SettingsModal";
 import { supabase } from "./supabase";
 import "./styles.css";
 import "./mobile-ui.css";
@@ -131,10 +140,58 @@ function App() {
     };
   }, [user?.id]);
 
+  const backStateRef = useRef({});
+  backStateRef.current = {
+    profileEditorOpen,
+    profileOpen,
+    open,
+    modal,
+  };
   useEffect(() => {
-    const onOpenEditor = (event) => openProfileEditor(event.detail || {});
+    window.WAYORA_HANDLE_ANDROID_BACK = () => {
+      const s = backStateRef.current;
+      if (s.profileEditorOpen) {
+        setProfileEditorOpen(false);
+        setEnableSafeTrackAfterSave(false);
+        return true;
+      }
+      if (s.profileOpen) {
+        setProfileOpen(false);
+        return true;
+      }
+      if (s.open) {
+        menu(false);
+        return true;
+      }
+      if (s.modal) {
+        show("");
+        dialog.current?.close?.();
+        return true;
+      }
+      const ev = new CustomEvent("wayora:android-back", { cancelable: true });
+      window.dispatchEvent(ev);
+      if (ev.defaultPrevented) return true;
+      const openPopupClose = document.querySelector(".maplibregl-popup-close-button");
+      if (openPopupClose && typeof openPopupClose.click === "function") {
+        openPopupClose.click();
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.WAYORA_HANDLE_ANDROID_BACK;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onOpenEditor = (event) => openProfileEditor({ tab: "profile", ...(event.detail || {}) });
+    const onOpenSettings = (event) => openProfileEditor({ tab: "profile", ...(event.detail || {}) });
     window.addEventListener("wayora:open-profile-editor", onOpenEditor);
-    return () => window.removeEventListener("wayora:open-profile-editor", onOpenEditor);
+    window.addEventListener("wayora:open-settings", onOpenSettings);
+    return () => {
+      window.removeEventListener("wayora:open-profile-editor", onOpenEditor);
+      window.removeEventListener("wayora:open-settings", onOpenSettings);
+    };
   }, [user?.id, profile]);
 
   useEffect(() => {
@@ -159,6 +216,8 @@ function App() {
       /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(safetyConfig.guardianEmail || "").trim()),
   );
 
+  const [profileSettingsTab, setProfileSettingsTab] = useState("profile");
+
   function openProfileEditor(options = {}) {
     const config = loadSafetyConfig(user?.id || "");
     setSafetyConfig(config);
@@ -170,6 +229,7 @@ function App() {
       guardianEmail: config.guardianEmail || "",
       senderName: config.senderName || "",
     });
+    setProfileSettingsTab(options.tab || (options.focusGuardian ? "safetrack" : "profile"));
     setEnableSafeTrackAfterSave(Boolean(options.enableSafeTrack));
     setProfileFocusGuardian(Boolean(options.focusGuardian));
     setProfileError(options.message || "");
@@ -227,18 +287,21 @@ function App() {
       setSafetyConfig(nextSafety);
       localStorage.setItem("wayora_comm_profile_v1", JSON.stringify(nextProfile));
       if (supabase && user) {
-        await supabase
-          .from("community_profiles")
-          .upsert({
-            user_id: user.id,
-            full_name: nextProfile.fullName,
-            email: nextProfile.email,
-            avatar_url: profileAvatar,
-            gender: nextProfile.gender,
-            commuter_tag: nextProfile.commuterTag,
-            updated_at: new Date().toISOString(),
-          })
-          .catch(() => {});
+        try {
+          await supabase
+            .from("community_profiles")
+            .upsert({
+              user_id: user.id,
+              full_name: nextProfile.fullName,
+              email: nextProfile.email,
+              avatar_url: profileAvatar,
+              gender: nextProfile.gender,
+              commuter_tag: nextProfile.commuterTag,
+              updated_at: new Date().toISOString(),
+            });
+        } catch {
+          /* ignore */
+        }
       }
       setProfileEditorOpen(false);
       setEnableSafeTrackAfterSave(false);
@@ -444,6 +507,203 @@ function App() {
       stopStream();
     };
   }, [user?.id]);
+  const [remoteToast, setRemoteToast] = useState(null);
+  useEffect(() => {
+    if (!user?.id || window.location.pathname === "/lab-remote" || window.location.pathname === "/track") {
+      return undefined;
+    }
+    const conn = connectRemoteDemoChannel(user.id, {
+      role: "receiver",
+      onTrigger: (payload) => {
+        const action = payload?.action;
+        const label = payload?.params?.label || action;
+        setRemoteToast({ label, at: Date.now() });
+        setTimeout(() => {
+          setRemoteToast((cur) => (cur && Date.now() - cur.at >= 3400 ? null : cur));
+        }, 3500);
+
+        if (action === "ping_device") {
+          const native = Boolean(window.WayoraNative);
+          const detail = native
+            ? `Android Native OK · queue=${window.WayoraNative.getQueuedSafeTrackCount?.() ?? 0} · 2W=${window.WayoraNative.isRoadSensorRunning?.() ?? false}`
+            : `Web session OK on ${window.location.pathname}`;
+          conn.sendAck(payload.triggerId, action, "executed", detail);
+          return;
+        }
+        if (action === "nav_to_explore") {
+          conn.sendAck(payload.triggerId, action, "executed", "Navigating to /explore");
+          if (window.location.pathname !== "/explore") {
+            window.location.assign("/explore");
+          }
+          return;
+        }
+        if (action === "nav_open_settings") {
+          openProfileEditor({ tab: "monitoring" });
+          conn.sendAck(payload.triggerId, action, "executed", "Opened Settings (Monitoring)");
+          return;
+        }
+        if (action === "vehicle_open_scanner" && window.WayoraNative?.launchVehiclePlateScanner) {
+          window.WayoraNative.launchVehiclePlateScanner();
+          conn.sendAck(payload.triggerId, action, "executed", "Launched CameraX + ML Kit scanner");
+          return;
+        }
+        if (action === "acoustic_start_native" && window.WayoraNative?.startAcousticSensing) {
+          window.WayoraNative.startAcousticSensing(true);
+          conn.sendAck(payload.triggerId, action, "executed", "Started native acoustic sensing");
+          return;
+        }
+        if (action === "road_start_native" && window.WayoraNative?.startRoadConditionSensing) {
+          const started = window.WayoraNative.startRoadConditionSensing();
+          conn.sendAck(payload.triggerId, action, "executed", started ? "Started 2W SensorManager" : "2W sensors unavailable");
+          return;
+        }
+        if (action === "wake_word_simulate") {
+          const cmd = String(payload?.params?.command || "take me to nearest open shop quickly");
+          window.WAYORA_WAKE_WORD_TRIGGERED?.(`Hey Wayora ${cmd}`, cmd);
+          conn.sendAck(payload.triggerId, action, "executed", `Simulated "Hey Wayora ${cmd}"`);
+          return;
+        }
+
+        window.dispatchEvent(new CustomEvent(DEMO_TRIGGER_EVENT, { detail: payload }));
+        const onExplore = window.location.pathname === "/explore";
+        conn.sendAck(
+          payload.triggerId,
+          action,
+          "executed",
+          onExplore
+            ? `Executed "${label}" on /explore`
+            : `Dispatched "${label}" (open /explore for map layers)`
+        );
+      },
+    });
+    return () => conn.disconnect?.();
+  }, [user?.id]);
+
+  // Sync user Gemini API key (never hardcoded in Android Java) & handle global "Hey Wayora" triggers
+  useEffect(() => {
+    try {
+      const k =
+        (typeof import.meta !== "undefined" && import.meta.env?.VITE_GEMINI_API_KEY) ||
+        localStorage.getItem("wayora_gemini_api_key_v1") ||
+        "";
+      if (k && window.WayoraNative?.setWakeGeminiKey) {
+        window.WayoraNative.setWakeGeminiKey(String(k).trim());
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  // Global "Hey Wayora" Wake-Word Bridge (Android Native Service + Browser SpeechRecognition fallback)
+  useEffect(() => {
+    const handleWakeTrigger = (transcript = "", command = "") => {
+      const cleanCmd = String(command || "").trim();
+      setRemoteToast({ label: `Hey Wayora heard${cleanCmd ? `: "${cleanCmd}"` : " — listening"}`, at: Date.now() });
+      setTimeout(() => {
+        setRemoteToast((cur) => (cur && Date.now() - cur.at >= 3400 ? null : cur));
+      }, 3500);
+
+      try {
+        sessionStorage.setItem("wayora_pending_wake_cmd", cleanCmd);
+        sessionStorage.setItem("wayora_pending_wake_at", String(Date.now()));
+      } catch {
+        /* ignore */
+      }
+      if (window.location.pathname !== "/explore") {
+        window.location.assign("/explore");
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent("wayora:wake-word-triggered", {
+          detail: { transcript: String(transcript || ""), command: cleanCmd },
+        }),
+      );
+    };
+
+    window.WAYORA_WAKE_WORD_TRIGGERED = handleWakeTrigger;
+    window.WAYORA_WAKE_WORD_STATE = (st) => {
+      if (st === "stopped_by_user" || st === "permission_denied") {
+        const cur = loadFeatureSettings(user?.id || "");
+        if (cur.enableWakeWordWayora) {
+          saveFeatureSettings({ ...cur, enableWakeWordWayora: false }, user?.id || "");
+        }
+      }
+    };
+
+    let webRec = null;
+    let webWakeEnabled = false;
+    const syncWakeMode = () => {
+      const f = loadFeatureSettings(user?.id || "");
+      webWakeEnabled = Boolean(f.enableWakeWordWayora);
+      if (window.WayoraNative?.startWakeWordService) {
+        const running = Boolean(window.WayoraNative.isWakeWordRunning?.());
+        if (webWakeEnabled && !running) window.WayoraNative.startWakeWordService();
+        else if (!webWakeEnabled && running) window.WayoraNative.stopWakeWordService();
+        return;
+      }
+      // Browser fallback when desktop/mobile browser enabled it in Settings
+      if (webRec) {
+        try {
+          webRec.stop();
+        } catch {
+          /* ignore */
+        }
+        webRec = null;
+      }
+      if (webWakeEnabled && typeof window !== "undefined") {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SR) {
+          try {
+            webRec = new SR();
+            webRec.continuous = true;
+            webRec.interimResults = true;
+            webRec.lang = "en-IN";
+            webRec.onresult = (ev) => {
+              const latest = ev.results?.[ev.results.length - 1];
+              const txt = latest?.[0]?.transcript || "";
+              const m = /(?:hey\s+|ok(?:ay)?\s+|hi\s+|hello\s+)?\b(?:wavy+ora|way+ora+|wavy+y*|vayora)\b(?:[,:\s]+(.*))?/i.exec(txt);
+              if (m && latest?.isFinal) {
+                handleWakeTrigger(txt, m[1] || "");
+              }
+            };
+            webRec.onend = () => {
+              if (webWakeEnabled) {
+                setTimeout(() => {
+                  try {
+                    webRec?.start();
+                  } catch {
+                    /* ignore */
+                  }
+                }, 800);
+              }
+            };
+            webRec.start();
+          } catch {
+            webRec = null;
+          }
+        }
+      }
+    };
+
+    syncWakeMode();
+    window.addEventListener("wayora-wake-setting-changed", syncWakeMode);
+    window.addEventListener("wayora-feature-settings-changed", syncWakeMode);
+    return () => {
+      webWakeEnabled = false;
+      window.removeEventListener("wayora-wake-setting-changed", syncWakeMode);
+      window.removeEventListener("wayora-feature-settings-changed", syncWakeMode);
+      if (webRec) {
+        try {
+          webRec.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (window.WAYORA_WAKE_WORD_TRIGGERED === handleWakeTrigger) {
+        delete window.WAYORA_WAKE_WORD_TRIGGERED;
+      }
+    };
+  }, [user?.id]);
   useEffect(() => {
     if (modal) {
       message("");
@@ -571,7 +831,8 @@ function App() {
   const isSafety = path === "/safety";
   const isTrack = path === "/track";
   const isLandingTest = path === "/landing-test";
-  const isHome = !isExplore && !isTrafficDemo && !isCommunity && !isSafety && !isTrack && !isLandingTest;
+  const isLabRemote = path === "/lab-remote";
+  const isHome = !isExplore && !isTrafficDemo && !isCommunity && !isSafety && !isTrack && !isLandingTest && !isLabRemote;
 
   useEffect(() => {
     const cls = document.body.classList;
@@ -636,9 +897,17 @@ function App() {
                     <button
                       type="button"
                       className="profile-edit-action"
-                      onClick={() => openProfileEditor({})}
+                      onClick={() => openProfileEditor({ tab: "profile" })}
                     >
                       {profileSaved ? "Saved ✓" : "Edit profile"}
+                    </button>
+                    <button
+                      type="button"
+                      className="profile-edit-action"
+                      style={{ marginTop: 6 }}
+                      onClick={() => openProfileEditor({ tab: "monitoring" })}
+                    >
+                      Settings &amp; Permissions
                     </button>
                     <div className="profile-safety-control">
                       <span>SafeTrack</span>
@@ -703,6 +972,17 @@ function App() {
               <a href="/safety" aria-current={isSafety ? "page" : undefined} onClick={() => menu(false)}>
                 <ShieldCheck size={16} /> Wayora SafeTrack
               </a>
+              <button
+                type="button"
+                className="mobile-drawer-link-btn"
+                onClick={() => {
+                  menu(false);
+                  if (user) openProfileEditor({ tab: "permissions" });
+                  else show("Log in");
+                }}
+              >
+                <ShieldCheck size={16} /> Settings &amp; App Permissions
+              </button>
               <a href="/traffic-demo" aria-current={isTrafficDemo ? "page" : undefined} onClick={() => menu(false)}>
                 <ArrowUpRight size={16} /> Live Traffic Sandbox
               </a>
@@ -749,6 +1029,13 @@ function App() {
         <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
           <LiveTrackView />
         </React.Suspense>
+      ) : isLabRemote ? (
+        <React.Suspense fallback={<div className="native-startup" role="status">Loading remote demo console…</div>}>
+          <RemoteDemoPage
+            user={user}
+            onSignIn={() => show("Log in")}
+          />
+        </React.Suspense>
       ) : isLandingTest ? (
         <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
           <AnimatedDemoLanding
@@ -765,153 +1052,47 @@ function App() {
           />
         </React.Suspense>
       )}
-      {profileEditorOpen && profileDraft && (
+      {remoteToast && (
         <div
-          className="profile-editor-backdrop"
-          onClick={() => {
-            setProfileEditorOpen(false);
-            setEnableSafeTrackAfterSave(false);
+          role="status"
+          style={{
+            position: "fixed",
+            bottom: 20,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 9999,
+            background: "rgba(13, 21, 27, 0.9)",
+            backdropFilter: "blur(14px)",
+            border: "1px solid rgba(197, 251, 75, 0.45)",
+            color: "#e6edf3",
+            padding: "10px 16px",
+            borderRadius: 999,
+            fontSize: 13,
+            boxShadow: "0 10px 28px rgba(0,0,0,0.4)",
+            pointerEvents: "none",
           }}
         >
-          <form
-            className="profile-editor-glass"
-            role="dialog"
-            aria-modal={true}
-            aria-labelledby="profile-editor-title"
-            onSubmit={submitProfileEditor}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="profile-editor-heading">
-              <div>
-                <span className="profile-editor-eyebrow">YOUR WAYORA SETTINGS</span>
-                <h2 id="profile-editor-title">Edit profile</h2>
-                <p>Update your traveller details and SafeTrack contacts in one place.</p>
-              </div>
-              <button
-                type="button"
-                className="profile-editor-close"
-                aria-label="Close profile editor"
-                onClick={() => {
-                  setProfileEditorOpen(false);
-                  setEnableSafeTrackAfterSave(false);
-                }}
-              >
-                ×
-              </button>
-            </div>
-            <div className="profile-editor-fields">
-              <label>
-                Name
-                <input
-                  type="text"
-                  value={profileDraft.fullName || ""}
-                  autoComplete="name"
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, fullName: event.target.value }))
-                  }
-                />
-              </label>
-              <label>
-                Account email
-                <input type="email" value={user?.email || profile.email || ""} readOnly />
-              </label>
-              <label>
-                Gender
-                <select
-                  value={profileDraft.gender || "Prefer not to say"}
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, gender: event.target.value }))
-                  }
-                >
-                  <option value="Prefer not to say">Prefer not to say</option>
-                  <option value="Woman">Woman</option>
-                  <option value="Man">Man</option>
-                  <option value="Non-binary">Non-binary</option>
-                </select>
-              </label>
-              <label>
-                Traveller info
-                <select
-                  value={profileDraft.commuterTag || "Daily Commuter"}
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, commuterTag: event.target.value }))
-                  }
-                >
-                  <option value="Daily Commuter">Daily Commuter</option>
-                  <option value="Evening Walker">Evening Walker</option>
-                  <option value="Two-Wheeler Rider">Two-Wheeler Rider</option>
-                  <option value="Student">Student</option>
-                  <option value="Metro / BMTC Rider">Metro / BMTC Rider</option>
-                </select>
-              </label>
-            </div>
-            <div className="profile-editor-section">
-              <strong>SafeTrack contacts</strong>
-              <span>Guardian email is required before SafeTrack can be turned on.</span>
-            </div>
-            <div className="profile-editor-fields profile-guardian-fields">
-              <label>
-                Guardian name
-                <input
-                  type="text"
-                  value={profileDraft.guardianName || ""}
-                  placeholder="e.g. Mom, Aarav"
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, guardianName: event.target.value }))
-                  }
-                />
-              </label>
-              <label>
-                Guardian email
-                <input
-                  type="email"
-                  value={profileDraft.guardianEmail || ""}
-                  placeholder="guardian@example.com"
-                  autoFocus={profileFocusGuardian}
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, guardianEmail: event.target.value }))
-                  }
-                />
-              </label>
-              <label>
-                Name shown in alerts
-                <input
-                  type="text"
-                  value={profileDraft.senderName || ""}
-                  placeholder={profileDisplayName}
-                  onChange={(event) =>
-                    setProfileDraft((draft) => ({ ...draft, senderName: event.target.value }))
-                  }
-                />
-              </label>
-            </div>
-            {profileError && (
-              <p className="profile-editor-message" aria-live="polite">
-                {profileError}
-              </p>
-            )}
-            <div className="profile-editor-actions">
-              <button
-                type="button"
-                className="profile-editor-cancel"
-                onClick={() => {
-                  setProfileEditorOpen(false);
-                  setEnableSafeTrackAfterSave(false);
-                }}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="profile-editor-save" disabled={profileSaving}>
-                {profileSaving
-                  ? "Saving…"
-                  : enableSafeTrackAfterSave
-                    ? "Save & turn on SafeTrack"
-                    : "Save changes"}
-              </button>
-            </div>
-          </form>
+          <strong style={{ color: "#c5fb4b" }}>Remote Demo Trigger:</strong>{" "}
+          {remoteToast.label}
         </div>
       )}
+      <SettingsModal
+        open={Boolean(profileEditorOpen && profileDraft)}
+        initialTab={profileSettingsTab}
+        onClose={() => {
+          setProfileEditorOpen(false);
+          setEnableSafeTrackAfterSave(false);
+        }}
+        user={user}
+        profile={profile}
+        profileDraft={profileDraft}
+        setProfileDraft={setProfileDraft}
+        profileFocusGuardian={profileFocusGuardian}
+        enableSafeTrackAfterSave={enableSafeTrackAfterSave}
+        profileSaving={profileSaving}
+        profileError={profileError}
+        onSubmitProfile={submitProfileEditor}
+      />
       <dialog
         aria-label={modal}
         ref={dialog}

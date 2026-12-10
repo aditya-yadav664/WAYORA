@@ -314,8 +314,30 @@
     bottom: calc(var(--mobile-bnav-h, 56px) + env(safe-area-inset-bottom, 0px)) !important;
     z-index: 55;
   }
+  .gva-root.is-mobile.in-nav:not(.is-open) {
+    bottom: calc(var(--mobile-bnav-h, 64px) + var(--safe-bottom, 0px) + 122px) !important;
+  }
   .gva-root.is-mobile.in-nav.is-open {
     bottom: env(safe-area-inset-bottom, 0px) !important;
+  }
+  .gva-swipe-handle {
+    display: flex;
+    justify-content: center;
+    padding: 2px 0 6px;
+    touch-action: none;
+    cursor: grab;
+  }
+  .gva-swipe-handle span {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(203, 213, 225, 0.42);
+  }
+  .gva-root.is-mobile.is-open.is-expanded,
+  .gva-root.is-mobile.is-open.is-kb-open {
+    top: calc(var(--mobile-header-h, 54px) + env(safe-area-inset-top, 0px) + 4px);
+    bottom: 0 !important;
+    z-index: 62;
   }
   .gva-root.is-mobile .gva-panel {
     width: 100%;
@@ -323,7 +345,21 @@
     margin-inline: auto;
     max-height: min(440px, 72dvh);
     border-radius: 20px 20px 0 0;
-    padding: 14px 14px 16px;
+    padding: 8px 14px 16px;
+    display: flex;
+    flex-direction: column;
+  }
+  .gva-root.is-mobile.is-open.is-expanded .gva-panel,
+  .gva-root.is-mobile.is-open.is-kb-open .gva-panel {
+    height: 100%;
+    max-height: 100%;
+    border-radius: 16px 16px 0 0;
+  }
+  .gva-root.is-mobile .gva-feed {
+    flex: 1 1 0%;
+    min-height: 80px;
+    max-height: none;
+    overflow-y: auto;
   }
   .gva-root.is-mobile .gva-text-row input,
   .gva-root.is-mobile .gva-key-row input {

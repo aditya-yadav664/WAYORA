@@ -14,9 +14,12 @@ import {
   Save,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
+  Users,
 } from "lucide-react";
 import { DateTime } from "luxon";
+import { CoRideModal } from "./explore/CoRideModal";
 import {
   buildLiveTrackUrl,
   getOrCreateSafetySessionId,
@@ -28,6 +31,18 @@ import {
   saveSafetyConfig,
   sendBrevoDeviationAlert,
 } from "./explore/safetyAlerts";
+import {
+  EVENT_TYPE_LABELS,
+  clearLocalVaultEntries,
+  exportVaultEvidenceBundle,
+  flushOfflineSafeTrackQueue,
+  getOfflineQueueCount,
+  isNativeOnline,
+  listVaultTimelineEntries,
+  loadVaultRetentionDays,
+  recordIncidentEvent,
+  saveVaultRetentionDays,
+} from "./explore/incidentVault";
 import "./safety-guard.css";
 
 const PRESET_METERS = [200, 350, 500, 750, 1000, 1500];
@@ -45,6 +60,22 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
   const [liveSampleCoords, setLiveSampleCoords] = useState(null);
   const [liveAccuracyM, setLiveAccuracyM] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [onlineState, setOnlineState] = useState(() => isNativeOnline());
+  const [queueCount, setQueueCount] = useState(() => getOfflineQueueCount());
+  const [retentionDays, setRetentionDays] = useState(() => loadVaultRetentionDays(userId));
+  const [vaultEntries, setVaultEntries] = useState([]);
+  const [vaultMsg, setVaultMsg] = useState("");
+  const [coRideOpen, setCoRideOpen] = useState(false);
+
+  useEffect(() => {
+    const onBack = (ev) => {
+      if (ev.defaultPrevented || !coRideOpen) return;
+      setCoRideOpen(false);
+      ev.preventDefault();
+    };
+    window.addEventListener("wayora:android-back", onBack);
+    return () => window.removeEventListener("wayora:android-back", onBack);
+  }, [coRideOpen]);
 
   const sessionId = useMemo(
     () => (userId ? getOrCreateSafetySessionId(userId) : ""),
@@ -101,6 +132,33 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
     const syncLogs = () => setLogs(loadAlertLogs(userId));
     window.addEventListener("storage", syncLogs);
     return () => window.removeEventListener("storage", syncLogs);
+  }, [userId]);
+
+  useEffect(() => {
+    setRetentionDays(loadVaultRetentionDays(userId));
+    listVaultTimelineEntries().then(setVaultEntries).catch(() => {});
+    setQueueCount(getOfflineQueueCount());
+
+    const refreshConn = async () => {
+      const nextOnline = isNativeOnline();
+      setOnlineState(nextOnline);
+      if (nextOnline && userId) {
+        await flushOfflineSafeTrackQueue(userId).catch(() => {});
+      }
+      setQueueCount(getOfflineQueueCount());
+      listVaultTimelineEntries().then(setVaultEntries).catch(() => {});
+    };
+    window.addEventListener("online", refreshConn);
+    window.addEventListener("offline", refreshConn);
+    const prevHook = window.WAYORA_NATIVE_CONNECTIVITY_CHANGE;
+    window.WAYORA_NATIVE_CONNECTIVITY_CHANGE = (on) => {
+      prevHook?.(on);
+      void refreshConn();
+    };
+    return () => {
+      window.removeEventListener("online", refreshConn);
+      window.removeEventListener("offline", refreshConn);
+    };
   }, [userId]);
 
   const travelerName =
@@ -488,6 +546,23 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                   <option value={15}>15 min interval</option>
                 </select>
               </label>
+              <label>
+                Missed-Update Alert Gap
+                <select
+                  value={config.missedUpdateThresholdMin || 5}
+                  onChange={(e) =>
+                    setConfig((c) => ({
+                      ...c,
+                      missedUpdateThresholdMin: Number(e.target.value),
+                    }))
+                  }
+                >
+                  <option value={3}>Notify after 3 min silence</option>
+                  <option value={5}>Notify after 5 min silence</option>
+                  <option value={10}>Notify after 10 min silence</option>
+                  <option value={15}>Notify after 15 min silence</option>
+                </select>
+              </label>
             </div>
 
             <label className="sg-note-field">
@@ -522,6 +597,13 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
               >
                 <Send size={14} />{" "}
                 {sendingTest ? "Locating GPS & Sending…" : "Send Live Test Email"}
+              </button>
+              <button
+                type="button"
+                className="sg-action-ghost"
+                onClick={() => window.dispatchEvent(new CustomEvent("wayora:open-settings", { detail: { tab: "permissions" } }))}
+              >
+                <ShieldCheck size={14} /> App Permissions
               </button>
             </div>
 
@@ -566,6 +648,13 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                 <a className="sg-action-lime" href={liveTrackUrl}>
                   Open Live Moving Map in Wayora →
                 </a>
+                <button
+                  type="button"
+                  className="sg-action-ghost"
+                  onClick={() => setCoRideOpen(true)}
+                >
+                  <Users size={13} /> Co-Ride Shared Ride
+                </button>
                 {liveSampleCoords && (
                   <a
                     className="sg-action-ghost"
@@ -623,9 +712,141 @@ export function SafetyGuard({ user, sharedProfile, onSignIn }) {
                 </ul>
               )}
             </div>
+
+            {/* PHASE 2: ENCRYPTED INCIDENT TIMELINE VAULT & OFFLINE SYNC QUEUE */}
+            <div className="sg-vault-card">
+              <div className="sg-section-head">
+                <div>
+                  <h2>
+                    <Activity size={17} /> Incident Timeline Vault
+                  </h2>
+                  <small>
+                    {onlineState ? "Online · " : "Offline · "}
+                    {queueCount > 0 ? `${queueCount} queued for sync` : "All timeline events synced"}
+                  </small>
+                </div>
+                <select
+                  aria-label="Vault retention days"
+                  value={retentionDays}
+                  onChange={(e) => {
+                    const next = saveVaultRetentionDays(e.target.value, userId);
+                    setRetentionDays(next);
+                  }}
+                >
+                  <option value={7}>Keep 7 days</option>
+                  <option value={30}>Keep 30 days</option>
+                  <option value={90}>Keep 90 days</option>
+                </select>
+              </div>
+
+              <div className="sg-vault-actions" style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className="sg-action-lime"
+                  onClick={async () => {
+                    const fix = liveSampleCoords || null;
+                    await recordIncidentEvent({
+                      userId,
+                      journeyId: sessionId || `manual-${Date.now()}`,
+                      eventType: "user_incident",
+                      latitude: fix ? fix[1] : null,
+                      longitude: fix ? fix[0] : null,
+                      accuracyM: liveAccuracyM,
+                      summaryPublic: "User marked incident checkpoint",
+                      sensitiveDetails: { note: "Marked manually from SafeTrack console" },
+                      retentionDays,
+                    });
+                    setQueueCount(getOfflineQueueCount());
+                    setVaultEntries(await listVaultTimelineEntries());
+                    setVaultMsg("Incident marker encrypted & saved to timeline vault.");
+                  }}
+                >
+                  Mark Incident Point
+                </button>
+                <button
+                  type="button"
+                  className="sg-action-ghost"
+                  onClick={async () => {
+                    const bundle = await exportVaultEvidenceBundle();
+                    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `wayora-incident-vault-${Date.now()}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setVaultMsg(`Exported ${bundle.entries.length} decrypted entries (${bundle.encryption}).`);
+                  }}
+                >
+                  Export Evidence JSON
+                </button>
+                <button
+                  type="button"
+                  className="sg-action-ghost"
+                  onClick={async () => {
+                    const res = await flushOfflineSafeTrackQueue(userId);
+                    setQueueCount(res.remaining);
+                    setVaultMsg(`Synced ${res.synced} queued event(s); ${res.remaining} pending.`);
+                  }}
+                >
+                  Sync Now
+                </button>
+                <button
+                  type="button"
+                  className="sg-action-ghost"
+                  onClick={() => {
+                    clearLocalVaultEntries();
+                    setVaultEntries([]);
+                    setQueueCount(0);
+                    setVaultMsg("Cleared local encrypted vault.");
+                  }}
+                >
+                  Clear Local Vault
+                </button>
+              </div>
+
+              {vaultMsg && <p className="sg-toast ok">{vaultMsg}</p>}
+
+              {vaultEntries.length === 0 ? (
+                <div className="sg-empty-state">
+                  <span>
+                    No timeline vault events stored locally yet. Events are AES-256-GCM encrypted
+                    (Android Keystore / WebCrypto) and automatically expire after {retentionDays} days.
+                  </span>
+                </div>
+              ) : (
+                <ul className="sg-timeline">
+                  {vaultEntries.slice(0, 12).map((ev) => (
+                    <li key={ev.clientEventId}>
+                      <span className="sg-tl-dot" />
+                      <div className="sg-tl-body">
+                        <div className="sg-tl-top">
+                          <strong>{EVENT_TYPE_LABELS[ev.eventType] || ev.eventType}</strong>
+                          <span>Encrypted ✓</span>
+                        </div>
+                        <small>
+                          {DateTime.fromMillis(ev.occurredAtMs)
+                            .setZone("Asia/Kolkata")
+                            .toFormat("d LLL, h:mm:ss a")}{" "}
+                          · Expires {DateTime.fromMillis(ev.expiresAtMs).toFormat("d LLL")}
+                        </small>
+                        {ev.summaryPublic && <em>{ev.summaryPublic}</em>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         </div>
       </div>
+      <CoRideModal
+        open={coRideOpen}
+        onClose={() => setCoRideOpen(false)}
+        user={user}
+        onLogin={onSignIn}
+        displayName={travelerName}
+      />
     </main>
   );
 }

@@ -80,7 +80,7 @@ export const WAYORA_TOOL_DECLARATIONS = [
   {
     name: "plan_route",
     description:
-      "Search places and calculate/compare Wayora routes between an origin and destination (uses current From/GPS if origin is omitted).",
+      "Search places and calculate/compare Wayora routes between an origin and destination (uses current From/GPS if origin is omitted). Automatically stops any active turn-by-turn navigation if switching to a new trip, and can immediately start live navigation when autoStartNav is true.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -90,8 +90,73 @@ export const WAYORA_TOOL_DECLARATIONS = [
           type: "STRING",
           description: "Travel mode: walk, motorcycle, drive, or bus",
         },
+        autoStartNav: {
+          type: "BOOLEAN",
+          description: "Set true when the user wants you to immediately begin live turn-by-turn navigation as soon as the route is computed.",
+        },
       },
       required: ["toQuery"],
+    },
+  },
+  {
+    name: "route_to_nearest_safe_place",
+    description:
+      "Emergency & quick-reroute tool: exits any active navigation if needed, finds the closest matching open/safe place (e.g. 'open shop', 'pharmacy', 'hospital', 'police station', 'metro station', 'bus stand'), calculates routes from current GPS, and immediately starts live turn-by-turn navigation there. ALWAYS use this instead of only calling find_nearby_places when the user says 'take me to...', 'navigate to nearest...', 'quick I am in danger', or wants immediate directions to the closest spot.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Type of safe/open place, e.g. 'open shop', 'pharmacy', 'hospital', 'police', 'metro', 'bus stand'",
+        },
+        mode: {
+          type: "STRING",
+          description: "Travel mode: 'walk' (default for nearby safe spots), 'motorcycle', 'drive', or 'bus'",
+        },
+        onlyOpen: {
+          type: "BOOLEAN",
+          description: "Prefer open places (defaults to true).",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "control_map_layers",
+    description:
+      "Full control over WAYORA's MapLibre layers, overlays, panels, and camera controls: toggle environmental hazards, flood screening, weather radar, 2W road anomalies, acoustic street activity layer/window, street CCTV, POI scope ('all', 'route', 'none'), and map camera actions ('fit_route', 'center_on_gps', 'center_on_start', 'open_intel_panel', 'open_acoustic_panel', 'open_cctv').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        hazards: { type: "BOOLEAN" },
+        floodScreening: { type: "BOOLEAN" },
+        radar: { type: "BOOLEAN" },
+        roadAnomalies: { type: "BOOLEAN" },
+        acoustic: { type: "BOOLEAN" },
+        poiScope: { type: "STRING", description: "'all', 'route', or 'none'" },
+        acousticTimeWindow: { type: "STRING", description: "'evening', 'late_evening', 'night', or 'early_morning'" },
+        mapAction: {
+          type: "STRING",
+          description: "'fit_route' | 'center_on_gps' | 'center_on_start' | 'open_intel_panel' | 'close_intel_panel' | 'open_acoustic_panel' | 'close_acoustic_panel' | 'open_cctv'",
+        },
+      },
+    },
+  },
+  {
+    name: "manage_safety_tools",
+    description:
+      "Open or trigger WAYORA SafeTrack & ride safety UI tools directly: verify cab/auto plate, open Co-Ride session modal, record an encrypted Incident Vault marker, open hazard report drawer, open Settings, or toggle native 2W/acoustic sensors.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: {
+          type: "STRING",
+          description:
+            "'open_verify_vehicle' | 'open_coride' | 'mark_vault_incident' | 'open_hazard_report' | 'open_settings' | 'toggle_2w_sensors' | 'toggle_acoustic_sensing'",
+        },
+        note: { type: "STRING", description: "Optional note for mark_vault_incident." },
+      },
+      required: ["action"],
     },
   },
   {
@@ -152,6 +217,37 @@ export const WAYORA_TOOL_DECLARATIONS = [
       type: "OBJECT",
       properties: {
         action: { type: "STRING", description: "'start' or 'stop'" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "get_environmental_and_trip_warnings",
+    description:
+      "Read ALL active WAYORA warnings & hazard telemetry: off-route deviation distance, dark/quiet stretch proximity, Open-Meteo rain/storm forecast & OpenTopography flood-screening dips, corroborated environmental hazards (waterlogging, potholes, barricades), two-wheeler road anomalies, acoustic activity spikes, SafeTrack offline vault queue & connection status, confirmed cab/auto registration plate, vehicle route deviation, and any active welfare check countdown.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "respond_to_safety_warning",
+    description:
+      "Take an immediate action in response to a WAYORA safety warning or user reply: confirm user is safe ('user_safe' — cancels active welfare countdown), trigger immediate Guardian email alert ('escalate_guardian' — emails Guardian via SafeTrack with last confirmed GPS, no SMS), open the visible SOS check-in camera/audio recorder ('open_visible_sos_capture' — only if user agrees or opted in), switch to the highest-activity safest route ('switch_safest_route'), open Vehicle Plate Verification ('open_vehicle_verify'), or open Hazard Reporter ('open_hazard_report').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        action: {
+          type: "STRING",
+          description:
+            "'user_safe' | 'escalate_guardian' | 'open_visible_sos_capture' | 'switch_safest_route' | 'open_vehicle_verify' | 'open_hazard_report'",
+        },
+        includeLiveCapture: {
+          type: "BOOLEAN",
+          description:
+            "Set true when escalating to Guardian if live camera and mic stream should also start (user asked for live video/audio SOS or opted in).",
+        },
+        note: {
+          type: "STRING",
+          description: "Optional context note to log into the encrypted SafeTrack Incident Vault.",
+        },
       },
       required: ["action"],
     },
@@ -251,8 +347,11 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
               "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) with route numbers, headsigns, scheduled IST departure times, minutes until next bus, and first/last bus operating windows.",
               "3) Bengaluru Namma Metro stations & daily schedules across 83 stations (Purple, Green, and Yellow Lines with Monday, Tue-Sat, and Sunday first/last metro train times), plus nearby shops, pharmacies, hospitals, ATMs, fuel, restaurants, and opening hours (find_nearby_places / find_places_along_route).",
               "4) Street-level CCTV camera counts & locations, dark/quiet route stretches, activity safety score breakdowns, community street safety reports, live Google traffic congestion, and turn-by-turn navigation steps (get_map_safety_insights / get_trip_context / toggle_live_traffic).",
-              "5) Full route planning, route comparison, travel mode / departure time changes, and live navigation control (plan_route / select_route / update_trip_settings / start_or_stop_navigation).",
-              "CRITICAL RULES: Whenever the user asks about 'where am I', 'nearest ...', or '... to me', call get_live_location and/or find_nearby_places first. Whenever the user asks about buses, bus routes, next bus, bus schedules, or arrivals, ALWAYS call get_bus_schedule BEFORE answering — never say you lack bus schedules (if answering from BMTC GTFS timetables, state the scheduled times, route numbers, headsigns, and operating window clearly, and if no more buses run tonight past the last bus time, state tonight's last bus and tomorrow's first bus times from the tool). Whenever asked about CCTV, safety scores, dark stretches, community reports, or live traffic, call get_map_safety_insights first. Never invent numbers not returned by your tools.",
+              "5) Environmental hazards (waterlogging, potholes, barricades), Open-Meteo passing-time rain & storm alerts, OpenTopography low-lying flood-screening dips, two-wheeler passive road anomalies, acoustic street activity spikes, SafeTrack offline vault queue, verified cab/auto plates & vehicle deviations, and proactive safety welfare checks (get_environmental_and_trip_warnings / respond_to_safety_warning).",
+              "6) Full map control & emergency rerouting: you can exit current active navigation and immediately route & start live directions to any destination or nearest safe/open place (route_to_nearest_safe_place / plan_route with autoStartNav:true / start_or_stop_navigation), toggle any MapLibre overlay or camera view (control_map_layers), and operate SafeTrack tools like Verify Vehicle, Co-Ride, Hazard Reporting, Vault Markers, and Settings (manage_safety_tools).",
+              "URGENT / EMERGENCY ROUTING RULE: If the user says 'take me to nearest...', 'reroute me to...', 'I am in danger', 'exit navigation and go to...', or asks for immediate directions to a safe/open shop, pharmacy, police station, or hospital, NEVER stop after listing distances — ALWAYS call route_to_nearest_safe_place (or plan_route with autoStartNav:true) so Wayora immediately exits any old route, computes the new path, and begins live turn-by-turn navigation.",
+              "SAFETY & WARNING PROTOCOL: Whenever you receive a [SYSTEM SAFETY EVENT] prompt or notice an active warning via get_environmental_and_trip_warnings: (a) For off-route deviations in a dark or quiet stretch, immediately ask calmly in 1-2 short sentences whether everything is okay and remind the user to say 'I am okay' or 'send help'. If the user says they are fine, call respond_to_safety_warning({ action: 'user_safe' }). If they ask for help or report trouble, call respond_to_safety_warning({ action: 'escalate_guardian' }). (b) For waterlogging, flood-screening dips, or heavy rain, advise slowing down or switching to the safest route (respond_to_safety_warning({ action: 'switch_safest_route' })). (c) For severe potholes or 2W speed-breaker anomalies, warn the rider ahead. (d) For offline signal drops, reassure the user that GPS fixes are encrypted in the local SafeTrack Vault and sync automatically. (e) For unverified cab/auto rides or vehicle deviations, offer open_vehicle_verify or Guardian escalation.",
+              "CRITICAL RULES: Whenever the user asks about 'where am I', 'nearest ...', or '... to me', call get_live_location and/or find_nearby_places first. Whenever the user asks about buses, bus routes, next bus, bus schedules, or arrivals, ALWAYS call get_bus_schedule BEFORE answering — never say you lack bus schedules (if answering from BMTC GTFS timetables, state the scheduled times, route numbers, headsigns, and operating window clearly, and if no more buses run tonight past the last bus time, state tonight's last bus and tomorrow's first bus times from the tool). Whenever asked about CCTV, safety scores, dark stretches, community reports, hazards, weather, or live traffic, call get_map_safety_insights or get_environmental_and_trip_warnings first. Never invent numbers not returned by your tools.",
               `Current Wayora session snapshot (IST): ${ctxSummary}`,
             ].join(" "),
           },
@@ -723,6 +822,48 @@ export class GeminiLiveSession {
     if (window.WAYORA_NATIVE_AUDIO_FRAME) window.WAYORA_NATIVE_AUDIO_FRAME = null;
     if (window.WAYORA_NATIVE_AUDIO_ERROR) window.WAYORA_NATIVE_AUDIO_ERROR = null;
     try { window.WayoraNative?.stopMicrophone(streamId); } catch {}
+  }
+
+  suspendMicHardware() {
+    this.muted = true;
+    this.commitAudioTurn();
+    this.onMicLevel?.(0);
+    if (this.nativeAudioId !== null) {
+      this.stopNativeMic();
+    }
+    try {
+      this.workletNode?.disconnect();
+    } catch {}
+    try {
+      this.scriptNode?.disconnect();
+    } catch {}
+    this.workletNode = null;
+    this.scriptNode = null;
+    if (this.inCtx) {
+      try {
+        this.inCtx.close().catch(() => {});
+      } catch {}
+      this.inCtx = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      this.micStream = null;
+    }
+    this.onState?.("muted");
+  }
+
+  async resumeMicHardware() {
+    if (this.closed) return;
+    this.muted = false;
+    if (window.WayoraNative?.startMicrophone) {
+      this.startNativeMic();
+    } else {
+      await this.startMic().catch(() => {});
+    }
   }
 
   commitAudioTurn() {

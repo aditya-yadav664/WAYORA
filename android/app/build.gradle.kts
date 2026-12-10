@@ -12,8 +12,13 @@ android {
     applicationId = "com.wayora.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 12
+    versionName = "1.2.0"
+    buildConfigField(
+      "String",
+      "GOOGLE_WEB_CLIENT_ID",
+      "\"627738596440-6jsc3h33d7fmk61apts6flrqt5nn685p.apps.googleusercontent.com\"",
+    )
   }
 
   buildTypes {
@@ -36,6 +41,9 @@ android {
 
 dependencies {
   implementation(libs.androidx.core.ktx)
+  implementation("androidx.credentials:credentials:1.3.0")
+  implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+  implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)
@@ -60,6 +68,13 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+  implementation(libs.mlkit.text.recognition)
+  implementation(libs.guava.android)
+  implementation(libs.litert)
 }
 
 val syncWayoraWeb by tasks.registering(Sync::class) {

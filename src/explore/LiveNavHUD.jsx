@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowUp,
   ArrowUpLeft,
@@ -59,9 +59,28 @@ export function LiveNavHUD({
   rerouting,
   gpsError,
   accuracy,
+  online = true,
+  queueCount = 0,
+  verifiedVehicle = null,
+  vehicleMonitor = null,
+  onOpenVerifyVehicle,
+  onOpenCoRide,
+  onMarkIncident,
+  onOpenSosCam,
   onExit,
 }) {
   const [showSteps, setShowSteps] = useState(false);
+
+  useEffect(() => {
+    const onCloseSteps = (ev) => {
+      if (showSteps) {
+        setShowSteps(false);
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener("wayora:close-nav-steps", onCloseSteps);
+    return () => window.removeEventListener("wayora:close-nav-steps", onCloseSteps);
+  }, [showSteps]);
 
   if (!route || !progress) return null;
 
@@ -221,10 +240,61 @@ export function LiveNavHUD({
               : gpsError
                 ? "GPS signal low"
                 : `Live GPS${accuracy ? ` · ±${Math.round(accuracy)} m` : ""}`}
+            {" · "}
+            {online ? (queueCount > 0 ? `Syncing ${queueCount}` : "Online") : `Offline (${queueCount} queued)`}
+            {verifiedVehicle?.confirmed_registration
+              ? ` · Plate ${verifiedVehicle.confirmed_registration}`
+              : ""}
           </small>
+          {vehicleMonitor && vehicleMonitor.status !== "on_route" && (
+            <small style={{ color: vehicleMonitor.alertGuardian ? "#fca5a5" : "#fde68a", fontSize: 10.5 }}>
+              {vehicleMonitor.notice}
+            </small>
+          )}
         </div>
 
         <div className="nav-bottom-actions">
+          {onOpenVerifyVehicle && (
+            <button
+              type="button"
+              className="nav-sim-btn"
+              onClick={onOpenVerifyVehicle}
+              title="Verify cab or auto registration number"
+            >
+              <span>{verifiedVehicle ? verifiedVehicle.confirmed_registration : "Verify Vehicle"}</span>
+            </button>
+          )}
+          {onOpenCoRide && (
+            <button
+              type="button"
+              className="nav-sim-btn"
+              onClick={onOpenCoRide}
+              title="Create or join a shared Co-Ride session"
+            >
+              <span>Co-Ride</span>
+            </button>
+          )}
+          {onMarkIncident && (
+            <button
+              type="button"
+              className="nav-sim-btn"
+              onClick={onMarkIncident}
+              title="Save an encrypted checkpoint marker to your SafeTrack Incident Vault"
+            >
+              <span>Mark Incident</span>
+            </button>
+          )}
+          {onOpenSosCam && (
+            <button
+              type="button"
+              className="nav-sim-btn"
+              style={{ borderColor: "rgba(239,68,68,0.6)", color: "#fecaca", background: "rgba(185,28,28,0.22)" }}
+              onClick={onOpenSosCam}
+              title="Start live camera & microphone stream with Guardian + save to SafeTrack Vault"
+            >
+              <span>SOS Cam</span>
+            </button>
+          )}
           <button
             type="button"
             className={`nav-sim-btn ${simActive ? "active" : ""}`}

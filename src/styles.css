@@ -559,7 +559,7 @@ dialog [role="status"] {
   }
 }
 @media (max-width: 1023px) {
-  nav:not(.mobile-bottom-nav) {
+  nav:not(.mobile-bottom-nav):not(.settings-sidebar) {
     display: none;
   }
   .hamb {
@@ -653,10 +653,13 @@ dialog [role="status"] {
   margin-bottom: 2px;
 }
 
-.mobile-drawer-section a {
+.mobile-drawer-section a,
+.mobile-drawer-section button.mobile-drawer-link-btn {
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
+  text-align: left;
   min-height: 44px;
   padding: 10px 12px;
   border-radius: 10px;
@@ -665,6 +668,7 @@ dialog [role="status"] {
   font-size: 14px;
   font-weight: 550;
   color: #e2e8f0;
+  cursor: pointer;
 }
 
 .mobile-drawer-section a[aria-current="page"] {
@@ -1362,5 +1366,274 @@ dialog.native-auth .close {
   .top-profile-popover {
     right: -48px;
     width: min(320px, calc(100vw - 20px));
+  }
+}
+
+/* Unified Glassy Split-Pane Settings Modal */
+.settings-glass-modal {
+  width: min(880px, 100%);
+  height: min(86dvh, 760px);
+  max-height: min(90dvh, 840px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-modal-head {
+  flex-shrink: 0;
+  margin-bottom: 14px;
+}
+
+.settings-split-layout {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 18px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 12px;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  overflow-y: auto;
+}
+
+.settings-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b4c4bd;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #f4f8f5;
+}
+
+.settings-nav-btn.is-active {
+  background: rgba(197, 243, 106, 0.14);
+  border-color: rgba(197, 243, 106, 0.45);
+  color: #d7f88d;
+}
+
+.settings-content {
+  overflow-y: auto;
+  padding-right: 4px;
+  min-height: 0;
+}
+
+.settings-panel h3 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  color: #f6fbf8;
+}
+
+.settings-subcopy {
+  margin: 0 0 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #9cb0a8;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 13px;
+  margin-bottom: 9px;
+  border-radius: 12px;
+  background: rgba(3, 12, 15, 0.56);
+  border: 1px solid rgba(218, 239, 226, 0.14);
+  cursor: pointer;
+}
+
+.settings-toggle-row strong {
+  display: block;
+  font-size: 13px;
+  color: #f0f6f3;
+}
+
+.settings-toggle-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #93a7a0;
+}
+
+.settings-toggle-row input[type="checkbox"] {
+  width: 19px;
+  height: 19px;
+  accent-color: #c5f36a;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.settings-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.settings-perm-list {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(3, 12, 15, 0.56);
+  border: 1px solid rgba(218, 239, 226, 0.14);
+}
+
+.settings-perm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-perm-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+}
+
+.settings-perm-row strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.settings-perm-row small {
+  display: block;
+  font-size: 11px;
+  color: #93a7a0;
+}
+
+.perm-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.perm-badge.granted {
+  background: rgba(197, 243, 106, 0.18);
+  color: #d7f88d;
+}
+
+.perm-badge.denied {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fecaca;
+}
+
+@media (max-width: 768px) {
+  .profile-editor-backdrop {
+    padding: 0;
+    display: flex;
+    align-items: stretch;
+    justify-content: stretch;
+  }
+  .settings-glass-modal {
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .settings-modal-head {
+    flex: none;
+    margin-bottom: 10px;
+  }
+  .settings-modal-head h2 {
+    font-size: 18px;
+  }
+  .settings-modal-head p {
+    display: none;
+  }
+  .settings-split-layout {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-height: 0;
+    gap: 10px;
+    overflow: hidden;
+  }
+  .settings-glass-modal nav.settings-sidebar {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    padding-right: 0;
+    padding-bottom: 10px;
+    overflow: visible;
+  }
+  .settings-nav-btn {
+    width: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 4px;
+    white-space: normal;
+    line-height: 1.15;
+    padding: 7px 6px;
+    font-size: 11px;
+    min-height: 46px;
+    background: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  .settings-content {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 2px;
+    padding-bottom: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .settings-perm-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .settings-perm-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .profile-editor-actions {
+    flex: none;
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
   }
 }

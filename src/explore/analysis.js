@@ -3,6 +3,7 @@ import { DateTime } from "luxon";
 import { activityWeights, rules, weights } from "./config.js";
 import { measure } from "./requests.js";
 import { mergeStatus } from "./googlePlaces.js";
+import { computeUnifiedIntelligenceAdjustment } from "./intelligence.js";
 
 const hours = (p) =>
   typeof p.opening_hours === "string"
@@ -255,16 +256,24 @@ export function analyse(r, data, start) {
     communityAdjustment = Math.max(-8, Math.min(6, delta));
   }
 
+  const intelligence = computeUnifiedIntelligenceAdjustment({
+    hazardResult: data.environmentalHazards || null,
+    roadAnomalyResult: data.roadAnomalies || null,
+    acousticResult: data.acousticIntelligence || null,
+    mode: r.mode,
+  });
+
   measure("scoring ms", performance.now() - started);
+  const totalAdjustment = communityAdjustment + intelligence.delta;
   const score =
     possible === maxPoints && maxPoints > 0
-      ? Math.max(0, Math.min(100, Math.round((raw / maxPoints) * 100 + communityAdjustment)))
+      ? Math.max(0, Math.min(100, Math.round((raw / maxPoints) * 100 + totalAdjustment)))
       : null;
   const estimatedScore =
     score !== null
       ? score
       : possible > 0
-        ? Math.max(0, Math.min(100, Math.round((raw / possible) * 100 + communityAdjustment)))
+        ? Math.max(0, Math.min(100, Math.round((raw / possible) * 100 + totalAdjustment)))
         : null;
   const scoreCoveragePct =
     maxPoints > 0 ? Math.round((possible / maxPoints) * 100) : 0;
@@ -299,6 +308,7 @@ export function analyse(r, data, start) {
     camerasSummary: data.cameras || null,
     communityAdjustment,
     communitySignalCount,
+    intelligenceSummary: intelligence,
     components,
     maxPoints,
     raw,

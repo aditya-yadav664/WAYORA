@@ -301,6 +301,10 @@ html.wayora-native-app .mobile-drawer-backdrop {
   body:not(.route-explore):not(.route-track) {
     padding-bottom: calc(var(--mobile-bnav-h) + var(--safe-bottom));
   }
+
+  body.wayora-kb-open .mobile-bottom-nav {
+    display: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

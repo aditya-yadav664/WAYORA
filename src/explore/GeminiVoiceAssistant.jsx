@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   KeyRound,
   LocateFixed,
   Mic,
@@ -64,10 +66,35 @@ export function GeminiVoiceAssistant({
   onOpenChange,
 }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
 
   useEffect(() => {
     onOpenChange?.(open);
+    if (!open) {
+      setExpanded(false);
+      setKbOpen(false);
+    }
   }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (!isMobile || typeof document === "undefined") return undefined;
+    document.body.classList.toggle("wayora-kb-open", Boolean(open && kbOpen));
+    return () => document.body.classList.remove("wayora-kb-open");
+  }, [isMobile, open, kbOpen]);
+
+  useEffect(() => {
+    if (!isMobile || typeof window === "undefined" || !window.visualViewport) return undefined;
+    const baseH = window.innerHeight;
+    const onResize = () => {
+      const vvH = window.visualViewport?.height || window.innerHeight;
+      setKbOpen(baseH - vvH > 120);
+    };
+    window.visualViewport.addEventListener("resize", onResize);
+    return () => window.visualViewport.removeEventListener("resize", onResize);
+  }, [isMobile]);
+
+  const touchStartYRef = useRef(null);
   const [state, setState] = useState("idle"); // idle | connecting | listening | muted | thinking | speaking | ready
   const [error, setError] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
@@ -85,7 +112,7 @@ export function GeminiVoiceAssistant({
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, open]);
+  }, [messages, open, kbOpen, expanded]);
 
   useEffect(() => () => sessionRef.current?.stop(), []);
 
@@ -164,25 +191,104 @@ export function GeminiVoiceAssistant({
     });
     sessionRef.current = sess;
     setMuted(false);
+    window.WayoraNative?.prepareWebMediaCapture?.(true);
+    window.WayoraNative?.pauseWakeWordService?.();
+    await new Promise((r) => setTimeout(r, 240));
 
     try {
       if (!gpsReady && onRequestGps) {
         Promise.resolve(onRequestGps()).catch(() => {});
       }
       await sess.connect({ enableMic: true });
+      return true;
     } catch (err) {
       setError(err?.message || "Could not connect to Gemini Multimodal Live.");
       setState("idle");
+      window.WayoraNative?.prepareWebMediaCapture?.(false);
+      window.WayoraNative?.resumeWakeWordService?.();
+      return false;
     }
   }
 
   useEffect(() => {
     const openAssistant = () => {
       setOpen(true);
-      if (state === "idle" && hasKey) void startLiveSession();
+      if (state === "idle") void startLiveSession();
+    };
+    const onWarningPrompt = (ev) => {
+      const promptText = String(ev?.detail?.prompt || "").trim();
+      if (!promptText) return;
+      if (sessionRef.current && state !== "idle") {
+        setOpen(true);
+        sessionRef.current.sendText(promptText);
+      } else if (ev?.detail?.autoConnect) {
+        setOpen(true);
+        void startLiveSession().then((ok) => {
+          if (ok) setTimeout(() => sessionRef.current?.sendText(promptText), 550);
+        });
+      }
+    };
+    const onWakeTriggered = (ev) => {
+      try {
+        sessionStorage.removeItem("wayora_pending_wake_cmd");
+        sessionStorage.removeItem("wayora_pending_wake_at");
+      } catch {
+        /* ignore */
+      }
+      const command = String(ev?.detail?.command || "").trim();
+      const followUp = command
+        ? command
+        : "The user just said 'Hey Wavyy' to wake you. Immediately reply aloud in 2-3 friendly words like 'Hey! Wayora listening.' and be ready for their next question.";
+      window.WayoraNative?.pauseWakeWordService?.();
+      setOpen(true);
+      if (sessionRef.current && state !== "idle") {
+        setMuted(false);
+        sessionRef.current.setMuted(false);
+        sessionRef.current.sendText(followUp);
+      } else {
+        void startLiveSession().then((ok) => {
+          if (ok) {
+            setTimeout(() => sessionRef.current?.sendText(followUp), 120);
+          }
+        });
+      }
+    };
+    const onPauseMicForSos = (ev) => {
+      if (!sessionRef.current) return;
+      if (ev?.detail?.paused) {
+        setMuted(true);
+        sessionRef.current.suspendMicHardware();
+      } else {
+        setMuted(false);
+        void sessionRef.current.resumeMicHardware();
+      }
     };
     window.addEventListener("wayora:open-gemini", openAssistant);
-    return () => window.removeEventListener("wayora:open-gemini", openAssistant);
+    window.addEventListener("wayora:gemini-warning-prompt", onWarningPrompt);
+    window.addEventListener("wayora:wake-word-triggered", onWakeTriggered);
+    window.addEventListener("wayora:pause-gemini-mic", onPauseMicForSos);
+    const closeAssistant = () => setOpen(false);
+    window.addEventListener("wayora:close-gemini", closeAssistant);
+
+    try {
+      const pendingCmd = sessionStorage.getItem("wayora_pending_wake_cmd");
+      const pendingAt = Number(sessionStorage.getItem("wayora_pending_wake_at") || 0);
+      if (pendingCmd !== null && (!pendingAt || Date.now() - pendingAt < 25000)) {
+        sessionStorage.removeItem("wayora_pending_wake_cmd");
+        sessionStorage.removeItem("wayora_pending_wake_at");
+        onWakeTriggered({ detail: { command: pendingCmd } });
+      }
+    } catch {
+      /* ignore */
+    }
+
+    return () => {
+      window.removeEventListener("wayora:open-gemini", openAssistant);
+      window.removeEventListener("wayora:gemini-warning-prompt", onWarningPrompt);
+      window.removeEventListener("wayora:wake-word-triggered", onWakeTriggered);
+      window.removeEventListener("wayora:pause-gemini-mic", onPauseMicForSos);
+      window.removeEventListener("wayora:close-gemini", closeAssistant);
+    };
   }, [hasKey, state]);
 
   function handleSaveKey(e) {
@@ -190,6 +296,7 @@ export function GeminiVoiceAssistant({
     const cleaned = apiKeyDraft.trim();
     if (!cleaned) return;
     setStoredGeminiKey(cleaned);
+    try { window.WayoraNative?.setWakeGeminiKey?.(cleaned); } catch {}
     setHasKey(true);
     setApiKeyDraft("");
     startLiveSession(cleaned);
@@ -201,6 +308,8 @@ export function GeminiVoiceAssistant({
     setState("idle");
     setMuted(false);
     setMicLevel(0);
+    window.WayoraNative?.prepareWebMediaCapture?.(false);
+    window.WayoraNative?.resumeWakeWordService?.();
   }
 
   function toggleMute() {
@@ -244,7 +353,7 @@ export function GeminiVoiceAssistant({
 
   return (
     <div
-      className={`gva-root ${navActive ? "in-nav" : ""} ${isMobile ? "is-mobile" : ""} ${open ? "is-open" : ""} ${obscured && !open ? "is-obscured" : ""}`}
+      className={`gva-root ${navActive ? "in-nav" : ""} ${isMobile ? "is-mobile" : ""} ${open ? "is-open" : ""} ${expanded ? "is-expanded" : ""} ${kbOpen ? "is-kb-open" : ""} ${obscured && !open ? "is-obscured" : ""}`}
       style={
         isMobile && !open && typeof bottomOffset === "number"
           ? { bottom: `${bottomOffset}px` }
@@ -266,6 +375,30 @@ export function GeminiVoiceAssistant({
         </button>
       ) : (
         <section className="gva-panel" aria-label="Gemini Live Voice Assistant">
+          {isMobile && (
+            <div
+              className="gva-swipe-handle"
+              onTouchStart={(e) => {
+                touchStartYRef.current = e.touches?.[0]?.clientY ?? null;
+              }}
+              onTouchEnd={(e) => {
+                const startY = touchStartYRef.current;
+                touchStartYRef.current = null;
+                const endY = e.changedTouches?.[0]?.clientY;
+                if (startY == null || endY == null) return;
+                const delta = endY - startY;
+                if (delta < -28) setExpanded(true);
+                else if (delta > 36) {
+                  if (expanded) setExpanded(false);
+                  else setOpen(false);
+                }
+              }}
+              onClick={() => setExpanded((v) => !v)}
+              title={expanded ? "Swipe down to collapse" : "Swipe up for full chat"}
+            >
+              <span />
+            </div>
+          )}
           <div className="gva-head">
             <div className="gva-title">
               <span className={`gva-dot ${state}`} />
@@ -275,6 +408,16 @@ export function GeminiVoiceAssistant({
               </div>
             </div>
             <div className="gva-head-btns">
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  aria-label={expanded ? "Collapse chat height" : "Expand chat full screen"}
+                  title={expanded ? "Compact view" : "Expand full chat"}
+                >
+                  {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                </button>
+              )}
               {onRequestGps && (
                 <button
                   type="button"
@@ -435,6 +578,8 @@ export function GeminiVoiceAssistant({
                 <input
                   type="text"
                   value={textDraft}
+                  onFocus={() => setKbOpen(true)}
+                  onBlur={() => setTimeout(() => setKbOpen(false), 180)}
                   onChange={(e) => setTextDraft(e.target.value)}
                   placeholder="Or type any question…"
                 />

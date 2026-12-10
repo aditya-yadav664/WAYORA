@@ -81,6 +81,51 @@ import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
 } from "./liveTracking";
+import {
+  HAZARD_TYPES,
+  SEVERITY_RANK,
+  evaluateRouteWeatherAndElevation,
+  fetchActiveHazards,
+  fetchRainViewerRadarFrame,
+  matchHazardsToRoute,
+  normalizeTravelModeForHazard,
+} from "./environmentalHazards";
+import {
+  HazardReportModal,
+  IntelligenceLayersBar,
+  IntelligenceMarkerDetail,
+} from "./HazardPanel";
+import {
+  flushOfflineSafeTrackQueue,
+  getOfflineQueueCount,
+  isNativeOnline,
+  recordIncidentEvent,
+} from "./incidentVault";
+import {
+  evaluateVehicleRouteMonitoring,
+} from "./vehicleVerification";
+import { VehicleVerifyModal } from "./VehicleVerifyModal";
+import {
+  ACOUSTIC_BAND_COLORS,
+  ACOUSTIC_CATEGORIES,
+  classifyActivityVisualBand,
+  evaluateAcousticRouteSupport,
+  fetchAcousticObservations,
+  submitAggregatedAcousticObservation,
+} from "./acousticIntelligence";
+import { AcousticIntelligencePanel } from "./AcousticPanel";
+import {
+  fetchCorroboratedRoadAnomalies,
+  matchRoadAnomaliesToRoute,
+  submitRoadAnomalyCandidate,
+} from "./roadConditions";
+import { CoRideModal } from "./CoRideModal";
+import { loadFeatureSettings } from "./featureSettings";
+import { DEMO_TRIGGER_EVENT } from "./remoteDemoBridge";
+import {
+  ProactiveWelfareCheck,
+  speakSafetyCheckPrompt,
+} from "./ProactiveWelfareCheck";
 
 import { PlaceInfo } from "./Results";
 import "./explore.css";
@@ -153,6 +198,10 @@ function loadPopularDestinations() {
 
 export default function Explorer({ user, login }) {
   const community = useReports();
+  const safetySessionId = useMemo(
+    () => getOrCreateSafetySessionId(user?.id || ""),
+    [user?.id],
+  );
   useEffect(() => {
     community.mark(null);
     community.pick(false);
@@ -219,6 +268,140 @@ export default function Explorer({ user, login }) {
   const [activityMode, setActivityMode] = useState("typical");
   const [poiScope, setPoiScope] = useState("route");
   const [atlasApi, setAtlasApi] = useState(null);
+  // Unified Intelligence Layers State (Hazards, Flood Screening, RainViewer, Anomalies, Acoustic)
+  const [showIntelPanel, setShowIntelPanel] = useState(false);
+  const [featurePrefs, setFeaturePrefs] = useState(() => loadFeatureSettings(user?.id || ""));
+  const [intelLayers, setIntelLayers] = useState(() => {
+    const f = loadFeatureSettings(user?.id || "");
+    return {
+      hazards: f.enableEnvironmentalHazards,
+      floodScreening: f.enableFloodScreening,
+      radar: f.enableRainViewerRadar,
+      roadAnomalies: f.showRoadAnomaliesLayer,
+      acoustic: f.showAcousticLayer,
+    };
+  });
+
+  useEffect(() => {
+    const syncFeatures = (ev) => {
+      const f = ev?.detail || loadFeatureSettings(user?.id || "");
+      setFeaturePrefs(f);
+      setIntelLayers({
+        hazards: f.enableEnvironmentalHazards,
+        floodScreening: f.enableFloodScreening,
+        radar: f.enableRainViewerRadar,
+        roadAnomalies: f.showRoadAnomaliesLayer,
+        acoustic: f.showAcousticLayer,
+      });
+    };
+    window.addEventListener("wayora-feature-settings-changed", syncFeatures);
+    return () => window.removeEventListener("wayora-feature-settings-changed", syncFeatures);
+  }, [user?.id]);
+
+  const [hazardFilters, setHazardFilters] = useState({
+    category: "all",
+    severity: "all",
+    mode: "all",
+  });
+  const [acousticWindow, setAcousticWindow] = useState("late_evening");
+  const [activeHazards, setActiveHazards] = useState([]);
+  const [hazardsLoading, setHazardsLoading] = useState(false);
+  const [hazardsError, setHazardsError] = useState("");
+  const [radarFrame, setRadarFrame] = useState(null);
+  const [selectedIntelMarker, setSelectedIntelMarker] = useState(null);
+  const [hazardReportOpen, setHazardReportOpen] = useState(false);
+  const [pickingHazardPin, setPickingHazardPin] = useState(false);
+  const [hazardDraftCoords, setHazardDraftCoords] = useState(null);
+  const [hazardsRevision, setHazardsRevision] = useState(0);
+  // Acoustic Street Activity State (Phase 4)
+  const [showAcousticPanel, setShowAcousticPanel] = useState(false);
+  const [acousticObservations, setAcousticObservations] = useState([]);
+  const [acousticSensing, setAcousticSensing] = useState({
+    running: false,
+    paused: false,
+    batteryConscious: true,
+    statusLabel: "Idle",
+    lastObservation: null,
+  });
+  // Road Condition Anomalies (Phase 5)
+  const [roadAnomalies, setRoadAnomalies] = useState([]);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    fetchCorroboratedRoadAnomalies(ac.signal).then(({ rows }) => {
+      if (!ac.signal.aborted) setRoadAnomalies(rows);
+    });
+    return () => ac.abort();
+  }, [hazardsRevision]);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    fetchAcousticObservations(acousticWindow, ac.signal).then(({ rows }) => {
+      if (!ac.signal.aborted) setAcousticObservations(rows);
+    });
+    return () => ac.abort();
+  }, [acousticWindow, hazardsRevision]);
+
+  // SafeTrack Vault + Vehicle Verification State (Phases 2 & 3)
+  const [networkOnline, setNetworkOnline] = useState(() => isNativeOnline());
+  const [vaultQueueCount, setVaultQueueCount] = useState(() => getOfflineQueueCount());
+  const [vehicleVerifyOpen, setVehicleVerifyOpen] = useState(false);
+  const [verifiedVehicle, setVerifiedVehicle] = useState(null);
+  const [coRideOpen, setCoRideOpen] = useState(false);
+  const [vehicleMonitorState, setVehicleMonitorState] = useState(null);
+  const [welfareAlert, setWelfareAlert] = useState(null);
+  const [sosCaptureOpen, setSosCaptureOpen] = useState(false);
+  const lastWelfareAutoAtRef = useRef(0);
+  const deviationStartedAtRef = useRef(0);
+  const prevDestDistRef = useRef(null);
+  const prevCoordsRef = useRef(null);
+
+  useEffect(() => {
+    const syncConn = async () => {
+      const online = isNativeOnline();
+      setNetworkOnline(online);
+      if (online && user?.id) {
+        await flushOfflineSafeTrackQueue(user.id).catch(() => {});
+      }
+      setVaultQueueCount(getOfflineQueueCount());
+    };
+    window.addEventListener("online", syncConn);
+    window.addEventListener("offline", syncConn);
+    const prevHook = window.WAYORA_NATIVE_CONNECTIVITY_CHANGE;
+    window.WAYORA_NATIVE_CONNECTIVITY_CHANGE = (on) => {
+      prevHook?.(on);
+      void syncConn();
+    };
+    return () => {
+      window.removeEventListener("online", syncConn);
+      window.removeEventListener("offline", syncConn);
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    setHazardsLoading(true);
+    fetchActiveHazards(ac.signal).then(({ rows, error }) => {
+      if (ac.signal.aborted) return;
+      setActiveHazards(rows);
+      setHazardsError(error || "");
+      setHazardsLoading(false);
+    });
+    return () => ac.abort();
+  }, [hazardsRevision]);
+
+  useEffect(() => {
+    if (!intelLayers.radar) return;
+    const ac = new AbortController();
+    fetchRainViewerRadarFrame(ac.signal)
+      .then((frame) => {
+        if (!ac.signal.aborted) setRadarFrame(frame);
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setRadarFrame(null);
+      });
+    return () => ac.abort();
+  }, [intelLayers.radar]);
   const [navActive, setNavActive] = useState(false),
     [navFollow, setNavFollow] = useState(true),
     [navGps, setNavGps] = useState(null),
@@ -252,6 +435,11 @@ export default function Explorer({ user, login }) {
   }
   function stopNavigation() {
     window.WayoraNative?.stopNavigationTracking?.();
+    try {
+      localStorage.removeItem("wayora_active_nav_snapshot_v1");
+    } catch {
+      /* ignore */
+    }
     rerouteAbortRef.current?.abort();
     navSpeakerRef.current?.destroy();
     originalNavRouteRef.current = null;
@@ -571,6 +759,7 @@ export default function Explorer({ user, login }) {
 
   async function scoreCandidate(r, nextWidth, nextPages, start, signal, onFastLocal) {
     const camPromise = loadCameraEvidence(r, signal).catch(() => null);
+    const weatherPromise = evaluateRouteWeatherAndElevation(r, start, signal).catch(() => null);
     const communitySignals = filterCommunitySignalsForRoute(r, community.reports);
 
     // For Bus + Metro routes, evaluate street POIs, gaps, roads & turns ONLY along street legs
@@ -583,7 +772,7 @@ export default function Explorer({ user, login }) {
         return { sub, startM };
       });
       const quickBucket = [];
-      const [legResults, camData] = await Promise.all([
+      const [legResults, camData, weatherEval] = await Promise.all([
         Promise.all(
           legOffsets.map(({ sub, startM }) =>
             scoreSingleTarget(sub, nextWidth, Math.min(nextPages, 3), start, signal, (localList) => {
@@ -607,7 +796,20 @@ export default function Explorer({ user, login }) {
           ),
         ),
         camPromise,
+        weatherPromise,
       ]);
+      const environmentalHazards = matchHazardsToRoute({
+        route: r,
+        observations: activeHazards,
+        weatherEval,
+        mode: r.mode,
+      });
+      const acousticIntelligence = evaluateAcousticRouteSupport({
+        route: r,
+        observations: acousticObservations,
+        startMs: start,
+      });
+      const roadAnomEval = matchRoadAnomaliesToRoute(r, roadAnomalies);
       const mergedPlaces = [];
       const seenIds = new Set();
       let failedAll = true;
@@ -637,14 +839,19 @@ export default function Explorer({ user, login }) {
             coverage: legResults[0]?.osmData?.coverage || [],
             cameras: camData,
             communitySignals,
+            environmentalHazards,
+            acousticIntelligence,
+            roadAnomalies: roadAnomEval,
           },
           start,
         ),
+        environmentalHazards,
+        acousticIntelligence,
         scoringPending: false,
       };
     }
 
-    const [{ osmData, allMerged }, camData] = await Promise.all([
+    const [{ osmData, allMerged }, camData, weatherEval] = await Promise.all([
       scoreSingleTarget(
         r,
         nextWidth,
@@ -663,7 +870,20 @@ export default function Explorer({ user, login }) {
         },
       ),
       camPromise,
+      weatherPromise,
     ]);
+    const environmentalHazards = matchHazardsToRoute({
+      route: r,
+      observations: activeHazards,
+      weatherEval,
+      mode: r.mode,
+    });
+    const acousticIntelligence = evaluateAcousticRouteSupport({
+      route: r,
+      observations: acousticObservations,
+      startMs: start,
+    });
+    const roadAnomEval = matchRoadAnomaliesToRoute(r, roadAnomalies);
     // Keep very long routes (20-45 km) responsive while preserving every critical/help/open indicator
     let mergedPlaces = allMerged;
     if (allMerged.length > 3000) {
@@ -688,9 +908,19 @@ export default function Explorer({ user, login }) {
     return {
       ...analyseStreetAware(
         r,
-        { ...osmData, places: mergedPlaces, cameras: camData, communitySignals },
+        {
+          ...osmData,
+          places: mergedPlaces,
+          cameras: camData,
+          communitySignals,
+          environmentalHazards,
+          acousticIntelligence,
+          roadAnomalies: roadAnomEval,
+        },
         start,
       ),
+      environmentalHazards,
+      acousticIntelligence,
       scoringPending: false,
     };
   }
@@ -786,6 +1016,7 @@ export default function Explorer({ user, login }) {
     nextPages = pages,
     overrideFrom = null,
     overrideTo = null,
+    onPhase1Ready = null,
   ) {
     e?.preventDefault();
     setSegment(null);
@@ -835,6 +1066,7 @@ export default function Explorer({ user, login }) {
       if (!streamedFirstId || !out.some((r) => r.id === streamedFirstId)) {
         if (out[0]) select(out[0].id);
       }
+      onPhase1Ready?.(out);
       if (isMobile) {
         setMobileSheet("routes");
         setMobileSnap("peek");
@@ -1078,8 +1310,7 @@ export default function Explorer({ user, login }) {
   }, [navActive, r, navSteps, activeNavSample]);
 
   useEffect(() => {
-    const native = window.WayoraNative;
-    if (!navActive || !r?.line?.coordinates?.length || !native?.startNavigationTracking) return;
+    if (!navActive || !r?.line?.coordinates?.length) return;
     const routeSteps = normalizeNavSteps(r).map((step) => ({
       startKm: step.startKm,
       endKm: step.endKm,
@@ -1087,15 +1318,86 @@ export default function Explorer({ user, login }) {
       instruction: step.instruction,
     }));
     const title = `${from.label?.split(",")[0] || "Start"} → ${to.label?.split(",")[0] || "Destination"}`;
-    native.startNavigationTracking(JSON.stringify({
+    const restorablePayload = {
+      journeyId: safetySessionId || `wayora-${Date.now()}`,
       title,
       mode,
+      from,
+      to,
       totalKm: r.km || 0,
       totalSeconds: r.time || 0,
       coordinates: r.line.coordinates,
       steps: routeSteps,
-    }));
-  }, [navActive, r?.id, r?.line?.coordinates, mode, from.label, to.label]);
+      routeSnapshot: {
+        id: r.id,
+        distance: r.distance,
+        time: r.time,
+        km: r.km,
+        score: r.score,
+        band: r.band,
+        components: r.components || null,
+        line: r.line,
+        steps: r.steps || routeSteps,
+        roadSteps: r.roadSteps || routeSteps,
+        activity: r.activity || 0,
+        longest: r.longest || 0,
+        road: r.road ?? null,
+        turns: r.turns || 0,
+        help: (r.help || []).slice(0, 20),
+        places: [],
+      },
+      savedAt: Date.now(),
+    };
+    const serialized = JSON.stringify(restorablePayload);
+    try {
+      localStorage.setItem("wayora_active_nav_snapshot_v1", serialized);
+    } catch {
+      /* ignore quota */
+    }
+    window.WayoraNative?.startNavigationTracking?.(serialized);
+  }, [navActive, r?.id, r?.line?.coordinates, mode, from.label, to.label, safetySessionId]);
+
+  // Auto-restore active live navigation when reopening Android app or page
+  const navRestoredOnceRef = useRef(false);
+  useEffect(() => {
+    if (navRestoredOnceRef.current) return;
+    navRestoredOnceRef.current = true;
+    try {
+      let parsed = null;
+      const nativeSnapFn = window.WayoraNative?.getActiveNavigationSnapshot;
+      if (typeof nativeSnapFn === "function") {
+        const nativeSnap = JSON.parse(nativeSnapFn() || "{}");
+        if (!nativeSnap.active) {
+          localStorage.removeItem("wayora_active_nav_snapshot_v1");
+          return;
+        }
+        if (nativeSnap.routeJson) {
+          parsed = JSON.parse(nativeSnap.routeJson);
+        }
+      }
+      if (!parsed) {
+        const raw = localStorage.getItem("wayora_active_nav_snapshot_v1");
+        if (raw) parsed = JSON.parse(raw);
+      }
+      if (!parsed?.routeSnapshot?.line?.coordinates?.length) return;
+      // Ignore stale snapshots older than 6 hours
+      if (parsed.savedAt && Date.now() - parsed.savedAt > 6 * 3600_000) {
+        localStorage.removeItem("wayora_active_nav_snapshot_v1");
+        return;
+      }
+      if (parsed.from?.coords) setFrom(parsed.from);
+      if (parsed.to?.coords) setTo(parsed.to);
+      if (["walk", "motorcycle", "drive", "bus"].includes(parsed.mode)) setMode(parsed.mode);
+      const restored = parsed.routeSnapshot;
+      setRoutes([restored]);
+      select(restored.id);
+      setTimeout(() => {
+        startNavigation(restored);
+      }, 80);
+    } catch {
+      /* ignore corrupt snapshot */
+    }
+  }, []);
 
   useEffect(() => {
     const native = window.WayoraNative;
@@ -1116,24 +1418,534 @@ export default function Explorer({ user, login }) {
   const guardianSendingRef = useRef(false);
   const liveBroadcasterRef = useRef(null);
   const originalNavRouteRef = useRef(null);
-  const safetySessionId = useMemo(
-    () => (user?.id ? getOrCreateSafetySessionId(user.id) : ""),
-    [user?.id],
-  );
+
+  // Auto-toggle Two-Wheeler SensorManager during explicit 2W navigation when opted in
+  useEffect(() => {
+    if (navActive && mode === "motorcycle" && featurePrefs.enableRoadConditionSensors) {
+      window.WayoraNative?.startRoadConditionSensing?.();
+      return () => window.WayoraNative?.stopRoadConditionSensing?.();
+    }
+    window.WayoraNative?.stopRoadConditionSensing?.();
+    return undefined;
+  }, [navActive, mode, featurePrefs.enableRoadConditionSensors]);
 
   useEffect(() => {
-    if (!navActive || !r || !user?.id || !safetySessionId) {
+    const onRoadCandidate = async (jsonStr) => {
+      try {
+        const c = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+        const loc = activeNavSample?.coords || position?.coords;
+        if (user?.id && Array.isArray(loc) && loc.length >= 2) {
+          await submitRoadAnomalyCandidate({
+            coords: loc,
+            anomalyType: c.anomalyType,
+            peakG: c.peakG,
+            journeyToken: safetySessionId || user.id,
+          }).catch(() => {});
+          setHazardsRevision((n) => n + 1);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    window.WAYORA_NATIVE_ROAD_ANOMALY = onRoadCandidate;
+    return () => {
+      if (window.WAYORA_NATIVE_ROAD_ANOMALY === onRoadCandidate) {
+        delete window.WAYORA_NATIVE_ROAD_ANOMALY;
+      }
+    };
+  }, [user?.id, activeNavSample?.coords, position?.coords, safetySessionId]);
+
+  useEffect(() => {
+    const onObs = async (jsonStr) => {
+      try {
+        const obs = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+        setAcousticSensing((prev) => ({ ...prev, lastObservation: obs }));
+        const c = activeNavSample?.coords || position?.coords;
+        if (user?.id && Array.isArray(c) && c.length >= 2) {
+          await submitAggregatedAcousticObservation({
+            coords: c,
+            soundCategory: obs.soundCategory,
+            confidence: obs.confidence,
+            soundLevelBand: obs.soundLevelBand,
+            sourceType: obs.sourceType || "ondevice_dsp",
+            sessionToken: safetySessionId || user.id,
+          }).catch(() => {});
+          setHazardsRevision((n) => n + 1);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    const onState = (state, detail) => {
+      setAcousticSensing((prev) => ({
+        ...prev,
+        running: state === "active" || state === "paused",
+        paused: state === "paused",
+        statusLabel: detail || state,
+      }));
+    };
+    window.WAYORA_NATIVE_ACOUSTIC_OBSERVATION = onObs;
+    window.WAYORA_NATIVE_ACOUSTIC_STATE = onState;
+    return () => {
+      if (window.WAYORA_NATIVE_ACOUSTIC_OBSERVATION === onObs) {
+        delete window.WAYORA_NATIVE_ACOUSTIC_OBSERVATION;
+      }
+      if (window.WAYORA_NATIVE_ACOUSTIC_STATE === onState) {
+        delete window.WAYORA_NATIVE_ACOUSTIC_STATE;
+      }
+    };
+  }, [user?.id, activeNavSample?.coords, position?.coords, safetySessionId]);
+
+  // Remote Demo Trigger Listener (unlisted /lab-remote -> Android/Web session)
+  useEffect(() => {
+    const onDemoTrigger = (ev) => {
+      const action = ev?.detail?.action;
+      if (!action) return;
+      const anchor =
+        activeNavSample?.coords ||
+        position?.coords ||
+        r?.geometry?.coordinates?.[Math.floor((r?.geometry?.coordinates?.length || 1) / 2)] ||
+        from?.coords ||
+        DEFAULT_BLR_CENTER;
+      const [lon, lat] = anchor;
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(Date.now() + 2 * 3600_000).toISOString();
+
+      if (action === "hazard_waterlogging" || action === "hazard_pothole") {
+        const isWater = action === "hazard_waterlogging";
+        const marker = {
+          id: `demo-hz-${Date.now()}`,
+          hazard_type: isWater ? "waterlogging" : "pothole",
+          latitude: lat + 0.0012,
+          longitude: lon + 0.0011,
+          affected_modes: isWater ? ["walk", "two_wheeler", "car"] : ["two_wheeler", "car"],
+          severity: isWater ? "high" : "severe",
+          description: isWater
+            ? "[Demo Trigger] Deep waterlogging near underpass dip"
+            : "[Demo Trigger] Severe cratered pothole on main carriageway",
+          source: "demo_trigger",
+          confidence_score: 0.9,
+          verification_status: isWater ? "corroborated" : "verified",
+          observed_at: nowIso,
+          expires_at: expIso,
+          report_count: 3,
+        };
+        setIntelLayers((prev) => ({ ...prev, hazards: true }));
+        setActiveHazards((prev) => [marker, ...prev]);
+        setSelectedIntelMarker({ kind: "hazard", data: marker });
+      } else if (action === "weather_storm_alert") {
+        setIntelLayers((prev) => ({ ...prev, floodScreening: true }));
+        setRoutes((curr) =>
+          curr.map((item) => ({
+            ...item,
+            environmentalHazards: {
+              ...(item.environmentalHazards || {}),
+            worstWeather: {
+              temperatureC: 21,
+              feelsLikeC: 22,
+              precipitationMm: 18.4,
+              precipProbPct: 90,
+              windKmh: 28,
+              condition: "Heavy rainstorm [Demo]",
+              passMs: Date.now(),
+            },
+              floodScreeningZones: [
+                {
+                  id: `demo-flood-${Date.now()}`,
+                  latitude: lat,
+                  longitude: lon,
+                  elevationM: 878,
+                  localDropM: 4.6,
+                  riskBand: "moderate_screening",
+                  note: "[Demo Trigger] Low-lying road dip screened during heavy rain",
+                },
+              ],
+            },
+          })),
+        );
+      } else if (action === "safetrack_offline_drop") {
+        setNetworkOnline(false);
+        recordIncidentEvent({
+          journeyId: safetySessionId || "demo-journey",
+          userId: user?.id || "",
+          eventType: "network_loss",
+          latitude: lat,
+          longitude: lon,
+          accuracyM: 18,
+          summaryPublic: "[Demo Trigger] Connection lost — queued GPS fix locally",
+          sensitivePayload: { demo: true, note: "Offline GPS fix preserved in Keystore vault" },
+        }).then(() => setVaultQueueCount(getOfflineQueueCount()));
+      } else if (action === "safetrack_offline_recover") {
+        setNetworkOnline(true);
+        recordIncidentEvent({
+          journeyId: safetySessionId || "demo-journey",
+          userId: user?.id || "",
+          eventType: "network_recovery",
+          latitude: lat,
+          longitude: lon,
+          accuracyM: 12,
+          summaryPublic: "[Demo Trigger] Connection restored — synced offline SafeTrack queue",
+        })
+          .then(() => (user?.id ? flushOfflineSafeTrackQueue(user.id) : null))
+          .finally(() => setVaultQueueCount(getOfflineQueueCount()));
+      } else if (action === "vault_incident_marker") {
+        recordIncidentEvent({
+          journeyId: safetySessionId || "demo-journey",
+          userId: user?.id || "",
+          eventType: "user_incident_marker",
+          latitude: lat,
+          longitude: lon,
+          accuracyM: 14,
+          summaryPublic: "[Demo Trigger] User-marked incident sealed in Vault",
+          sensitivePayload: { demo: true, label: "Manual SafeTrack incident marker" },
+        }).then(() => setVaultQueueCount(getOfflineQueueCount()));
+      } else if (action === "vehicle_open_scanner") {
+        setVehicleVerifyOpen(true);
+      } else if (action === "vehicle_confirm_demo_cab") {
+        setVerifiedVehicle({
+          journey_id: safetySessionId || "demo-journey",
+          confirmed_registration: "KA-03-MW-4821",
+          boarding_at: nowIso,
+          boarding_lat: lat,
+          boarding_lon: lon,
+          confirmation_status: "confirmed",
+          capture_status: "demo_trigger",
+        });
+      } else if (action === "vehicle_route_deviation") {
+        setVehicleMonitorState({
+          deviating: true,
+          offRouteMetres: 340,
+          durationSec: 52,
+          progressingTowardDest: false,
+          reason: "[Demo Trigger] Vehicle 340m off planned route & moving away from destination",
+        });
+      } else if (action === "acoustic_burst_crowd" || action === "acoustic_burst_loud") {
+        const isLoud = action === "acoustic_burst_loud";
+        setIntelLayers((prev) => ({ ...prev, acoustic: true }));
+        setShowAcousticPanel(true);
+        const obs = {
+          id: `demo-ac-${Date.now()}`,
+          segment_id: `demo_seg_${lon.toFixed(3)}_${lat.toFixed(3)}`,
+          center_lat: lat,
+          center_lon: lon,
+          latitude: lat,
+          longitude: lon,
+          sound_category: isLoud ? "unusually_loud" : "general_crowd_ambience",
+          confidence: isLoud ? 0.91 : 0.86,
+          sound_level_band: isLoud ? "very_loud" : "moderate",
+          observation_count: 4,
+          time_window: acousticWindow,
+          source_type: "demo_trigger",
+          last_observed_at: nowIso,
+          expires_at: expIso,
+        };
+        setAcousticObservations((prev) => [obs, ...prev]);
+        setAcousticSensing((prev) => ({
+          ...prev,
+          statusLabel: `[Demo Trigger] ${isLoud ? "Unusually loud (91%)" : "Crowd ambience (86%)"}`,
+          lastObservation: obs,
+        }));
+      } else if (action === "road_pothole_anomaly" || action === "road_speed_breaker") {
+        const isPothole = action === "road_pothole_anomaly";
+        setIntelLayers((prev) => ({ ...prev, roadAnomalies: true }));
+        const anomaly = {
+          id: `demo-road-${Date.now()}`,
+          anomaly_type: isPothole ? "pothole" : "speed_breaker",
+          latitude: lat - 0.0009,
+          longitude: lon + 0.0008,
+          confidence: isPothole ? 0.84 : 0.79,
+          corroboration_count: 3,
+          affected_modes: ["two_wheeler", "car"],
+          source: "demo_trigger",
+          last_observed_at: nowIso,
+          expires_at: expIso,
+        };
+        setRoadAnomalies((prev) => [anomaly, ...prev]);
+        setSelectedIntelMarker({ kind: "road_anomaly", data: anomaly });
+      } else if (action === "coride_open_modal") {
+        setCoRideOpen(true);
+      } else if (action === "coride_arrival_event") {
+        setCoRideOpen(true);
+      } else if (action === "gemini_welfare_dark_offroute") {
+        setWelfareAlert({
+          id: `welfare-demo-${Date.now()}`,
+          reason: "Off planned route in a low-activity / dark stretch (290 m off corridor)",
+          detail:
+            "Low surrounding shop lighting & 290 m route deviation detected. Confirm safety or WAYORA will alert your SafeTrack Guardian by email.",
+          offRouteMetres: 290,
+          darkStretch: true,
+          autoCaptureOnTimeout: Boolean(featurePrefs.enableEmergencyVisibleCapture),
+        });
+      } else if (action === "gemini_weather_hazard_brief") {
+        const summary = [
+          activeHazards.length ? `${activeHazards.length} active hazard(s)` : null,
+          roadAnomalies.length ? `${roadAnomalies.length} road anomaly marker(s)` : null,
+          r?.environmentalHazards?.worstWeather
+            ? `${r.environmentalHazards.worstWeather.condition} (${r.environmentalHazards.worstWeather.precipProbPct ?? 0}% rain)`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(", ");
+        const spoken = summary
+          ? `Wayora advisory: detected ${summary}. Drive carefully or ask me to switch to the safest route.`
+          : "Wayora advisory: no severe hazards right now, and your route monitors remain active.";
+        speakSafetyCheckPrompt(spoken);
+        window.dispatchEvent(
+          new CustomEvent("wayora:gemini-warning-prompt", {
+            detail: {
+              autoConnect: false,
+              prompt:
+                "[SYSTEM SAFETY BRIEFING] Call get_environmental_and_trip_warnings right now and give the user a crisp 1-2 sentence spoken warning about any hazards, heavy rain, flood screening, 2W road anomalies, acoustic spikes, or route deviations.",
+            },
+          }),
+        );
+      }
+    };
+    window.addEventListener(DEMO_TRIGGER_EVENT, onDemoTrigger);
+    return () => window.removeEventListener(DEMO_TRIGGER_EVENT, onDemoTrigger);
+  }, [user?.id, activeNavSample?.coords, position?.coords, r, from?.coords, safetySessionId, acousticWindow, featurePrefs.enableEmergencyVisibleCapture, activeHazards.length, roadAnomalies.length]);
+
+  const exploreBackRef = useRef({});
+  exploreBackRef.current = {
+    welfareAlert,
+    sosCaptureOpen,
+    hazardReportOpen,
+    vehicleVerifyOpen,
+    coRideOpen,
+    showAcousticPanel,
+    showIntelPanel,
+    selectedIntelMarker,
+    mobileVoiceOpen,
+    insightsTab,
+    discovery,
+    selectedMapPoi,
+    place,
+    communitySelected: community.selected,
+    communityPicking: community.picking,
+    pickingVia,
+    mapPickMode,
+    pickingHazardPin,
+    segment,
+    mobileSheet,
+    mobileSnap,
+    mobilePrevSheet,
+    hasRoutes: routes.length > 0,
+    atlasApi,
+  };
+  useEffect(() => {
+    const onAndroidBack = (ev) => {
+      if (ev.defaultPrevented) return;
+      const s = exploreBackRef.current;
+      if (s.welfareAlert) { setWelfareAlert(null); ev.preventDefault(); return; }
+      if (s.hazardReportOpen) { setHazardReportOpen(false); ev.preventDefault(); return; }
+      if (s.vehicleVerifyOpen) { setVehicleVerifyOpen(false); ev.preventDefault(); return; }
+      if (s.coRideOpen) { setCoRideOpen(false); ev.preventDefault(); return; }
+      if (s.showAcousticPanel) { setShowAcousticPanel(false); ev.preventDefault(); return; }
+      if (s.showIntelPanel) { setShowIntelPanel(false); ev.preventDefault(); return; }
+      if (s.selectedIntelMarker) { setSelectedIntelMarker(null); ev.preventDefault(); return; }
+      if (s.sosCaptureOpen) { setSosCaptureOpen(false); ev.preventDefault(); return; }
+      if (s.mobileVoiceOpen) {
+        window.dispatchEvent(new Event("wayora:close-gemini"));
+        ev.preventDefault();
+        return;
+      }
+      if (s.insightsTab) { setInsightsTab(null); ev.preventDefault(); return; }
+      if (s.discovery) { openDiscovery(null); ev.preventDefault(); return; }
+      if (s.atlasApi?.closeOpenPopup?.()) { ev.preventDefault(); return; }
+      if (s.atlasApi?.isWeatherOpen?.()) {
+        s.atlasApi.closeWeather();
+        ev.preventDefault();
+        return;
+      }
+      if (s.selectedMapPoi || s.place) {
+        setSelectedMapPoi(null);
+        pick("");
+        if (s.mobileSheet === "place") {
+          setMobileSheet(
+            s.mobilePrevSheet && s.mobilePrevSheet !== "place"
+              ? s.mobilePrevSheet
+              : s.hasRoutes
+                ? "routes"
+                : null,
+          );
+          setMobileSnap(s.mobilePrevSheet === "routes" || s.hasRoutes ? "peek" : "half");
+        }
+        ev.preventDefault();
+        return;
+      }
+      if (s.communitySelected) {
+        community.select(null);
+        if (s.mobileSheet === "report") {
+          setMobileSheet(
+            s.mobilePrevSheet && s.mobilePrevSheet !== "report"
+              ? s.mobilePrevSheet
+              : s.hasRoutes
+                ? "routes"
+                : null,
+          );
+          setMobileSnap("peek");
+        }
+        ev.preventDefault();
+        return;
+      }
+      if (s.pickingVia || s.mapPickMode || s.pickingHazardPin || s.communityPicking) {
+        setPickingVia(false);
+        setMapPickMode(null);
+        setPickingHazardPin(false);
+        community.pick(false);
+        ev.preventDefault();
+        return;
+      }
+      if (s.segment) { setSegment(null); ev.preventDefault(); return; }
+      const navEv = new CustomEvent("wayora:close-nav-steps", { cancelable: true });
+      window.dispatchEvent(navEv);
+      if (navEv.defaultPrevented) {
+        ev.preventDefault();
+        return;
+      }
+      if (s.mobileSheet) {
+        if (s.mobileSnap === "full") setMobileSnap("half");
+        else if (s.mobileSnap === "half" && s.mobileSheet === "routes") setMobileSnap("peek");
+        else setMobileSheet(null);
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener("wayora:android-back", onAndroidBack);
+    return () => window.removeEventListener("wayora:android-back", onAndroidBack);
+  }, []);
+
+  async function handleWelfareConfirmSafe(replySource = "tap") {
+    const active = welfareAlert;
+    setWelfareAlert(null);
+    const coords = navGps?.coords || position?.coords || from?.coords || null;
+    await recordIncidentEvent({
+      userId: user?.id || "",
+      journeyId: safetySessionId || "wayora-trip",
+      eventType: "user_confirmed_safe",
+      latitude: coords ? coords[1] : null,
+      longitude: coords ? coords[0] : null,
+      accuracyM: Math.round((navGps?.accuracy ?? position?.accuracy) || 20),
+      summaryPublic: `Safety check confirmed OK via ${replySource}${active?.darkStretch ? " (dark off-route stretch)" : ""}`,
+    });
+    speakSafetyCheckPrompt("Glad you are safe. Continuing normal Wayora monitoring.");
+  }
+
+  async function handleWelfareEscalateNow(alertObj, isTimeout = false) {
+    setWelfareAlert(null);
+    const coords = navGps?.coords || position?.coords || from?.coords || null;
+    const jId = safetySessionId || "wayora-trip";
+    const offMetres = alertObj?.offRouteMetres ?? Math.round(navProgress?.distanceFromRouteM || 0);
+    await recordIncidentEvent({
+      userId: user?.id || "",
+      journeyId: jId,
+      eventType: isTimeout ? "welfare_no_response_escalation" : "user_triggered_guardian_alert",
+      latitude: coords ? coords[1] : null,
+      longitude: coords ? coords[0] : null,
+      accuracyM: Math.round((navGps?.accuracy ?? position?.accuracy) || 25),
+      summaryPublic: isTimeout
+        ? `No reply to spoken safety check (${offMetres}m off route) — Guardian alert initiated`
+        : "Traveler requested immediate Guardian safety alert",
+      sensitivePayload: {
+        reason: alertObj?.reason || "",
+        verifiedVehicle: verifiedVehicle?.confirmed_registration || null,
+        timeoutEscalation: isTimeout,
+      },
+    });
+    setVaultQueueCount(getOfflineQueueCount());
+
+    const shouldCapture = Boolean(
+      alertObj?.autoCaptureOnTimeout ??
+        alertObj?.includeLiveCapture ??
+        featurePrefs.enableEmergencyVisibleCapture,
+    );
+    const cfg = loadSafetyConfig(user?.id || "");
+    if (cfg?.guardianEmail) {
+      sendBrevoDeviationAlert({
+        alertType: isTimeout ? "welfare_timeout" : "manual_sos",
+        distressStreamActive: shouldCapture,
+        config: {
+          ...cfg,
+          customNote: isTimeout
+            ? `Unanswered WAYORA spoken welfare check after ${alertObj?.reason || "off-route in dark stretch"}.`
+            : `Traveler pressed Alert Guardian during WAYORA safety check (${alertObj?.reason || ""}).`,
+        },
+        userId: user?.id || "",
+        travelerName: cfg.senderName || user?.user_metadata?.full_name || "Wayora Commuter",
+        destinationLabel: to.label || "Planned destination",
+        plannedRouteLabel: verifiedVehicle?.confirmed_registration
+          ? `Plate ${verifiedVehicle.confirmed_registration}`
+          : "Active Wayora Route",
+        coords,
+        offRouteMetres: offMetres,
+        sessionId: jId,
+      }).catch(() => {});
+    }
+
+    if (shouldCapture) {
+      setSosCaptureOpen(true);
+    }
+    speakSafetyCheckPrompt(
+      cfg?.guardianEmail
+        ? "Guardian email warning initiated and logged in your SafeTrack Vault."
+        : "Safety escalation logged in your SafeTrack Vault.",
+    );
+  }
+
+  // Automatic spoken welfare trigger during navigation when off-route in a dark/low-activity stretch or severe vehicle deviation
+  useEffect(() => {
+    if (!navActive || !featurePrefs.enableGeminiProactiveWelfare || welfareAlert) return;
+    const now = Date.now();
+    if (now - lastWelfareAutoAtRef.current < 180_000) return;
+
+    const hourIst = Number(DateTime.now().setZone("Asia/Kolkata").toFormat("H"));
+    const isNight = hourIst >= 20 || hourIst < 6;
+    const isDarkRoute = (r?.longest || 0) >= 120 || isNight;
+    const offRoute = Boolean(navProgress?.isOffRoute);
+    const severeVehicleDev = Boolean(vehicleMonitorState?.alertGuardian);
+
+    if ((offRoute && isDarkRoute) || severeVehicleDev) {
+      lastWelfareAutoAtRef.current = now;
+      const distM = Math.round(
+        severeVehicleDev ? vehicleMonitorState.offRouteMetres || 0 : navProgress?.distanceFromRouteM || 0,
+      );
+      setWelfareAlert({
+        id: `welfare-auto-${now}`,
+        reason: severeVehicleDev
+          ? `Unexpected vehicle deviation (${distM} m off planned corridor)`
+          : `Off planned route (${distM} m) in a low-activity / dark corridor`,
+        detail: "Confirm you are fine or WAYORA will automatically email your SafeTrack Guardian.",
+        offRouteMetres: distM,
+        darkStretch: isDarkRoute,
+        autoCaptureOnTimeout: Boolean(featurePrefs.enableEmergencyVisibleCapture),
+      });
+    }
+  }, [navActive, navProgress?.isOffRoute, navProgress?.distanceFromRouteM, vehicleMonitorState?.alertGuardian, vehicleMonitorState?.offRouteMetres, featurePrefs.enableGeminiProactiveWelfare, featurePrefs.enableEmergencyVisibleCapture, r?.longest, welfareAlert]);
+
+  useEffect(() => {
+    if ((!navActive && !sosCaptureOpen) || !safetySessionId) {
       liveBroadcasterRef.current?.stop();
       liveBroadcasterRef.current = null;
       return;
     }
     const broadcaster = createLiveTrackBroadcaster(safetySessionId);
     liveBroadcasterRef.current = broadcaster;
+    if (sosCaptureOpen && !navActive && position?.coords) {
+      broadcaster.push({
+        travelerName:
+          user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter",
+        destinationLabel: to.label || "Live SOS Check-in",
+        coords: position.coords,
+        offRouteMetres: 0,
+        thresholdMeters: 500,
+        connectionState: networkOnline ? "online" : "offline",
+        pendingQueueCount: vaultQueueCount,
+      });
+    }
     return () => {
       broadcaster.stop();
       liveBroadcasterRef.current = null;
     };
-  }, [navActive, r, user?.id, safetySessionId]);
+  }, [navActive, sosCaptureOpen, r, user?.id, safetySessionId]);
 
   useEffect(() => {
     if (!user?.id || !navActive || !r || !navProgress || simActive) {
@@ -1169,8 +1981,41 @@ export default function Explorer({ user, login }) {
         thresholdMeters: cfg.deviationMeters,
         speedMs: activeNavSample?.speed,
         accuracyM: activeNavSample?.accuracy,
+        connectionState: networkOnline ? "online" : "offline",
+        pendingQueueCount: vaultQueueCount,
+        vehicleInfo: verifiedVehicle
+          ? {
+              plate: verifiedVehicle.confirmed_registration,
+              confirmed: verifiedVehicle.confirmation_status === "user_confirmed",
+              boardedAt: verifiedVehicle.boarding_timestamp,
+            }
+          : null,
       });
     }
+
+    // Extended Vehicle & Deviation Progress Monitoring (Phase 3)
+    const nowTs = Date.now();
+    if (originalDriftM >= (cfg.deviationMeters || 500)) {
+      if (!deviationStartedAtRef.current) deviationStartedAtRef.current = nowTs;
+    } else {
+      deviationStartedAtRef.current = 0;
+    }
+    const devDurationSec = deviationStartedAtRef.current
+      ? (nowTs - deviationStartedAtRef.current) / 1000
+      : 0;
+    const vMonitor = evaluateVehicleRouteMonitoring({
+      currentCoords: liveCoords,
+      previousCoords: prevCoordsRef.current,
+      destinationCoords: to.coords,
+      offRouteMetres: originalDriftM,
+      deviationDurationSec: devDurationSec,
+      thresholdMeters: cfg.deviationMeters || 500,
+      activeHazards,
+      prevDestDistM: prevDestDistRef.current,
+    });
+    setVehicleMonitorState(vMonitor);
+    prevCoordsRef.current = liveCoords || prevCoordsRef.current;
+    if (Number.isFinite(vMonitor.destDistM)) prevDestDistRef.current = vMonitor.destDistM;
 
     const verdict = shouldTriggerDeviationAlert(
       originalDriftM,
@@ -1191,6 +2036,8 @@ export default function Explorer({ user, login }) {
     const travelerName =
       user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter";
     sendBrevoDeviationAlert({
+      alertType: vehicleMonitorState?.alertGuardian ? "vehicle_deviation" : "deviation",
+      distressStreamActive: Boolean(sosCaptureOpen),
       config: cfg,
       userId: user.id,
       travelerName,
@@ -1663,10 +2510,11 @@ export default function Explorer({ user, login }) {
         query,
         centerSource,
         count: ranked.length,
-        places: ranked.map(({ item: _omit, name, distanceM, status, openingHours }) => ({
+        places: ranked.map(({ item, name, distanceM, status, openingHours }) => ({
           name,
           distanceM,
           status,
+          coords: item?.coords || null,
           ...(openingHours ? { openingHours } : {}),
         })),
         ...(isBusQuery && bmtcStops.length ? { bmtcBusSchedules: bmtcStops.map(compactBusStop) } : {}),
@@ -1744,7 +2592,12 @@ export default function Explorer({ user, login }) {
     if (name === "plan_route") {
       const targetMode = ["walk", "motorcycle", "drive", "bus"].includes(args.mode) ? args.mode : mode;
       if (targetMode !== mode) setMode(targetMode);
-      const bias = position?.coords || from.coords || [77.5946, 12.9716];
+      if (navActive) {
+        stopNavigation();
+      }
+      setSelectedMapPoi(null);
+      community.select(null);
+      const bias = navGps?.coords || position?.coords || from.coords || [77.5946, 12.9716];
       let nextFrom = from;
       if (args.fromQuery) {
         const hits = await geocodePlace(args.fromQuery, undefined, true, bias).catch(() => []);
@@ -1767,8 +2620,159 @@ export default function Explorer({ user, login }) {
       const nextTo = toHits[0];
       setTo(nextTo);
       recordDestination(nextTo);
-      void compare(null, targetMode, width, pages, nextFrom, nextTo);
-      return { status: "started", from: nextFrom.label, to: nextTo.label, mode: targetMode };
+      let firstPhaseRoutes = [];
+      await new Promise((resolvePhase1) => {
+        void compare(null, targetMode, width, pages, nextFrom, nextTo, (readyRoutes) => {
+          firstPhaseRoutes = readyRoutes || [];
+          resolvePhase1();
+        }).then(() => resolvePhase1());
+      });
+      const chosen = firstPhaseRoutes[0] || null;
+      if (args.autoStartNav && chosen) {
+        startNavigation(chosen);
+      }
+      return {
+        status: args.autoStartNav && chosen ? "navigating" : "routes_computed",
+        exitedPreviousNav: Boolean(navActive),
+        from: nextFrom.label,
+        to: nextTo.label,
+        mode: targetMode,
+        minutes: chosen ? Math.ceil(chosen.time / 60) : null,
+      };
+    }
+    if (name === "route_to_nearest_safe_place") {
+      const safeMode = ["walk", "motorcycle", "drive", "bus"].includes(args.mode)
+        ? args.mode
+        : "walk";
+      const prevWasNav = Boolean(navActive);
+      if (prevWasNav) stopNavigation();
+      setSelectedMapPoi(null);
+      community.select(null);
+
+      const searchRes = await handleVoiceToolCall("find_nearby_places", {
+        query: args.query || "open shop",
+        onlyOpen: args.onlyOpen !== false,
+        radiusM: 2500,
+      });
+      const top = (searchRes?.places || []).find((p) => Array.isArray(p.coords) && p.coords.length >= 2) || searchRes?.places?.[0];
+      if (!top) {
+        return { error: `Could not locate a nearby '${args.query || "safe place"}'.` };
+      }
+
+      const { center } = await resolveVoiceCenter();
+      const nextFrom = {
+        label: from.label || "Current GPS",
+        coords: center,
+      };
+      setFrom(nextFrom);
+
+      let targetCoords = top.coords;
+      if (!Array.isArray(targetCoords)) {
+        const geo = await geocodePlace(top.name, undefined, true, center).catch(() => []);
+        targetCoords = geo[0]?.coords || null;
+      }
+      if (!Array.isArray(targetCoords)) {
+        return { error: `Found '${top.name}' but could not resolve its map coordinates.` };
+      }
+      const nextTo = { label: top.name, coords: targetCoords };
+      if (safeMode !== mode) setMode(safeMode);
+      setTo(nextTo);
+      recordDestination(nextTo);
+
+      let phase1Routes = [];
+      await new Promise((resolvePhase1) => {
+        void compare(null, safeMode, width, pages, nextFrom, nextTo, (readyRoutes) => {
+          phase1Routes = readyRoutes || [];
+          resolvePhase1();
+        }).then(() => resolvePhase1());
+      });
+      const chosen = phase1Routes[0] || null;
+      if (chosen) {
+        startNavigation(chosen);
+      }
+      return {
+        status: chosen ? "navigating" : "route_failed",
+        exitedPreviousNav: prevWasNav,
+        destination: top.name,
+        distanceM: top.distanceM,
+        placeStatus: top.status,
+        mode: safeMode,
+        etaMinutes: chosen ? Math.ceil(chosen.time / 60) : null,
+      };
+    }
+    if (name === "control_map_layers") {
+      setIntelLayers((prev) => ({
+        ...prev,
+        ...(typeof args.hazards === "boolean" ? { hazards: args.hazards } : {}),
+        ...(typeof args.floodScreening === "boolean" ? { floodScreening: args.floodScreening } : {}),
+        ...(typeof args.radar === "boolean" ? { radar: args.radar } : {}),
+        ...(typeof args.roadAnomalies === "boolean" ? { roadAnomalies: args.roadAnomalies } : {}),
+        ...(typeof args.acoustic === "boolean" ? { acoustic: args.acoustic } : {}),
+      }));
+      if (["evening", "late_evening", "night", "early_morning"].includes(args.acousticTimeWindow)) {
+        setAcousticWindow(args.acousticTimeWindow);
+      }
+      if (["all", "route", "none"].includes(args.poiScope)) {
+        setPoiScope(args.poiScope);
+      }
+      if (args.mapAction === "fit_route" && r) atlasApi?.fitRoute?.();
+      else if (args.mapAction === "center_on_gps") {
+        const c = navGps?.coords || position?.coords;
+        if (c) atlasApi?.flyTo?.(c, 15.5);
+        else locate(true);
+      } else if (args.mapAction === "center_on_start" && from?.coords) {
+        atlasApi?.flyTo?.(from.coords, 15);
+      } else if (args.mapAction === "open_intel_panel") setShowIntelPanel(true);
+      else if (args.mapAction === "close_intel_panel") setShowIntelPanel(false);
+      else if (args.mapAction === "open_acoustic_panel") setShowAcousticPanel(true);
+      else if (args.mapAction === "close_acoustic_panel") setShowAcousticPanel(false);
+      else if (args.mapAction === "open_cctv" && r) setInsightsTab("cameras");
+      return { updated: true, mapAction: args.mapAction || "layers" };
+    }
+    if (name === "manage_safety_tools") {
+      const act = String(args.action || "");
+      if (act === "open_verify_vehicle") {
+        setVehicleVerifyOpen(true);
+        return { opened: "verify_vehicle" };
+      }
+      if (act === "open_coride") {
+        setCoRideOpen(true);
+        return { opened: "co_ride" };
+      }
+      if (act === "open_hazard_report") {
+        setHazardReportOpen(true);
+        return { opened: "hazard_report" };
+      }
+      if (act === "open_settings") {
+        window.dispatchEvent(new CustomEvent("wayora:open-settings", { detail: { tab: "permissions" } }));
+        return { opened: "settings" };
+      }
+      if (act === "mark_vault_incident") {
+        const coords = navGps?.coords || position?.coords || from?.coords || null;
+        await recordIncidentEvent({
+          userId: user?.id || "",
+          journeyId: safetySessionId || "wayora-trip",
+          eventType: "user_incident_marker",
+          latitude: coords ? coords[1] : null,
+          longitude: coords ? coords[0] : null,
+          accuracyM: 20,
+          summaryPublic: args.note || "Voice-triggered incident checkpoint in Vault",
+        });
+        setVaultQueueCount(getOfflineQueueCount());
+        return { savedToVault: true };
+      }
+      if (act === "toggle_2w_sensors") {
+        const running = window.WayoraNative?.isRoadSensorRunning?.();
+        if (running) window.WayoraNative?.stopRoadConditionSensing?.();
+        else window.WayoraNative?.startRoadConditionSensing?.();
+        return { toggled: "2w_sensors" };
+      }
+      if (act === "toggle_acoustic_sensing") {
+        if (acousticSensing.running) window.WayoraNative?.stopAcousticSensing?.();
+        else window.WayoraNative?.startAcousticSensing?.(Boolean(acousticSensing.batteryConscious));
+        return { toggled: "acoustic_sensing" };
+      }
+      return { error: `Unknown tool action: ${act}` };
     }
     if (name === "find_places_along_route") {
       if (!r?.places?.length) {
@@ -1817,6 +2821,76 @@ export default function Explorer({ user, login }) {
       startNavigation(r);
       return { navActive: true, routeId: r.id };
     }
+    if (name === "get_environmental_and_trip_warnings") {
+      return {
+        offRoute: Boolean(navProgress?.isOffRoute),
+        offRouteMetres: Math.round(navProgress?.distanceFromRouteM || 0),
+        longestDarkGapM: r?.longest ? Math.round(r.longest) : 0,
+        activeWelfareAlert: welfareAlert ? { reason: welfareAlert.reason, detail: welfareAlert.detail } : null,
+        worstWeather: r?.environmentalHazards?.worstWeather || null,
+        floodScreeningZonesCount: r?.environmentalHazards?.floodScreeningZones?.length || 0,
+        activeHazards: activeHazards.slice(0, 6).map((h) => ({
+          type: h.hazard_type,
+          severity: h.severity,
+          status: h.verification_status,
+          description: h.description,
+        })),
+        roadAnomaliesCount: roadAnomalies.length,
+        recentAcoustic: acousticSensing?.lastObservation || null,
+        networkOnline,
+        offlineVaultQueueCount: vaultQueueCount,
+        verifiedVehicle: verifiedVehicle?.confirmed_registration || null,
+        vehicleMonitor: vehicleMonitorState || null,
+      };
+    }
+    if (name === "respond_to_safety_warning") {
+      const act = String(args.action || "");
+      if (act === "user_safe") {
+        await handleWelfareConfirmSafe("gemini_voice");
+        return { resolved: true, status: "user_safe" };
+      }
+      if (act === "escalate_guardian") {
+        const wantCapture = Boolean(
+          args.includeLiveCapture || featurePrefs.enableEmergencyVisibleCapture,
+        );
+        await handleWelfareEscalateNow(
+          {
+            ...(welfareAlert || {
+              reason: args.note || "Traveler requested emergency Guardian alert via Gemini Live",
+              offRouteMetres: Math.round(navProgress?.distanceFromRouteM || 0),
+            }),
+            includeLiveCapture: wantCapture,
+          },
+          false,
+        );
+        return {
+          escalated: true,
+          guardianNotified: true,
+          liveCameraAndMicStarted: wantCapture,
+        };
+      }
+      if (act === "open_visible_sos_capture") {
+        setSosCaptureOpen(true);
+        return { captureModalOpened: true };
+      }
+      if (act === "switch_safest_route") {
+        const safest = [...routes].sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
+        if (safest) {
+          select(safest.id);
+          return { switchedToRouteId: safest.id, score: safest.score };
+        }
+        return { error: "No computed routes available to switch." };
+      }
+      if (act === "open_vehicle_verify") {
+        setVehicleVerifyOpen(true);
+        return { opened: "vehicle_verify" };
+      }
+      if (act === "open_hazard_report") {
+        setHazardReportOpen(true);
+        return { opened: "hazard_report" };
+      }
+      return { error: `Unknown warning action: ${act}` };
+    }
     return { error: `Unknown tool: ${name}` };
   }
 
@@ -1830,6 +2904,11 @@ export default function Explorer({ user, login }) {
     if (targetRoute.id !== selected) select(targetRoute.id);
     setSegment(null);
     openDiscovery(null);
+    setSelectedMapPoi(null);
+    community.select(null);
+    setShowIntelPanel(false);
+    setShowAcousticPanel(false);
+    setSelectedIntelMarker(null);
     setInsightsTab(null);
     pick("");
     setPickingVia(false);
@@ -1950,6 +3029,39 @@ export default function Explorer({ user, login }) {
     const t = setInterval(syncClock, 10000);
     return () => clearInterval(t);
   }, [liveNowSync]);
+
+  // Refresh Open-Meteo route weather when user adjusts departure date/time
+  useEffect(() => {
+    if (!r?.line?.coordinates?.length) return;
+    const targetStartMs = DateTime.fromISO(date, { zone }).toMillis();
+    if (!Number.isFinite(targetStartMs)) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      evaluateRouteWeatherAndElevation(r, targetStartMs, ac.signal)
+        .then((wxEval) => {
+          if (ac.signal.aborted || !wxEval?.worstWeather) return;
+          setRoutes((curr) =>
+            curr.map((item) =>
+              item.id === r.id
+                ? {
+                    ...item,
+                    environmentalHazards: {
+                      ...(item.environmentalHazards || {}),
+                      worstWeather: wxEval.worstWeather,
+                      floodScreeningZones: wxEval.floodScreeningZones || item.environmentalHazards?.floodScreeningZones || [],
+                    },
+                  }
+                : item,
+            ),
+          );
+        })
+        .catch(() => {});
+    }, 280);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [r?.id, date]);
 
   async function handleMapPickEndpoint(target, coords) {
     if (!coords) return;
@@ -2432,6 +3544,17 @@ export default function Explorer({ user, login }) {
               {x.etaMeta.delayMin > 0 ? `Google Traffic · +${x.etaMeta.delayMin}m` : "Google Traffic"}
             </span>
           )}
+          {x.environmentalHazards?.worstWeather && (
+            <span className="route-badge">
+              {x.environmentalHazards.worstWeather.temperatureC != null
+                ? `${x.environmentalHazards.worstWeather.temperatureC}°C · `
+                : ""}
+              {x.environmentalHazards.worstWeather.condition}
+              {x.environmentalHazards.worstWeather.precipProbPct != null
+                ? ` · ${x.environmentalHazards.worstWeather.precipProbPct}% rain`
+                : ""}
+            </span>
+          )}
           {isFastest && <span className="route-badge fastest">Fastest</span>}
           {isTopActivity && (
             <span className="route-badge active">Best activity</span>
@@ -2532,6 +3655,111 @@ export default function Explorer({ user, login }) {
       : transitFilter === "metro"
         ? metroRoutes
         : busOnlyRoutes;
+
+  const filteredHazards = useMemo(() => {
+    const minSev = SEVERITY_RANK[hazardFilters.severity] || 0;
+    return activeHazards.filter((h) => {
+      if (hazardFilters.category !== "all" && h.hazard_type !== hazardFilters.category) return false;
+      if (minSev && (SEVERITY_RANK[h.severity] || 1) < minSev) return false;
+      if (hazardFilters.mode !== "all") {
+        const modes = (h.affected_modes || []).map(normalizeTravelModeForHazard);
+        if (!modes.includes(normalizeTravelModeForHazard(hazardFilters.mode))) return false;
+      }
+      return true;
+    });
+  }, [activeHazards, hazardFilters]);
+
+  const activeFloodZones = r?.environmentalHazards?.floodScreeningZones || [];
+
+  const intelligenceOverlay = useMemo(() => {
+    return {
+      hazardFeatures: intelLayers.hazards
+        ? filteredHazards.map((h) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [h.longitude, h.latitude] },
+            properties: {
+              kind: "hazard",
+              id: h.id,
+              color: HAZARD_TYPES[h.hazard_type]?.color || "#f59e0b",
+            },
+          }))
+        : [],
+      floodFeatures: intelLayers.floodScreening
+        ? activeFloodZones.map((z) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: z.coords },
+            properties: { kind: "flood_screen", id: z.id },
+          }))
+        : [],
+      roadAnomalyFeatures: intelLayers.roadAnomalies
+        ? roadAnomalies.map((a) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [a.longitude, a.latitude] },
+            properties: { kind: "road_anomaly", id: a.id },
+          }))
+        : [],
+      acousticActive: Boolean(intelLayers.acoustic),
+      acousticFeatures: intelLayers.acoustic
+        ? acousticObservations
+            .map((o) => {
+              const band = classifyActivityVisualBand(o);
+              const hasLine = Array.isArray(o.segment_coords) && o.segment_coords.length >= 2;
+              const lon = Number(o.center_lon ?? o.longitude);
+              const lat = Number(o.center_lat ?? o.latitude);
+              if (!hasLine && (!Number.isFinite(lon) || !Number.isFinite(lat))) return null;
+              return {
+                type: "Feature",
+                geometry: hasLine
+                  ? { type: "LineString", coordinates: o.segment_coords }
+                  : { type: "Point", coordinates: [lon, lat] },
+                properties: {
+                  kind: "acoustic",
+                  id: o.id || o.segment_id,
+                  color: ACOUSTIC_BAND_COLORS[band] || "#475569",
+                },
+              };
+            })
+            .filter(Boolean)
+        : [],
+      showRadar: Boolean(intelLayers.radar),
+      radarTileUrl: radarFrame?.tileUrl || "",
+      pickingHazard: pickingHazardPin,
+      onPickHazard: (coords) => {
+        setHazardDraftCoords(coords);
+        setPickingHazardPin(false);
+        setHazardReportOpen(true);
+      },
+      onSelectMarker: ({ kind, id }) => {
+        if (kind === "hazard") {
+          const found = activeHazards.find((x) => x.id === id);
+          if (found) setSelectedIntelMarker({ kind: "hazard", raw: found });
+        } else if (kind === "flood_screen") {
+          const found = activeFloodZones.find((x) => x.id === id);
+          if (found) setSelectedIntelMarker({ kind: "flood_screen", raw: found });
+        } else if (kind === "road_anomaly") {
+          const found = roadAnomalies.find((x) => x.id === id);
+          if (found) setSelectedIntelMarker({ kind: "road_anomaly", raw: found });
+        } else if (kind === "acoustic") {
+          const found = acousticObservations.find((x) => (x.id || x.segment_id) === id);
+          if (found) {
+            const band = classifyActivityVisualBand(found);
+            setSelectedIntelMarker({
+              kind: "acoustic",
+              raw: {
+                activityBand: band,
+                activityLevel: band === "insufficient" ? "Insufficient data" : `${band[0].toUpperCase()}${band.slice(1)} acoustic activity`,
+                confidence: found.confidence,
+                observationCount: found.observation_count || 1,
+                dominantCategory: ACOUSTIC_CATEGORIES[found.sound_category] || found.sound_category,
+                isCurrent: Date.now() - Date.parse(found.last_observed_at || 0) < 3 * 3600 * 1000,
+                lastObservedAt: found.last_observed_at,
+              },
+            });
+          }
+        }
+      },
+    };
+  }, [intelLayers, filteredHazards, activeFloodZones, radarFrame, pickingHazardPin, activeHazards, acousticObservations]);
 
   return (
     <main className={`explore-app ${isMobile ? "is-mobile" : ""}`}>
@@ -2839,6 +4067,43 @@ export default function Explorer({ user, login }) {
                 >
                   <Layers size={14} /> Layers
                 </button>
+                <button
+                  type="button"
+                  className={`mobile-float-pill ${showIntelPanel ? "active" : ""}`}
+                  aria-pressed={showIntelPanel}
+                  onClick={() => setShowIntelPanel((v) => !v)}
+                >
+                  <ShieldCheck size={14} /> Intel
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-float-pill ${showAcousticPanel || intelLayers.acoustic ? "active" : ""}`}
+                  aria-pressed={Boolean(showAcousticPanel || intelLayers.acoustic)}
+                  onClick={() => setShowAcousticPanel((v) => !v)}
+                >
+                  Acoustic
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-float-pill ${sosCaptureOpen ? "warn" : ""}`}
+                  onClick={() => setSosCaptureOpen(true)}
+                  title="Broadcast live camera & audio feed to Guardian link"
+                >
+                  Live SOS Cam
+                </button>
+                {r?.environmentalHazards?.worstWeather && (
+                  <button
+                    type="button"
+                    className={`mobile-float-pill ${atlasApi?.isWeatherOpen?.() ? "active" : ""}`}
+                    onClick={() => atlasApi?.toggleWeather?.()}
+                    title="Open-Meteo passing-time route weather"
+                  >
+                    {r.environmentalHazards.worstWeather.temperatureC != null
+                      ? `${r.environmentalHazards.worstWeather.temperatureC}°C · `
+                      : ""}
+                    {r.environmentalHazards.worstWeather.condition}
+                  </button>
+                )}
                 {r && (
                   <button
                     type="button"
@@ -2962,6 +4227,17 @@ export default function Explorer({ user, login }) {
           poiScope={poiScope}
           onChangePoiScope={setPoiScope}
           onAtlasApi={setAtlasApi}
+          intelligenceOverlay={intelligenceOverlay}
+          showIntelPanel={showIntelPanel}
+          onToggleIntelPanel={() => {
+            setShowAcousticPanel(false);
+            setShowIntelPanel((v) => !v);
+          }}
+          showAcousticPanel={showAcousticPanel}
+          onToggleAcousticPanel={() => {
+            setShowIntelPanel(false);
+            setShowAcousticPanel((v) => !v);
+          }}
           onPickVia={addCustomVia}
           onClearVias={() => {
             setCustomVias([]);
@@ -3007,6 +4283,31 @@ export default function Explorer({ user, login }) {
               rerouting={navRerouting}
               gpsError={navGpsError}
               accuracy={activeNavSample?.accuracy}
+              online={networkOnline}
+              queueCount={vaultQueueCount}
+              verifiedVehicle={verifiedVehicle}
+              vehicleMonitor={vehicleMonitorState}
+              onOpenVerifyVehicle={() => setVehicleVerifyOpen(true)}
+              onOpenCoRide={() => setCoRideOpen(true)}
+              onOpenSosCam={() => setSosCaptureOpen(true)}
+              onMarkIncident={async () => {
+                const c = activeNavSample?.coords || position?.coords;
+                await recordIncidentEvent({
+                  userId: user?.id || "",
+                  journeyId: safetySessionId || `nav-${Date.now()}`,
+                  eventType: "user_incident",
+                  latitude: Array.isArray(c) ? c[1] : null,
+                  longitude: Array.isArray(c) ? c[0] : null,
+                  accuracyM: activeNavSample?.accuracy || null,
+                  summaryPublic: "Incident marker dropped during active navigation",
+                  sensitiveDetails: {
+                    routeLabel: r?.label || "Active Route",
+                    vehiclePlate: verifiedVehicle?.confirmed_registration || null,
+                  },
+                });
+                setVaultQueueCount(getOfflineQueueCount());
+                setGeo("Encrypted incident marker saved to SafeTrack Vault.");
+              }}
               onExit={stopNavigation}
             />
           }
@@ -3564,6 +4865,123 @@ export default function Explorer({ user, login }) {
         showCamerasOnMap={showCameras}
         onToggleCamerasOnMap={() => setShowCameras((v) => !v)}
         onCamerasLoaded={(data) => setRouteCameras(data?.mapped?.cameras || [])}
+      />
+      {showIntelPanel && (
+        <IntelligenceLayersBar
+          layers={intelLayers}
+          onToggleLayer={(key) => setIntelLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+          hazardFilters={hazardFilters}
+          onChangeHazardFilters={setHazardFilters}
+          acousticWindow={acousticWindow}
+          onChangeAcousticWindow={setAcousticWindow}
+          counts={{
+            hazards: filteredHazards.length,
+            floodZones: activeFloodZones.length,
+            roadAnomalies: roadAnomalies.length,
+            acoustic: acousticObservations.length,
+          }}
+          loadingState={hazardsLoading}
+          errorText={hazardsError}
+          onOpenReportHazard={() => {
+            setHazardDraftCoords(position?.coords || atlasApi?.getCenter?.() || from.coords || DEFAULT_BLR_CENTER);
+            setShowIntelPanel(false);
+            setHazardReportOpen(true);
+          }}
+          onClose={() => setShowIntelPanel(false)}
+        />
+      )}
+      {selectedIntelMarker && (
+        <IntelligenceMarkerDetail
+          item={selectedIntelMarker}
+          user={user}
+          onCorroborated={() => setHazardsRevision((n) => n + 1)}
+          onClose={() => setSelectedIntelMarker(null)}
+        />
+      )}
+      <HazardReportModal
+        open={hazardReportOpen}
+        onClose={() => setHazardReportOpen(false)}
+        coords={hazardDraftCoords}
+        onStartPickOnMap={() => {
+          setHazardReportOpen(false);
+          setPickingHazardPin(true);
+        }}
+        user={user}
+        onLogin={login}
+        onSubmitted={() => setHazardsRevision((n) => n + 1)}
+      />
+      {pickingHazardPin && (
+        <div className="intel-pick-banner" role="status">
+          Tap anywhere on the map to pin the hazard location
+          <button type="button" onClick={() => { setPickingHazardPin(false); setHazardReportOpen(true); }}>
+            Cancel
+          </button>
+        </div>
+      )}
+      <VehicleVerifyModal
+        open={vehicleVerifyOpen}
+        onClose={() => setVehicleVerifyOpen(false)}
+        journeyId={safetySessionId || `trip-${Date.now()}`}
+        userId={user?.id || ""}
+        coords={activeNavSample?.coords || position?.coords || from.coords || null}
+        onConfirmed={(saved) => {
+          setVerifiedVehicle(saved);
+          setVaultQueueCount(getOfflineQueueCount());
+        }}
+      />
+      <AcousticIntelligencePanel
+        open={showAcousticPanel}
+        onClose={() => setShowAcousticPanel(false)}
+        layerEnabled={intelLayers.acoustic}
+        onToggleLayer={() => setIntelLayers((prev) => ({ ...prev, acoustic: !prev.acoustic }))}
+        timeWindow={acousticWindow}
+        onChangeTimeWindow={setAcousticWindow}
+        observations={acousticObservations}
+        sensingState={acousticSensing}
+        onStartSensing={() => {
+          window.WayoraNative?.startAcousticSensing?.(Boolean(acousticSensing.batteryConscious));
+          if (!window.WayoraNative?.startAcousticSensing) {
+            setAcousticSensing((prev) => ({ ...prev, statusLabel: "Requires Android App Classifier" }));
+          }
+        }}
+        onPauseSensing={() => {
+          if (acousticSensing.paused) window.WayoraNative?.resumeAcousticSensing?.();
+          else window.WayoraNative?.pauseAcousticSensing?.();
+        }}
+        onStopSensing={() => window.WayoraNative?.stopAcousticSensing?.()}
+        onToggleBatteryMode={() =>
+          setAcousticSensing((prev) => ({ ...prev, batteryConscious: !prev.batteryConscious }))
+        }
+      />
+      <CoRideModal
+        open={coRideOpen}
+        onClose={() => setCoRideOpen(false)}
+        user={user}
+        onLogin={login}
+        displayName={user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Commuter"}
+        destinationLabel={to.label || ""}
+        vehiclePlate={verifiedVehicle?.confirmed_registration || ""}
+      />
+      <ProactiveWelfareCheck
+        sessionId={safetySessionId || "wayora-trip"}
+        welfareAlert={welfareAlert}
+        onConfirmSafe={handleWelfareConfirmSafe}
+        onEscalateNow={handleWelfareEscalateNow}
+        captureOpen={sosCaptureOpen}
+        onCloseCapture={() => setSosCaptureOpen(false)}
+        onSavedCaptureMeta={(meta) => {
+          const coords = navGps?.coords || position?.coords || from?.coords || null;
+          void recordIncidentEvent({
+            userId: user?.id || "",
+            journeyId: safetySessionId || "wayora-trip",
+            eventType: "visible_sos_media_sealed",
+            latitude: coords ? coords[1] : null,
+            longitude: coords ? coords[0] : null,
+            accuracyM: 20,
+            summaryPublic: `Visible SOS check-in clip sealed locally (${meta.durationSec}s)`,
+            sensitivePayload: meta,
+          }).then(() => setVaultQueueCount(getOfflineQueueCount()));
+        }}
       />
     </main>
   );

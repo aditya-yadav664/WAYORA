@@ -362,6 +362,23 @@ export function CommunityHub({
   const [shareIntensity, setShareIntensity] = useState(3);
   const [shareAnon, setShareAnon] = useState(false);
   const [pickingOnMap, setPickingOnMap] = useState(false);
+
+  useEffect(() => {
+    const onBack = (ev) => {
+      if (ev.defaultPrevented) return;
+      if (communityPopup) {
+        setCommunityPopup("");
+        ev.preventDefault();
+        return;
+      }
+      if (pickingOnMap) {
+        setPickingOnMap(false);
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener("wayora:android-back", onBack);
+    return () => window.removeEventListener("wayora:android-back", onBack);
+  }, [communityPopup, pickingOnMap]);
   const [locatingGps, setLocatingGps] = useState(false);
   const [locError, setLocError] = useState("");
 
@@ -424,7 +441,9 @@ export function CommunityHub({
           /* ignore */
         }
         if (supabase && user) {
-          supabase.from("community_presence").delete().eq("user_id", user.id).catch(() => {});
+          Promise.resolve(
+            supabase.from("community_presence").delete().eq("user_id", user.id),
+          ).catch(() => {});
         }
       }
     }, 10000);
@@ -675,7 +694,9 @@ export function CommunityHub({
         /* ignore */
       }
       if (supabase && user) {
-        supabase.from("community_presence").delete().eq("user_id", user.id).catch(() => {});
+        Promise.resolve(
+          supabase.from("community_presence").delete().eq("user_id", user.id),
+        ).catch(() => {});
       }
       return;
     }
@@ -741,21 +762,22 @@ export function CommunityHub({
         }
         mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
         if (supabase && user) {
-          supabase
-            .from("community_presence")
-            .upsert({
-              user_id: user.id,
-              display_name: shortName,
-              gender_badge: genderLabel || "Commuter",
-              area_name: detectedName,
-              longitude: fuzzed[0],
-              latitude: fuzzed[1],
-              activity_note: myLiveEntry.note,
-              intensity: liveGpsIntensity,
-              expires_at: expIso,
-              updated_at: new Date().toISOString(),
-            })
-            .catch(() => {});
+          Promise.resolve(
+            supabase
+              .from("community_presence")
+              .upsert({
+                user_id: user.id,
+                display_name: shortName,
+                gender_badge: genderLabel || "Commuter",
+                area_name: detectedName,
+                longitude: fuzzed[0],
+                latitude: fuzzed[1],
+                activity_note: myLiveEntry.note,
+                intensity: liveGpsIntensity,
+                expires_at: expIso,
+                updated_at: new Date().toISOString(),
+              }),
+          ).catch(() => {});
         }
       },
       (errMsg) => {
@@ -880,28 +902,30 @@ export function CommunityHub({
         setCooldowns((prev) => recordPostCooldown(areaName, refinedTag, prev));
       }
       if (supabase && user) {
-        supabase
-          .from("community_posts")
-          .update({ category: refinedTag })
-          .eq("user_id", user.id)
-          .eq("body", text)
-          .catch(() => {});
+        Promise.resolve(
+          supabase
+            .from("community_posts")
+            .update({ category: refinedTag })
+            .eq("user_id", user.id)
+            .eq("body", text),
+        ).catch(() => {});
       }
     });
 
     if (supabase && user) {
-      supabase
-        .from("community_posts")
-        .insert({
-          user_id: user.id,
-          author_name: entry.authorName,
-          author_gender: entry.authorGender || "Commuter",
-          area_name: entry.areaName,
-          category: entry.category,
-          body: entry.body,
-          helpful_count: 1,
-        })
-        .catch(() => {});
+      Promise.resolve(
+        supabase
+          .from("community_posts")
+          .insert({
+            user_id: user.id,
+            author_name: entry.authorName,
+            author_gender: entry.authorGender || "Commuter",
+            area_name: entry.areaName,
+            category: entry.category,
+            body: entry.body,
+            helpful_count: 1,
+          }),
+      ).catch(() => {});
     }
     return true;
   }
@@ -921,7 +945,9 @@ export function CommunityHub({
   function deletePost(post) {
     setPosts((curr) => curr.filter((item) => item.id !== post.id));
     if (supabase && post.dbId && user) {
-      supabase.from("community_posts").delete().eq("id", post.dbId).catch(() => {});
+      Promise.resolve(
+        supabase.from("community_posts").delete().eq("id", post.dbId),
+      ).catch(() => {});
     }
   }
 

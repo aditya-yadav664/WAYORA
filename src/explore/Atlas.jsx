@@ -12,7 +12,8 @@ import { measure } from "./requests";
 import { lookupBusSchedule } from "./busSchedule";
 import { lookupMetroSchedule } from "./metroSearch";
 import { fetchGoogleTransitDepartures } from "./googleTraffic";
-import React, { useRef, useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { CloudRain, CloudSun, Wind, X } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { mapStyle } from "./style";
@@ -80,6 +81,11 @@ export default function Atlas({
   poiScope: controlledPoiScope,
   onChangePoiScope,
   onAtlasApi,
+  intelligenceOverlay = null,
+  showIntelPanel = false,
+  onToggleIntelPanel,
+  showAcousticPanel = false,
+  onToggleAcousticPanel,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
@@ -95,6 +101,7 @@ export default function Atlas({
   const poiScope = controlledPoiScope ?? internalPoiScope;
   const setPoiScope = onChangePoiScope ?? setInternalPoiScope;
   const [mapPlaces, setMapPlaces] = useState([]);
+  const [weatherCardOpen, setWeatherCardOpen] = useState(false);
   const pulse = usePulse(activityMode === "live", sections);
   latest.current = {
     onPlace,
@@ -112,6 +119,7 @@ export default function Atlas({
     onBreakFollow,
     isMobile,
     mobileBottomPadding,
+    intelligenceOverlay,
   };
   const popup = useRef(null),
     livePopup = useRef(null);
@@ -168,6 +176,13 @@ export default function Atlas({
               latest.current.mapPickMode,
               [event.lngLat.wrap().lng, event.lngLat.lat],
             );
+            return;
+          }
+          if (latest.current.intelligenceOverlay?.pickingHazard) {
+            latest.current.intelligenceOverlay.onPickHazard?.([
+              event.lngLat.wrap().lng,
+              event.lngLat.lat,
+            ]);
           }
         });
         map.addControl(new maplibregl.NavigationControl());
@@ -812,6 +827,152 @@ export default function Atlas({
               "points",
             );
           }
+          // WAYORA Unified Intelligence Layers (Environmental Hazards, Flood Screening, Road Anomalies, Acoustic Segments)
+          map.addSource("intel-acoustic-segments", { type: "geojson", data: fc([]) });
+          map.addLayer(
+            {
+              id: "intel-acoustic-lines",
+              type: "line",
+              source: "intel-acoustic-segments",
+              filter: ["==", ["geometry-type"], "LineString"],
+              layout: { "line-cap": "round", "line-join": "round" },
+              paint: {
+                "line-color": ["coalesce", ["get", "color"], "#475569"],
+                "line-width": 4.5,
+                "line-opacity": 0.78,
+                "line-offset": -7,
+              },
+            },
+            "points",
+          );
+          map.addLayer(
+            {
+              id: "intel-acoustic-zones",
+              type: "circle",
+              source: "intel-acoustic-segments",
+              filter: ["==", ["geometry-type"], "Point"],
+              paint: {
+                "circle-radius": 24,
+                "circle-color": ["coalesce", ["get", "color"], "#475569"],
+                "circle-opacity": 0.2,
+                "circle-stroke-width": 1.6,
+                "circle-stroke-color": ["coalesce", ["get", "color"], "#475569"],
+                "circle-stroke-opacity": 0.65,
+              },
+            },
+            "points",
+          );
+          map.addSource("intel-flood-zones", { type: "geojson", data: fc([]) });
+          map.addLayer({
+            id: "intel-flood-points",
+            type: "circle",
+            source: "intel-flood-zones",
+            paint: {
+              "circle-radius": 13,
+              "circle-color": "rgba(56, 189, 248, 0.22)",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#38bdf8",
+            },
+          });
+          map.addSource("intel-road-anomalies", {
+            type: "geojson",
+            data: fc([]),
+            cluster: true,
+            clusterRadius: 24,
+            clusterMaxZoom: 14,
+          });
+          map.addLayer({
+            id: "intel-road-anomaly-clusters",
+            type: "circle",
+            source: "intel-road-anomalies",
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-radius": 12,
+              "circle-color": "#fb923c",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#0b1417",
+            },
+          });
+          map.addLayer({
+            id: "intel-road-anomaly-points",
+            type: "circle",
+            source: "intel-road-anomalies",
+            filter: ["!", ["has", "point_count"]],
+            paint: {
+              "circle-radius": 7.5,
+              "circle-color": "#fb923c",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#fff7ed",
+            },
+          });
+          map.addSource("intel-hazards", {
+            type: "geojson",
+            data: fc([]),
+            cluster: true,
+            clusterRadius: 28,
+            clusterMaxZoom: 14,
+          });
+          map.addLayer({
+            id: "intel-hazards-clusters",
+            type: "circle",
+            source: "intel-hazards",
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-radius": 14,
+              "circle-color": "#f59e0b",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#0b1417",
+            },
+          });
+          map.addLayer({
+            id: "intel-hazards-cluster-count",
+            type: "symbol",
+            source: "intel-hazards",
+            filter: ["has", "point_count"],
+            layout: {
+              "text-field": ["get", "point_count_abbreviated"],
+              "text-size": 11,
+            },
+            paint: { "text-color": "#111827" },
+          });
+          map.addLayer({
+            id: "intel-hazards-points",
+            type: "circle",
+            source: "intel-hazards",
+            filter: ["!", ["has", "point_count"]],
+            paint: {
+              "circle-radius": 9,
+              "circle-color": ["coalesce", ["get", "color"], "#f59e0b"],
+              "circle-stroke-width": 2.2,
+              "circle-stroke-color": "#ffffff",
+            },
+          });
+          map.on("click", "intel-hazards-clusters", (ev) => {
+            const f = ev.features?.[0];
+            if (!f) return;
+            map.getSource("intel-hazards")?.getClusterExpansionZoom(f.properties.cluster_id, (err, zoom) => {
+              if (!err) map.easeTo({ center: f.geometry.coordinates, zoom });
+            });
+          });
+          map.on("click", (ev) => {
+            const intel = latest.current.intelligenceOverlay;
+            if (!intel?.onSelectMarker || latest.current.community.picking) return;
+            const hit = map.queryRenderedFeatures(ev.point, {
+              layers: [
+                "intel-hazards-points",
+                "intel-flood-points",
+                "intel-road-anomaly-points",
+                "intel-acoustic-lines",
+                "intel-acoustic-zones",
+              ],
+            })[0];
+            if (!hit) return;
+            intel.onSelectMarker({
+              kind: hit.properties.kind,
+              id: hit.properties.id,
+              lngLat: ev.lngLat,
+            });
+          });
           map.on("click", (event) => {
             const context = latest.current;
             if (context.activityMode === "off" || context.community.picking)
@@ -1290,17 +1451,48 @@ export default function Atlas({
     const relBearing = (navProgress?.bearing || 0) - m.getBearing();
     navPuckRef.current.cone.style.transform = `rotate(${Math.round(relBearing)}deg)`;
     if (followCamera) {
+      const inPip =
+        typeof document !== "undefined" &&
+        document.documentElement.classList.contains("wayora-pip-mode");
       m.easeTo({
         center: coords,
         bearing: navProgress?.bearing || 0,
-        pitch: 46,
-        zoom: Math.max(m.getZoom(), 16.8),
+        pitch: inPip ? 48 : 46,
+        zoom: inPip ? 17.4 : Math.max(m.getZoom(), 16.8),
+        padding: inPip ? { top: 8, right: 8, bottom: 56, left: 8 } : undefined,
         duration: 420,
         easing: (t) => t,
       });
     }
   }, [ready, navActive, navProgress, followCamera, r]);
-  useEffect(() => () => navPuckRef.current?.marker?.remove(), []);
+  useEffect(() => {
+    const onPipChanged = (ev) => {
+      const m = mapRef.current;
+      if (!m || !ready) return;
+      m.resize();
+      if (ev?.detail?.active && navActive) {
+        const coords =
+          navProgress?.puckCoords ||
+          navProgress?.snappedCoords ||
+          navProgress?.rawCoords ||
+          position?.coords;
+        if (coords) {
+          m.easeTo({
+            center: coords,
+            bearing: navProgress?.bearing || 0,
+            pitch: 48,
+            zoom: 17.4,
+            padding: { top: 8, right: 8, bottom: 56, left: 8 },
+            duration: 200,
+          });
+        }
+      } else if (!ev?.detail?.active && navActive) {
+        m.easeTo({ padding: { top: 0, right: 0, bottom: 0, left: 0 }, duration: 180 });
+      }
+    };
+    window.addEventListener("wayora:pip-changed", onPipChanged);
+    return () => window.removeEventListener("wayora:pip-changed", onPipChanged);
+  }, [ready, navActive, navProgress, position]);
   useEffect(() => {
     if (!ready || !r || !mapRef.current) return;
     const m = mapRef.current;
@@ -1514,17 +1706,61 @@ export default function Atlas({
     );
   }, [ready, showTraffic, trafficData]);
 
-  const legendPlaces =
-    poiScope === "none"
-      ? []
-      : poiScope === "all" && r
-        ? [
-            ...r.places.filter((p) => p.metres <= corridorWidth),
-            ...mapPlaces.filter((m) => !r.places.some((rp) => rp.id === m.id)),
-          ]
-        : r
-          ? r.places.filter((p) => p.metres <= corridorWidth)
-          : mapPlaces;
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    const m = mapRef.current;
+    const intel = intelligenceOverlay;
+    m.getSource("intel-hazards")?.setData(fc(intel?.hazardFeatures || []));
+    m.getSource("intel-flood-zones")?.setData(fc(intel?.floodFeatures || []));
+    m.getSource("intel-road-anomalies")?.setData(fc(intel?.roadAnomalyFeatures || []));
+    m.getSource("intel-acoustic-segments")?.setData(fc(intel?.acousticFeatures || []));
+
+    // Optional RainViewer past-radar raster overlay
+    try {
+      const existingLayer = m.getLayer("intel-radar-layer");
+      const existingSource = m.getSource("intel-radar-source");
+      if (intel?.showRadar && intel?.radarTileUrl) {
+        if (existingLayer) m.removeLayer("intel-radar-layer");
+        if (existingSource) m.removeSource("intel-radar-source");
+        m.addSource("intel-radar-source", {
+          type: "raster",
+          tiles: [intel.radarTileUrl],
+          tileSize: 256,
+          minzoom: 2,
+          maxzoom: 7,
+        });
+        m.addLayer(
+          {
+            id: "intel-radar-layer",
+            type: "raster",
+            source: "intel-radar-source",
+            paint: { "raster-opacity": 0.45 },
+          },
+          "alternate",
+        );
+      } else {
+        if (existingLayer) m.removeLayer("intel-radar-layer");
+        if (existingSource) m.removeSource("intel-radar-source");
+      }
+    } catch {
+      /* ignore transient radar layer swap */
+    }
+  }, [ready, intelligenceOverlay]);
+
+  const legendPlaces = useMemo(
+    () =>
+      poiScope === "none"
+        ? []
+        : poiScope === "all" && r
+          ? [
+              ...r.places.filter((p) => p.metres <= corridorWidth),
+              ...mapPlaces.filter((m) => !r.places.some((rp) => rp.id === m.id)),
+            ]
+          : r
+            ? r.places.filter((p) => p.metres <= corridorWidth)
+            : mapPlaces,
+    [poiScope, r, corridorWidth, mapPlaces],
+  );
 
   useEffect(() => {
     if (!ready || !mapRef.current) return;
@@ -1539,6 +1775,17 @@ export default function Atlas({
       flyTo: (coords, zoom = 15) =>
         mapRef.current?.flyTo({ center: coords, zoom }),
       getCenter: () => mapRef.current?.getCenter().toArray(),
+      hasOpenPopup: () => Boolean(popup.current?.isOpen?.()),
+      closeOpenPopup: () => {
+        if (popup.current?.isOpen?.()) {
+          popup.current.remove();
+          return true;
+        }
+        return false;
+      },
+      isWeatherOpen: () => Boolean(weatherCardOpen),
+      closeWeather: () => setWeatherCardOpen(false),
+      toggleWeather: () => setWeatherCardOpen((v) => !v),
       legendPlaces,
       pulse,
       activitySection,
@@ -1549,6 +1796,7 @@ export default function Atlas({
     r,
     isMobile,
     mobileBottomPadding,
+    weatherCardOpen,
     legendPlaces,
     pulse,
     activitySection,
@@ -1685,6 +1933,47 @@ export default function Atlas({
             </div>
           )}
           <div className="map-quick-toggles" role="group" aria-label="Live map overlays">
+            {onToggleIntelPanel && (
+              <button
+                type="button"
+                className={`map-traffic-btn ${showIntelPanel ? "active" : ""}`}
+                aria-pressed={showIntelPanel}
+                onClick={onToggleIntelPanel}
+                title="Toggle environmental hazards, flood screening, road anomalies & acoustic activity layers"
+              >
+                Intel layers
+              </button>
+            )}
+            {onToggleAcousticPanel && (
+              <button
+                type="button"
+                className={`map-traffic-btn ${showAcousticPanel || intelligenceOverlay?.acousticActive ? "active" : ""}`}
+                aria-pressed={Boolean(showAcousticPanel || intelligenceOverlay?.acousticActive)}
+                onClick={onToggleAcousticPanel}
+                title="Acoustic street activity & privacy-safe ambient sensing"
+              >
+                Acoustic{intelligenceOverlay?.acousticActive ? " · On" : ""}
+              </button>
+            )}
+            {r?.environmentalHazards?.worstWeather && (
+              <button
+                type="button"
+                className={`map-traffic-btn ${weatherCardOpen ? "active" : ""}`}
+                aria-pressed={weatherCardOpen}
+                onClick={() => setWeatherCardOpen((v) => !v)}
+                title="Open-Meteo route weather at your selected passing time"
+              >
+                {r.environmentalHazards.worstWeather.precipProbPct >= 40 ? (
+                  <CloudRain size={13} />
+                ) : (
+                  <CloudSun size={13} />
+                )}
+                {r.environmentalHazards.worstWeather.temperatureC != null
+                  ? `${r.environmentalHazards.worstWeather.temperatureC}°C`
+                  : "Weather"}{" "}
+                · {r.environmentalHazards.worstWeather.condition}
+              </button>
+            )}
             {onToggleTraffic && (
               <button
                 type="button"
@@ -1751,6 +2040,68 @@ export default function Atlas({
         </>
       )}
       {navActive && navChildren}
+      {weatherCardOpen && r?.environmentalHazards?.worstWeather && (
+        <div className="map-weather-popover" role="dialog" aria-label="Route weather at passing time">
+          <div className="intel-layers-head">
+            <div>
+              <strong>Route Weather Forecast</strong>
+              <small>
+                Passing{" "}
+                {new Date(r.environmentalHazards.worstWeather.passMs || r.start).toLocaleTimeString([], {
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}{" "}
+                IST · Open-Meteo
+              </small>
+            </div>
+            <button
+              type="button"
+              className="intel-icon-btn"
+              aria-label="Close weather card"
+              onClick={() => setWeatherCardOpen(false)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="intel-detail-grid">
+            <div>
+              <small>Condition</small>
+              <strong>{r.environmentalHazards.worstWeather.condition}</strong>
+            </div>
+            <div>
+              <small>Temperature</small>
+              <strong>
+                {r.environmentalHazards.worstWeather.temperatureC != null
+                  ? `${r.environmentalHazards.worstWeather.temperatureC}°C`
+                  : "—"}
+                {r.environmentalHazards.worstWeather.feelsLikeC != null
+                  ? ` (Feels ${r.environmentalHazards.worstWeather.feelsLikeC}°C)`
+                  : ""}
+              </strong>
+            </div>
+            <div>
+              <small>Rain Chance</small>
+              <strong>
+                {r.environmentalHazards.worstWeather.precipProbPct == null
+                  ? "Unavailable"
+                  : r.environmentalHazards.worstWeather.precipProbPct === 0 &&
+                      r.environmentalHazards.worstWeather.precipitationMm === 0
+                    ? "Dry · 0% (0.0 mm/h)"
+                    : `${r.environmentalHazards.worstWeather.precipProbPct}% (${r.environmentalHazards.worstWeather.precipitationMm.toFixed(1)} mm/h)`}
+              </strong>
+            </div>
+            <div>
+              <small>Wind Speed</small>
+              <strong>
+                <Wind size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                {r.environmentalHazards.worstWeather.windKmh != null
+                  ? `${r.environmentalHazards.worstWeather.windKmh} km/h`
+                  : "—"}
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
       {error && (
         <div className="mapnotice" role="alert">
           {error} <button onClick={() => retry((n) => n + 1)}>Retry map</button>
