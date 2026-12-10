@@ -25,6 +25,25 @@
   backdrop-filter: blur(10px);
 }
 
+.wavy-robo-svg.is-listening .wavy-eye {
+  animation: wavyBlink 2.8s infinite;
+  transform-origin: center;
+}
+.wavy-robo-svg.is-speaking {
+  animation: wavyBob 0.55s ease-in-out infinite alternate;
+}
+.wavy-robo-svg.is-thinking .wavy-eye {
+  fill: #38bdf8;
+}
+@keyframes wavyBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.15); }
+}
+@keyframes wavyBob {
+  from { transform: translateY(0); }
+  to { transform: translateY(-2px); }
+}
+
 .gva-fab svg {
   color: #c5f36a;
 }

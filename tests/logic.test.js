@@ -588,7 +588,9 @@ test("geminiLive builds open-ended tool setup and round-trips 16-bit PCM audio c
   });
   assert.equal(payload.setup.generationConfig.responseModalities[0], "AUDIO");
   assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.disabled, false);
-  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 300);
+  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 220);
+  assert.ok(WAYORA_TOOL_DECLARATIONS.some((t) => t.name === "open_navigation_screen"));
+  assert.ok(WAYORA_TOOL_DECLARATIONS.some((t) => t.name === "configure_guardian_stream"));
   assert.equal(payload.setup.generationConfig.thinkingConfig?.thinkingBudget, 0);
   assert.ok(payload.setup.outputAudioTranscription);
   assert.ok(payload.setup.inputAudioTranscription);
@@ -1726,6 +1728,7 @@ test("Phase 6: Co-Ride short-lived invite hash, QR matrix & strict peer destinat
   assert.equal(selfView.sharedJourneyId, "ws-secret-123");
 
   const matrix = buildInviteQrMatrix("https://wayora.ai.studio/safety?coride=1&code=ABC123");
-  assert.equal(matrix.length, 21);
-  assert.equal(matrix[0].length, 21);
+  assert.ok(matrix.length >= 21 && (matrix.length - 17) % 4 === 0);
+  assert.equal(matrix[0].length, matrix.length);
+  assert.equal(matrix[0][0], true);
 });

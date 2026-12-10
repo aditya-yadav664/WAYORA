@@ -1426,7 +1426,9 @@ export default function Atlas({
       navProgress?.puckCoords ||
       (navProgress?.isOffRoute
         ? navProgress?.rawCoords
-        : navProgress?.snappedCoords || navProgress?.rawCoords);
+        : navProgress?.snappedCoords || navProgress?.rawCoords) ||
+      r?.line?.coordinates?.[0] ||
+      position?.coords;
     if (!coords) return;
     if (!navPuckRef.current) {
       const wrap = document.createElement("div");

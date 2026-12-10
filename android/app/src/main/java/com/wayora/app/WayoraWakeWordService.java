@@ -79,11 +79,11 @@ public class WayoraWakeWordService extends Service {
     private static final String PREF_GEMINI_KEY = "wake_gemini_key";
 
     private static final int SAMPLE_RATE = 16000;
-    private static final int FRAME_SAMPLES = 640; // 40 ms
-    private static final int PRE_ROLL_FRAMES = 10; // 400 ms pre-roll
-    private static final int MAX_CAPTURE_FRAMES = 58; // ~2.32 s max spoken clip
-    private static final int MIN_VOICED_FRAMES = 3; // >= 120 ms speech
-    private static final int SILENCE_END_FRAMES = 10; // ~400 ms trailing pause
+    private static final int FRAME_SAMPLES = 1600; // 100 ms standby block (~60% fewer CPU wakeups)
+    private static final int PRE_ROLL_FRAMES = 4; // 400 ms pre-roll
+    private static final int MAX_CAPTURE_FRAMES = 23; // ~2.3 s max spoken clip
+    private static final int MIN_VOICED_FRAMES = 2; // >= 200 ms speech
+    private static final int SILENCE_END_FRAMES = 4; // ~400 ms trailing pause
 
     private static final String[] WAKE_PHRASES = new String[] {
             "hey wavyora", "hey wayoraa", "hey wayora", "hey wavyy", "hey wavy",
@@ -177,7 +177,7 @@ public class WayoraWakeWordService extends Service {
     private boolean promoteForegroundIfPermitted() {
         try {
             Notification notification = buildOngoingNotification(
-                    "Listening for \"Wayora\" / \"Wavy\" (even minimized)");
+                    "Wavy standby listening for \"Wavy\" / \"Wayora\"");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                         NOTIFICATION_ID,
@@ -295,7 +295,7 @@ public class WayoraWakeWordService extends Service {
                 System.arraycopy(frame, 0, preRoll[preRollIdx], 0, FRAME_SAMPLES);
                 preRollIdx = (preRollIdx + 1) % PRE_ROLL_FRAMES;
 
-                if (voiced && (System.currentTimeMillis() - lastCheckMs > 900L)) {
+                if (voiced && (System.currentTimeMillis() - lastCheckMs > 1800L)) {
                     voicedCount++;
                     if (voicedCount >= 2) {
                         capturingSpeech = true;
@@ -328,7 +328,7 @@ public class WayoraWakeWordService extends Service {
                     silentStreak = 0;
                     voicedCount = 0;
 
-                    if (totalVoiced >= MIN_VOICED_FRAMES && !checkInFlight.get()) {
+                    if (totalVoiced >= MIN_VOICED_FRAMES && isLikelyHumanSpeech(clipFrames, read) && !checkInFlight.get()) {
                         lastCheckMs = System.currentTimeMillis();
                         byte[] wavBytes = encodeWav(clipFrames, read);
                         clipFrames.clear();
@@ -344,6 +344,29 @@ public class WayoraWakeWordService extends Service {
         if (audioRecord == recorder) {
             audioRecord = null;
         }
+    }
+
+    /**
+     * Local zero-crossing + voiced-energy speech check so wind/fan hum/clicks stay 100% local
+     * without waking network radio or calling Gemini API.
+     */
+    private boolean isLikelyHumanSpeech(List<short[]> frames, int frameLen) {
+        if (frames == null || frames.isEmpty()) return false;
+        long totalSamples = 0;
+        long zeroCrossings = 0;
+        short prev = 0;
+        for (short[] f : frames) {
+            int n = Math.min(f.length, frameLen);
+            for (int i = 0; i < n; i++) {
+                short s = f[i];
+                if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zeroCrossings++;
+                prev = s;
+                totalSamples++;
+            }
+        }
+        if (totalSamples == 0) return false;
+        double zcr = (double) zeroCrossings / totalSamples;
+        return zcr >= 0.015 && zcr <= 0.42;
     }
 
     private byte[] encodeWav(List<short[]> frames, int frameLen) {
@@ -407,10 +430,9 @@ public class WayoraWakeWordService extends Service {
                         .put("parts", parts)));
                 body.put("generationConfig", new JSONObject()
                         .put("temperature", 0.0)
-                        .put("responseMimeType", "application/json")
-                        .put("thinkingConfig", new JSONObject().put("thinkingBudget", 0)));
+                        .put("responseMimeType", "application/json"));
 
-                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key="
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="
                         + apiKey.trim());
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
@@ -614,8 +636,8 @@ public class WayoraWakeWordService extends Service {
             NotificationManager nm = getSystemService(NotificationManager.class);
             NotificationCompat.Builder b = new NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
                     .setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle("Wayora Assistant Activated")
-                    .setContentText(cmd != null && !cmd.isEmpty() ? cmd : "Opening Gemini Live voice...")
+                    .setContentTitle("Wavy Activated")
+                    .setContentText(cmd != null && !cmd.isEmpty() ? cmd : "Opening Wavy voice...")
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setAutoCancel(true)
@@ -746,7 +768,7 @@ public class WayoraWakeWordService extends Service {
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("WAYORA Assistant Ready")
+                .setContentTitle("Wavy Standby Ready")
                 .setContentText(subtitle)
                 .setOngoing(true)
                 .setSilent(true)

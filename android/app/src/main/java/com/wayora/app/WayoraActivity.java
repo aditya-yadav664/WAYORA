@@ -90,6 +90,8 @@ import java.util.Map;
 public final class WayoraActivity extends Activity {
     public static final String ACTION_STOP_NAVIGATION_FROM_NOTIFICATION =
             "com.wayora.app.action.STOP_NAVIGATION_FROM_NOTIFICATION";
+    public static final String ACTION_OPEN_LIVE_NAVIGATION =
+            "com.wayora.app.action.OPEN_LIVE_NAVIGATION";
     private static final String TAG = "Wayora";
     private static final String APP_HOST = "wayora.ai.studio";
     private static final String APP_URL = "https://wayora.ai.studio/explore";
@@ -134,6 +136,8 @@ public final class WayoraActivity extends Activity {
     private String pendingWakeTranscript;
     private String pendingWakeCommand;
     private int wakeDeliveryAttempts;
+    private boolean pendingOpenExploreResume;
+    private int exploreResumeAttempts;
     private boolean acousticPausedForWebMedia;
     private boolean wakePausedForWebMedia;
     private long lastBackToastAt;
@@ -197,6 +201,9 @@ public final class WayoraActivity extends Activity {
         }
 
         handleIntent(getIntent());
+        if (!NavigationTrackingService.hasActiveNavigation(this)) {
+            NavigationTrackingService.clearStalePersistedNavigation(this);
+        }
         vaultManager = new SafeTrackVaultManager(this);
         acousticClassifier = new AcousticActivityClassifier(this, new AcousticActivityClassifier.ObservationListener() {
             @Override
@@ -253,6 +260,8 @@ public final class WayoraActivity extends Activity {
         }
         webView.loadUrl(pendingTrackUrl != null ? pendingTrackUrl : APP_URL);
         pendingTrackUrl = null;
+        // Guarantee splash dismissal even if external webfonts or tiles stall offline.
+        mainHandler.postDelayed(this::dismissSplashWhenReady, 2200L);
     }
 
     @Override
@@ -265,10 +274,10 @@ public final class WayoraActivity extends Activity {
             registerReceiver(navigationProgressReceiver, filter);
         }
         navigationProgressReceiverRegistered = true;
-        String savedProgress = NavigationTrackingService.readLatestProgress(this);
+        boolean actuallyActive = NavigationTrackingService.hasActiveNavigation(this);
+        navigationTrackingStarted = actuallyActive;
+        String savedProgress = actuallyActive ? NavigationTrackingService.readLatestProgress(this) : null;
         if (savedProgress != null) updatePipDirections(savedProgress);
-        navigationTrackingStarted = navigationTrackingStarted
-                || NavigationTrackingService.hasActiveNavigation(this);
         updatePictureInPictureParams();
         if (WayoraWakeWordService.isWakeEnabledPref(this)
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -340,6 +349,11 @@ public final class WayoraActivity extends Activity {
                     + "window.dispatchEvent(new CustomEvent('wayora:pip-changed',{detail:{active:"
                     + inPictureInPictureMode + "}}));";
             webView.evaluateJavascript(pipScript, null);
+            mainHandler.postDelayed(() -> {
+                if (webView != null && !isFinishing()) {
+                    webView.evaluateJavascript(pipScript, null);
+                }
+            }, 180L);
         }
         if (pipDirectionsView != null) {
             // Directions are rendered inside the WebView so the map and text
@@ -681,6 +695,8 @@ public final class WayoraActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        view.clearCache(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
@@ -726,6 +742,7 @@ public final class WayoraActivity extends Activity {
                 deliverPendingNativeGoogleResult();
                 deliverPendingNativeNavigationStop();
                 deliverPendingWakeTrigger();
+                deliverPendingExploreResume();
                 if ("/explore".equals(Uri.parse(url).getPath())) {
                     requestStartupLocationPermission();
                 }
@@ -1449,8 +1466,8 @@ public final class WayoraActivity extends Activity {
             JSONObject out = new JSONObject();
             try {
                 boolean active = NavigationTrackingService.hasActiveNavigation(WayoraActivity.this);
-                String routeJson = NavigationTrackingService.readActiveRouteJson(WayoraActivity.this);
-                String progressJson = NavigationTrackingService.readLatestProgress(WayoraActivity.this);
+                String routeJson = active ? NavigationTrackingService.readActiveRouteJson(WayoraActivity.this) : "";
+                String progressJson = active ? NavigationTrackingService.readLatestProgress(WayoraActivity.this) : "";
                 out.put("active", active);
                 out.put("routeJson", routeJson != null ? routeJson : "");
                 out.put("progressJson", progressJson != null ? progressJson : "");
@@ -1475,6 +1492,122 @@ public final class WayoraActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void bringAppToForeground(String targetPath) {
+            runOnUiThread(() -> {
+                String cleanPath = (targetPath != null && targetPath.startsWith("/")) ? targetPath : "/explore";
+                Intent launch = new Intent(WayoraActivity.this, WayoraActivity.class)
+                        .setAction(ACTION_OPEN_LIVE_NAVIGATION)
+                        .putExtra("open_explore", "/explore".equals(cleanPath))
+                        .putExtra("target_path", cleanPath)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                try {
+                    startActivity(launch);
+                } catch (Throwable ignored) {}
+                if (webView != null && !"/explore".equals(cleanPath)) {
+                    webView.loadUrl("https://" + APP_HOST + cleanPath);
+                } else {
+                    pendingOpenExploreResume = true;
+                    deliverPendingExploreResume();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startNativeDistressStream(String sessionId, String supabaseUrl, String supabaseAnonKey) {
+            startNativeDistressStream(sessionId, supabaseUrl, supabaseAnonKey, true, true, true, "battery");
+        }
+
+        @JavascriptInterface
+        public void startNativeDistressStream(
+                String sessionId,
+                String supabaseUrl,
+                String supabaseAnonKey,
+                boolean shareCamera,
+                boolean shareMic,
+                boolean shareGps,
+                String videoQuality
+        ) {
+            runOnUiThread(() -> {
+                if (shareMic) pauseConflictingMicClientsForWeb();
+                List<String> needed = new ArrayList<>();
+                if (shareCamera && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.CAMERA);
+                }
+                if (shareMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.RECORD_AUDIO);
+                }
+                if (shareGps && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                        && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.POST_NOTIFICATIONS);
+                }
+                if (!needed.isEmpty()) {
+                    requestPermissions(needed.toArray(new String[0]), SETTINGS_PERMISSION_REQUEST);
+                    Toast.makeText(WayoraActivity.this, "Allow permissions, then retry SOS stream.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Intent svc = new Intent(WayoraActivity.this, DistressStreamService.class)
+                        .setAction(DistressStreamService.ACTION_START)
+                        .putExtra(DistressStreamService.EXTRA_SESSION_ID, sessionId)
+                        .putExtra(DistressStreamService.EXTRA_SUPABASE_URL, supabaseUrl)
+                        .putExtra(DistressStreamService.EXTRA_SUPABASE_KEY, supabaseAnonKey)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_CAMERA, shareCamera)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_MIC, shareMic)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_GPS, shareGps)
+                        .putExtra(DistressStreamService.EXTRA_VIDEO_QUALITY, videoQuality != null ? videoQuality : "battery");
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc);
+                    else startService(svc);
+                } catch (Throwable failure) {
+                    Log.e(TAG, "Could not start DistressStreamService", failure);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void updateNativeDistressChannels(boolean shareCamera, boolean shareMic, boolean shareGps, String videoQuality) {
+            runOnUiThread(() -> {
+                if (!DistressStreamService.isStreaming()) return;
+                if (shareMic) pauseConflictingMicClientsForWeb();
+                else restoreMicClientsAfterWeb();
+                Intent svc = new Intent(WayoraActivity.this, DistressStreamService.class)
+                        .setAction(DistressStreamService.ACTION_UPDATE_CHANNELS)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_CAMERA, shareCamera)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_MIC, shareMic)
+                        .putExtra(DistressStreamService.EXTRA_SHARE_GPS, shareGps)
+                        .putExtra(DistressStreamService.EXTRA_VIDEO_QUALITY, videoQuality != null ? videoQuality : "battery");
+                try {
+                    startService(svc);
+                } catch (Throwable ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNativeDistressStream() {
+            runOnUiThread(() -> {
+                Intent svc = new Intent(WayoraActivity.this, DistressStreamService.class)
+                        .setAction(DistressStreamService.ACTION_STOP);
+                try {
+                    startService(svc);
+                } catch (Throwable ignored) {
+                    stopService(new Intent(WayoraActivity.this, DistressStreamService.class));
+                }
+                restoreMicClientsAfterWeb();
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isNativeDistressStreamActive() {
+            return DistressStreamService.isStreaming();
         }
 
         @JavascriptInterface
@@ -1681,9 +1814,9 @@ public final class WayoraActivity extends Activity {
 
     private void stopNavigationTrackingFromApp() {
         pendingNavigationPayload = null;
-        if (!navigationTrackingStarted) return;
         navigationTrackingStarted = false;
         updatePictureInPictureParams();
+        NavigationTrackingService.clearStalePersistedNavigation(this);
         Intent stop = new Intent(this, NavigationTrackingService.class)
                 .setAction(NavigationTrackingService.ACTION_STOP);
         try {
@@ -1957,10 +2090,43 @@ public final class WayoraActivity extends Activity {
         );
     }
 
+    private void deliverPendingExploreResume() {
+        if (!pageReady || webView == null || !pendingOpenExploreResume) return;
+        webView.evaluateJavascript(
+                "(function(){if(location.pathname==='/explore'){window.dispatchEvent(new CustomEvent('wayora:resume-active-nav'));return true;}return false;})()",
+                res -> {
+                    if ("true".equals(res)) {
+                        pendingOpenExploreResume = false;
+                        exploreResumeAttempts = 0;
+                    } else if (++exploreResumeAttempts < 25) {
+                        mainHandler.postDelayed(this::deliverPendingExploreResume, 250L);
+                    } else {
+                        pendingOpenExploreResume = false;
+                        exploreResumeAttempts = 0;
+                    }
+                }
+        );
+    }
+
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         if (ACTION_STOP_NAVIGATION_FROM_NOTIFICATION.equals(intent.getAction())) {
             stopNavigationTrackingFromNotification();
+            return;
+        }
+        if (ACTION_OPEN_LIVE_NAVIGATION.equals(intent.getAction()) || intent.getBooleanExtra("open_explore", false)) {
+            pendingOpenExploreResume = true;
+            String exploreUrl = APP_URL + "?resume_nav=1";
+            if (webView != null) {
+                String cur = webView.getUrl();
+                if (cur == null || !cur.contains("/explore")) {
+                    webView.loadUrl(exploreUrl);
+                } else {
+                    deliverPendingExploreResume();
+                }
+            } else {
+                pendingTrackUrl = exploreUrl;
+            }
             return;
         }
         if (WayoraWakeWordService.ACTION_WAKE_TRIGGERED.equals(intent.getAction())

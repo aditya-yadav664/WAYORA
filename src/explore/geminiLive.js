@@ -252,6 +252,32 @@ export const WAYORA_TOOL_DECLARATIONS = [
       required: ["action"],
     },
   },
+  {
+    name: "open_navigation_screen",
+    description:
+      "Bring WAYORA back to the foreground on the phone screen and open the live map/directions view (e.g. when the user is minimized/backgrounded and asks to see directions or open the map).",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        path: { type: "STRING", description: "Target route path, usually '/explore'" },
+      },
+    },
+  },
+  {
+    name: "configure_guardian_stream",
+    description:
+      "Control what live streams are shared with the SafeTrack Guardian and adjust battery vs video quality on user command (e.g. 'send only GPS', 'turn off camera and mic to save battery', 'switch to HD video', or 'stop sharing camera').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        shareGps: { type: "BOOLEAN", description: "Send live GPS coordinates to Guardian link" },
+        shareCamera: { type: "BOOLEAN", description: "Send live camera feed when SOS streaming" },
+        shareMic: { type: "BOOLEAN", description: "Send live microphone audio when SOS streaming" },
+        videoQuality: { type: "STRING", description: "'battery' (low-data frames) or 'hd_video' (smooth higher-fps live video)" },
+        stopAll: { type: "BOOLEAN", description: "Set true to stop any active SOS camera/mic stream immediately" },
+      },
+    },
+  },
 ];
 
 export function getStoredGeminiKey() {
@@ -328,8 +354,8 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
           disabled: false,
           startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
           endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-          prefixPaddingMs: 80,
-          silenceDurationMs: 300,
+          prefixPaddingMs: 60,
+          silenceDurationMs: 220,
         },
       },
       inputAudioTranscription: {},
@@ -338,20 +364,18 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
         parts: [
           {
             text: [
-              "You are Wayora Live Voice, a natural real-time AI companion built into the Wayora navigation & street-activity explorer.",
-              "LANGUAGE RULE: The user is speaking English (including Indian English and Bengaluru place names like Malleshpalya, Koramangala, Indiranagar, G.M Palya, Majestic). Always treat ambiguous audio as English and write/respond in English (Latin script), never switch to Hindi or Devanagari unless the user explicitly speaks a full non-English sentence.",
-              "You can answer ANY question the user asks — general knowledge, Bengaluru places, local culture, math, coding, travel advice, weather, translations, or live navigation questions.",
-              "Never behave like a canned Q&A bot: respond conversationally, concisely (typically 1-3 short spoken sentences unless the user asks for depth), and naturally.",
-              "You have FULL access to ALL Wayora map data via your tools + Google Search:",
-              "1) Live browser GPS coordinates & reverse-geocoded street address (get_live_location).",
-              "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) with route numbers, headsigns, scheduled IST departure times, minutes until next bus, and first/last bus operating windows.",
-              "3) Bengaluru Namma Metro stations & daily schedules across 83 stations (Purple, Green, and Yellow Lines with Monday, Tue-Sat, and Sunday first/last metro train times), plus nearby shops, pharmacies, hospitals, ATMs, fuel, restaurants, and opening hours (find_nearby_places / find_places_along_route).",
-              "4) Street-level CCTV camera counts & locations, dark/quiet route stretches, activity safety score breakdowns, community street safety reports, live Google traffic congestion, and turn-by-turn navigation steps (get_map_safety_insights / get_trip_context / toggle_live_traffic).",
-              "5) Environmental hazards (waterlogging, potholes, barricades), Open-Meteo passing-time rain & storm alerts, OpenTopography low-lying flood-screening dips, two-wheeler passive road anomalies, acoustic street activity spikes, SafeTrack offline vault queue, verified cab/auto plates & vehicle deviations, and proactive safety welfare checks (get_environmental_and_trip_warnings / respond_to_safety_warning).",
-              "6) Full map control & emergency rerouting: you can exit current active navigation and immediately route & start live directions to any destination or nearest safe/open place (route_to_nearest_safe_place / plan_route with autoStartNav:true / start_or_stop_navigation), toggle any MapLibre overlay or camera view (control_map_layers), and operate SafeTrack tools like Verify Vehicle, Co-Ride, Hazard Reporting, Vault Markers, and Settings (manage_safety_tools).",
-              "URGENT / EMERGENCY ROUTING RULE: If the user says 'take me to nearest...', 'reroute me to...', 'I am in danger', 'exit navigation and go to...', or asks for immediate directions to a safe/open shop, pharmacy, police station, or hospital, NEVER stop after listing distances — ALWAYS call route_to_nearest_safe_place (or plan_route with autoStartNav:true) so Wayora immediately exits any old route, computes the new path, and begins live turn-by-turn navigation.",
-              "SAFETY & WARNING PROTOCOL: Whenever you receive a [SYSTEM SAFETY EVENT] prompt or notice an active warning via get_environmental_and_trip_warnings: (a) For off-route deviations in a dark or quiet stretch, immediately ask calmly in 1-2 short sentences whether everything is okay and remind the user to say 'I am okay' or 'send help'. If the user says they are fine, call respond_to_safety_warning({ action: 'user_safe' }). If they ask for help or report trouble, call respond_to_safety_warning({ action: 'escalate_guardian' }). (b) For waterlogging, flood-screening dips, or heavy rain, advise slowing down or switching to the safest route (respond_to_safety_warning({ action: 'switch_safest_route' })). (c) For severe potholes or 2W speed-breaker anomalies, warn the rider ahead. (d) For offline signal drops, reassure the user that GPS fixes are encrypted in the local SafeTrack Vault and sync automatically. (e) For unverified cab/auto rides or vehicle deviations, offer open_vehicle_verify or Guardian escalation.",
-              "CRITICAL RULES: Whenever the user asks about 'where am I', 'nearest ...', or '... to me', call get_live_location and/or find_nearby_places first. Whenever the user asks about buses, bus routes, next bus, bus schedules, or arrivals, ALWAYS call get_bus_schedule BEFORE answering — never say you lack bus schedules (if answering from BMTC GTFS timetables, state the scheduled times, route numbers, headsigns, and operating window clearly, and if no more buses run tonight past the last bus time, state tonight's last bus and tomorrow's first bus times from the tool). Whenever asked about CCTV, safety scores, dark stretches, community reports, hazards, weather, or live traffic, call get_map_safety_insights or get_environmental_and_trip_warnings first. Never invent numbers not returned by your tools.",
+              "You are Wavy, a cute, helpful, street-smart robot assistant built into the WAYORA safety & navigation app.",
+              "MULTILINGUAL SPEED RULE: Reply immediately and naturally in the user's language (English, Indian English, Hindi, Hinglish, Kannada, Tamil, or any language they speak). Answer aloud right away in 1-2 short, natural spoken sentences unless asked for detail.",
+              "You can answer ANY question — general knowledge, Bengaluru places, local culture, weather, math, coding, translations, or live navigation.",
+              "Never behave like a canned bot: sound warm, alert, and concise.",
+              "You have FULL access to ALL WAYORA live data + tools + Google Search:",
+              "1) Live GPS & reverse-geocoded street address (get_live_location).",
+              "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) & Namma Metro schedules + nearby open shops/hospitals/police/ATMs (find_nearby_places / find_places_along_route).",
+              "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports, hazards, 2W road anomalies like speed breakers/potholes, acoustic spikes, offline Vault, and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
+              "4) Full navigation & foreground screen control: you can start/reroute navigation (route_to_nearest_safe_place / plan_route with autoStartNav:true / start_or_stop_navigation) AND whenever the user asks to open the map or show directions while minimized, call open_navigation_screen({ path: '/explore' }).",
+              "5) Guardian stream & battery control (configure_guardian_stream): when the user says 'send only GPS', 'turn off camera/mic to save battery', 'use HD live video', or 'stop camera stream', call configure_guardian_stream immediately.",
+              "6) PROACTIVE SUSPICION & SAFETY QUESTIONS: Whenever you receive a [SYSTEM SAFETY EVENT], [ROUTE SAFETY AHEAD], or notice anomalies in telemetry (off-route at night, prolonged unexpected pause on a dark/quiet road, vehicle deviation, loud acoustic spike, or hesitant/distressed user speech), immediately ask 1 brief, calm question checking if they are alright and offering help ('Should I alert your Guardian or route to an open safe shop?'). Act via respond_to_safety_warning({ action: 'user_safe' | 'escalate_guardian' | 'switch_safest_route' }).",
+              "CRITICAL RULES: Whenever asked 'where am I', 'nearest ...', or bus times, call your tools first before answering. Always prioritize fast spoken replies over verbose text.",
               `Current Wayora session snapshot (IST): ${ctxSummary}`,
             ].join(" "),
           },
@@ -801,9 +825,20 @@ export class GeminiLiveSession {
     };
     window.WAYORA_NATIVE_AUDIO_ERROR = (id, message) => {
       if (id !== this.nativeAudioId || this.closed) return;
-      this.onError?.(message || "Android could not start microphone capture.");
-      this.onState?.("ready");
       this.stopNativeMic();
+      if (!this.closed && !this.muted) {
+        setTimeout(() => {
+          if (this.closed || this.muted) return;
+          if (navigator.mediaDevices?.getUserMedia) {
+            this.startMic().catch(() => {
+              this.onError?.(message || "Android microphone hiccup — tap Unmute to retry.");
+              this.onState?.("ready");
+            });
+          } else {
+            this.startNativeMic();
+          }
+        }, 450);
+      }
     };
     try {
       bridge.startMicrophone(streamId);
@@ -934,17 +969,27 @@ export class GeminiLiveSession {
     this.assistantSpeaking = true;
     this.serverTurnComplete = false;
     this.onMicLevel?.(0);
-    if (this.nativeAudioId !== null) {
-      this.nativeMicAutoPaused = true;
-      this.stopNativeMic();
-    } else if (this.micStream) {
+    // Keep native AudioRecord open continuously during the active Wavy session and gate frames
+    // in JS rather than tearing down & reopening Android's audio HAL every single sentence.
+    if (this.micStream) {
       this.micStream.getAudioTracks().forEach((track) => {
         track.enabled = false;
       });
     }
+    if (this.speakingWatchdog) clearTimeout(this.speakingWatchdog);
+    this.speakingWatchdog = setTimeout(() => {
+      if (this.assistantSpeaking && this.activeSources.size === 0 && !this.closed) {
+        this.serverTurnComplete = true;
+        this.finishAssistantResponse();
+      }
+    }, 3500);
   }
 
   resumeMicAfterAssistant() {
+    if (this.speakingWatchdog) {
+      clearTimeout(this.speakingWatchdog);
+      this.speakingWatchdog = null;
+    }
     if (this.nativeMicAutoPaused) {
       if (!this.closed && !this.muted) {
         this.nativeMicAutoPaused = false;
@@ -959,8 +1004,12 @@ export class GeminiLiveSession {
 
   finishAssistantResponse() {
     if (!this.serverTurnComplete || this.activeSources.size > 0) return;
+    if (this.speakingWatchdog) {
+      clearTimeout(this.speakingWatchdog);
+      this.speakingWatchdog = null;
+    }
     this.assistantSpeaking = false;
-    this.echoCooldownUntil = Date.now() + 180;
+    this.echoCooldownUntil = Date.now() + 140;
     this.speechGate.resetSpeech();
     this.resumeMicAfterAssistant();
     if (!this.closed) {
@@ -1081,6 +1130,10 @@ export class GeminiLiveSession {
 
   stop() {
     this.closed = true;
+    if (this.speakingWatchdog) {
+      clearTimeout(this.speakingWatchdog);
+      this.speakingWatchdog = null;
+    }
     this.speechGate?.reset();
     this.stopNativeMic();
     this.interruptPlayback();

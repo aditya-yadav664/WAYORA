@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -80,12 +81,17 @@
         <service
             android:name=".NavigationTrackingService"
             android:exported="false"
-            android:foregroundServiceType="location|microphone|camera"
+            android:foregroundServiceType="location|microphone|camera|dataSync"
             android:stopWithTask="false" />
         <service
             android:name=".WayoraWakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone"
+            android:stopWithTask="false" />
+        <service
+            android:name=".DistressStreamService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone|location|dataSync"
             android:stopWithTask="false" />
         <activity
             android:name=".VehiclePlateScannerActivity"

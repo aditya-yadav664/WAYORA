@@ -57,8 +57,15 @@ try {
   $vCode = if ($gradleText -match 'versionCode\s*=\s*(\d+)') { $Matches[1] } else { "1" }
   $stamp = Get-Date -Format "yyyyMMdd-HHmm"
   $versionedName = "WAYORA-v$vName-b$vCode-$stamp.apk"
-  $versionedApk = Join-Path (Split-Path -Parent $apk) $versionedName
+  $apkDir = Split-Path -Parent $apk
+  Get-ChildItem -LiteralPath $apkDir -Filter "WAYORA-*.apk" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+  $versionedApk = Join-Path $apkDir $versionedName
   Copy-Item -LiteralPath $apk -Destination $versionedApk -Force
+  $publicDownloads = Join-Path $projectRoot "public\downloads"
+  if (-not (Test-Path -LiteralPath $publicDownloads)) {
+    New-Item -ItemType Directory -Path $publicDownloads -Force | Out-Null
+  }
+  Copy-Item -LiteralPath $apk -Destination (Join-Path $publicDownloads "WAYORA-latest.apk") -Force
   Get-Item -LiteralPath $apk, $versionedApk | Select-Object FullName, Length, LastWriteTime
 }
 finally {

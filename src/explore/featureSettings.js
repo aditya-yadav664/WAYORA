@@ -16,10 +16,15 @@ export const DEFAULT_FEATURE_SETTINGS = {
   vehicleAutoShareGuardian: true,
   corideDefaultShareDest: false,
   corideDefaultShareLocation: false,
-  // Proactive Gemini Safety & Visible SOS Capture (Opt-in for camera/audio)
+  // Proactive Wavy Safety & Visible SOS Capture
   enableGeminiProactiveWelfare: true,
   enableEmergencyVisibleCapture: false,
   enableWakeWordWayora: true,
+  // Granular Guardian live sharing channels + video quality ("battery" vs "hd_video")
+  guardianShareGps: true,
+  guardianShareCamera: true,
+  guardianShareMic: true,
+  sosVideoQuality: "battery",
   // App-level master switch controlling whether services stay running in background
   allowBackgroundExecution: true,
 };

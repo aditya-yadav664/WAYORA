@@ -11,7 +11,8 @@ html {
 }
 body {
   font:
-    16px/1.6 Inter,
+    16px/1.6 "Mona Sans",
+    Inter,
     "Segoe UI",
     sans-serif;
   color: #f2f5ed;
@@ -1017,9 +1018,9 @@ dialog.native-auth .close {
   width: min(100%, 430px);
   margin: auto;
   padding: clamp(22px, 6vw, 36px);
-  border: 1px solid rgba(220, 245, 230, 0.2);
+  border: 1px solid rgba(143, 166, 142, 0.26);
   border-radius: 26px;
-  background: linear-gradient(145deg, rgba(25, 42, 42, 0.94), rgba(9, 17, 22, 0.92));
+  background: linear-gradient(145deg, rgba(22, 31, 29, 0.88), rgba(11, 16, 17, 0.86));
   box-shadow: 0 28px 100px rgba(0, 0, 0, 0.56), inset 0 1px rgba(255, 255, 255, 0.12);
   -webkit-backdrop-filter: blur(22px);
   backdrop-filter: blur(22px);

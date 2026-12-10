@@ -52,15 +52,23 @@ public final class NavigationTrackingService extends Service implements Location
     private static final String PREFS = "wayora_navigation_service";
     private static final String PREF_ROUTE = "active_route_json";
     private static final String PREF_PROGRESS = "latest_progress_json";
-    private static final long UPDATE_INTERVAL_MS = 1800L;
-    private static final float UPDATE_DISTANCE_METRES = 4f;
+    private static final long UPDATE_INTERVAL_MS = 2800L;
+    private static final float UPDATE_DISTANCE_METRES = 5f;
+    private static volatile boolean serviceRunning = false;
 
     private LocationManager locationManager;
     private PowerManager.WakeLock wakeLock;
     private boolean distressMode;
+    private long lastAppProgressAt;
+    private String lastRoutePayloadHash = "";
     private SafeTrackVaultManager vaultManager;
+    private final RealtimeBroadcastClient trackClient = new RealtimeBroadcastClient();
     private String activeJourneyId = "";
+    private String travelerName = "Wayora Commuter";
+    private String destinationLabel = "Planned destination";
+    private boolean guardianShareGps = true;
     private long lastVaultQueuedAt;
+    private long lastTrackSentAt;
     private final List<RoutePoint> route = new ArrayList<>();
     private final List<RouteStep> steps = new ArrayList<>();
     private String routeTitle = "Live route";
@@ -84,6 +92,10 @@ public final class NavigationTrackingService extends Service implements Location
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null && !WayoraActivity.isBackgroundExecutionAllowed(this)) {
+            stopTracking();
+            return START_NOT_STICKY;
+        }
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             distressMode = false;
@@ -94,7 +106,7 @@ public final class NavigationTrackingService extends Service implements Location
             distressMode = true;
             acquireWakeLock();
             startForegroundSafe();
-            publishNotification(true);
+            if (hasActiveNavigation(this)) publishNotification(true);
             return START_STICKY;
         }
         if (ACTION_STOP_DISTRESS.equals(action)) {
@@ -111,8 +123,10 @@ public final class NavigationTrackingService extends Service implements Location
         }
 
         if (intent != null && ACTION_UPDATE.equals(action)) {
-            applyProgress(intent.getStringExtra(EXTRA_PROGRESS));
-            publishNotification(false);
+            boolean stateChanged = applyProgress(intent.getStringExtra(EXTRA_PROGRESS));
+            if (serviceRunning) {
+                publishNotification(stateChanged);
+            }
             return START_STICKY;
         }
 
@@ -121,16 +135,18 @@ public final class NavigationTrackingService extends Service implements Location
             json = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ROUTE, null);
         }
         if (json == null || !applyRoute(json)) {
-            stopSelf();
+            // Ensure foreground contract if OS started this service via startForegroundService.
+            try { startForegroundSafe(); } catch (Throwable ignored) {}
+            stopTracking();
             return START_NOT_STICKY;
         }
 
+        serviceRunning = true;
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ROUTE, json).apply();
         if (vaultManager != null) vaultManager.savePlannedRoute(json);
         acquireWakeLock();
         startForegroundSafe();
-        publishProgress();
-        lastNotificationAt = System.currentTimeMillis();
+        publishNotification(true);
         startLocationUpdates();
         return START_STICKY;
     }
@@ -161,7 +177,10 @@ public final class NavigationTrackingService extends Service implements Location
     private void startForegroundSafe() {
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            int types = 0;
+            if (hasLocationPermission()) {
+                types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            }
             if (distressMode) {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
@@ -170,10 +189,29 @@ public final class NavigationTrackingService extends Service implements Location
                     types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
                 }
             }
-            startForeground(NOTIFICATION_ID, notification, types);
+            if (types == 0) {
+                types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, types);
+            } catch (SecurityException fallbackNeeded) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                } catch (Throwable ignored) {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
+    }
+
+    public static void clearStalePersistedNavigation(Context context) {
+        if (serviceRunning) return;
+        context.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .remove(PREF_ROUTE)
+                .remove(PREF_PROGRESS)
+                .apply();
     }
 
     public static String readActiveRouteJson(Context context) {
@@ -200,6 +238,16 @@ public final class NavigationTrackingService extends Service implements Location
 
             routeTitle = data.optString("title", "Live route");
             activeJourneyId = data.optString("journeyId", "");
+            travelerName = data.optString("travelerName", "Wayora Commuter");
+            destinationLabel = data.optString("destinationLabel", routeTitle);
+            guardianShareGps = data.optBoolean("guardianShareGps", true);
+            String sbUrl = data.optString("supabaseUrl", "");
+            String sbKey = data.optString("supabaseKey", "");
+            if (guardianShareGps && !activeJourneyId.isEmpty() && !sbUrl.isEmpty() && !sbKey.isEmpty()) {
+                trackClient.connect(sbUrl, sbKey, "wayora-track-" + activeJourneyId);
+            } else {
+                trackClient.disconnect();
+            }
             routeKm = Math.max(0, data.optDouble("totalKm", 0));
             routeSeconds = Math.max(0, data.optDouble("totalSeconds", 0));
             if (routeKm <= 0) {
@@ -218,12 +266,17 @@ public final class NavigationTrackingService extends Service implements Location
                 }
             }
             if (steps.isEmpty()) steps.add(new RouteStep(0, routeKm, "straight", "Follow the highlighted route"));
-            travelledMetres = 0;
-            remainingSeconds = routeSeconds;
-            arrived = false;
-            offRoute = false;
-            instruction = steps.get(0).instruction;
-            distanceToTurnMetres = -1;
+            String hash = routeTitle + "|" + route.size() + "|" + Math.round(routeKm * 100d);
+            boolean sameRunningRoute = serviceRunning && hash.equals(lastRoutePayloadHash) && lastAppProgressAt > 0;
+            lastRoutePayloadHash = hash;
+            if (!sameRunningRoute) {
+                travelledMetres = 0;
+                remainingSeconds = routeSeconds;
+                arrived = false;
+                offRoute = false;
+                instruction = steps.get(0).instruction;
+                distanceToTurnMetres = -1;
+            }
             return true;
         } catch (JSONException | RuntimeException invalidRoute) {
             Log.e(TAG, "Could not load route data for background guidance.", invalidRoute);
@@ -231,9 +284,13 @@ public final class NavigationTrackingService extends Service implements Location
         }
     }
 
-    private void applyProgress(String json) {
-        if (json == null || json.isEmpty()) return;
+    private boolean applyProgress(String json) {
+        if (json == null || json.isEmpty()) return false;
         try {
+            String prevInst = instruction;
+            int prevDist = distanceToTurnMetres;
+            boolean prevArrived = arrived;
+            boolean prevOffRoute = offRoute;
             JSONObject progress = new JSONObject(json);
             if (progress.has("remainingKm")) {
                 travelledMetres = Math.max(travelledMetres,
@@ -244,8 +301,14 @@ public final class NavigationTrackingService extends Service implements Location
             distanceToTurnMetres = progress.optInt("distanceToTurnMetres", distanceToTurnMetres);
             arrived = progress.optBoolean("arrived", arrived);
             offRoute = progress.optBoolean("offRoute", offRoute);
+            lastAppProgressAt = System.currentTimeMillis();
+            return !instruction.equals(prevInst)
+                    || distanceToTurnMetres != prevDist
+                    || arrived != prevArrived
+                    || offRoute != prevOffRoute;
         } catch (JSONException invalidProgress) {
             Log.w(TAG, "Ignoring an invalid live navigation update.", invalidProgress);
+            return false;
         }
     }
 
@@ -253,7 +316,7 @@ public final class NavigationTrackingService extends Service implements Location
         if (!hasLocationPermission()) {
             instruction = "Allow location access to continue directions";
             publishNotification(true);
-            stopSelf();
+            stopTracking();
             return;
         }
         try {
@@ -269,9 +332,6 @@ public final class NavigationTrackingService extends Service implements Location
         } catch (SecurityException | IllegalArgumentException failure) {
             Log.e(TAG, "Could not start background location updates.", failure);
         }
-
-        Location last = newestLastKnownLocation();
-        if (last != null) onLocationChanged(last);
     }
 
     private boolean hasLocationPermission() {
@@ -296,9 +356,28 @@ public final class NavigationTrackingService extends Service implements Location
     @Override
     public void onLocationChanged(Location location) {
         if (location == null || route.size() < 2) return;
-        updateRouteProgress(location);
-        publishNotification(false);
         long now = System.currentTimeMillis();
+        // Only fall back to Java progress estimation when the active WebView is sleeping/closed (>6s stale)
+        if (now - lastAppProgressAt > 6000L) {
+            updateRouteProgress(location);
+            publishNotification(false);
+        }
+        if (guardianShareGps && !activeJourneyId.isEmpty() && trackClient.isReady() && (now - lastTrackSentAt >= 3800L || offRoute)) {
+            lastTrackSentAt = now;
+            try {
+                JSONObject locPayload = new JSONObject();
+                locPayload.put("sid", activeJourneyId);
+                locPayload.put("travelerName", travelerName);
+                locPayload.put("destinationLabel", destinationLabel);
+                locPayload.put("coords", new JSONArray().put(location.getLongitude()).put(location.getLatitude()));
+                locPayload.put("offRouteMetres", Math.round(offRoute ? 100 : 0));
+                locPayload.put("accuracyM", location.hasAccuracy() ? Math.round(location.getAccuracy()) : 25);
+                locPayload.put("speedMs", location.hasSpeed() ? location.getSpeed() : JSONObject.NULL);
+                locPayload.put("connectionState", "online");
+                locPayload.put("updatedAt", now);
+                trackClient.sendBroadcast("loc", locPayload);
+            } catch (JSONException ignored) {}
+        }
         if (vaultManager != null && now - lastVaultQueuedAt >= 12000L) {
             lastVaultQueuedAt = now;
             try {
@@ -390,7 +469,7 @@ public final class NavigationTrackingService extends Service implements Location
 
     private void publishNotification(boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && now - lastNotificationAt < 1600) return;
+        if (!force && now - lastNotificationAt < 750) return;
         lastNotificationAt = now;
         publishProgress();
         try {
@@ -426,7 +505,7 @@ public final class NavigationTrackingService extends Service implements Location
     }
 
     public static boolean hasActiveNavigation(android.content.Context context) {
-        return context.getSharedPreferences(PREFS, MODE_PRIVATE).contains(PREF_ROUTE);
+        return serviceRunning && context.getSharedPreferences(PREFS, MODE_PRIVATE).contains(PREF_ROUTE);
     }
 
     private Notification buildNotification() {
@@ -441,6 +520,8 @@ public final class NavigationTrackingService extends Service implements Location
                 .plusSeconds(Math.max(0, Math.round(remainingSeconds)))
                 .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())) + " · now";
         Intent open = new Intent(this, WayoraActivity.class)
+                .setAction(WayoraActivity.ACTION_OPEN_LIVE_NAVIGATION)
+                .putExtra("open_explore", true)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openApp = PendingIntent.getActivity(
                 this, NOTIFICATION_ID, open, pendingIntentFlags());
@@ -477,10 +558,11 @@ public final class NavigationTrackingService extends Service implements Location
                 .setContentTitle(eta)
                 .setContentText(direction + " · " + detail)
                 .setSubText("WAYORA · " + routeTitle)
+                .setColor(android.graphics.Color.rgb(196, 242, 92))
                 .setProgress(100, progress, false)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit navigation", exitNavigation)
                 .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
@@ -488,27 +570,40 @@ public final class NavigationTrackingService extends Service implements Location
                 .setContentIntent(openApp);
 
         if (Build.VERSION.SDK_INT >= 36) {
-            // Android 16 Live Updates require a standard notification style (no RemoteViews).
-            NotificationCompat.ProgressStyle progressStyle = new NotificationCompat.ProgressStyle()
-                    .setProgress(progress)
-                    .setStyledByProgress(true)
-                    .setProgressTrackerIcon(IconCompat.createWithResource(this, maneuverIcon()))
-                    .addProgressSegment(new NotificationCompat.ProgressStyle.Segment(100)
-                            .setColor(android.graphics.Color.rgb(196, 242, 92)));
-            for (RouteStep step : steps) {
-                int pointPosition = routeKm <= 0 ? 100 : (int) Math.round(step.startKm / routeKm * 100d);
-                if (pointPosition > progress && pointPosition < 100) {
-                    progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(pointPosition)
-                            .setColor(android.graphics.Color.rgb(228, 232, 216)));
+            // Android 16 Live Updates Dynamic Island: strictly ordered, deduplicated progress points.
+            try {
+                NotificationCompat.ProgressStyle progressStyle = new NotificationCompat.ProgressStyle()
+                        .setProgress(progress)
+                        .setStyledByProgress(true)
+                        .setProgressTrackerIcon(IconCompat.createWithResource(this, maneuverIcon()))
+                        .addProgressSegment(new NotificationCompat.ProgressStyle.Segment(100)
+                                .setColor(android.graphics.Color.rgb(196, 242, 92)));
+                int lastPointPos = progress;
+                int addedPoints = 0;
+                for (RouteStep step : steps) {
+                    if (addedPoints >= 6) break;
+                    int pointPosition = routeKm <= 0 ? 100 : (int) Math.round(step.startKm / routeKm * 100d);
+                    if (pointPosition > lastPointPos && pointPosition < 100) {
+                        progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(pointPosition)
+                                .setColor(android.graphics.Color.rgb(228, 232, 216)));
+                        lastPointPos = pointPosition;
+                        addedPoints++;
+                    }
                 }
+                if (progress < 100) {
+                    progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(100)
+                            .setColor(android.graphics.Color.rgb(196, 242, 92)));
+                }
+                builder.setStyle(progressStyle)
+                        .setRequestPromotedOngoing(true)
+                        .setShortCriticalText(compactEta(remainingSeconds, arrived));
+            } catch (Throwable styleFallback) {
+                Log.w(TAG, "ProgressStyle live update fallback.", styleFallback);
+                builder.setRequestPromotedOngoing(true)
+                        .setShortCriticalText(compactEta(remainingSeconds, arrived));
             }
-            progressStyle.addProgressPoint(new NotificationCompat.ProgressStyle.Point(100)
-                    .setColor(android.graphics.Color.rgb(196, 242, 92)));
-            builder.setStyle(progressStyle)
-                    .setRequestPromotedOngoing(true)
-                    .setShortCriticalText(compactEta(remainingSeconds, arrived));
         } else {
-            // Keep the existing custom, branded notification on Android 8–15.
+            // Compact <=56dp custom layout for Android 8-15 shade & OEM islands.
             builder.setCustomContentView(compactCard)
                     .setCustomBigContentView(navigationCard)
                     .setCustomHeadsUpContentView(navigationCard);
@@ -554,7 +649,11 @@ public final class NavigationTrackingService extends Service implements Location
     }
 
     private void stopTracking() {
+        serviceRunning = false;
+        lastAppProgressAt = 0L;
+        lastRoutePayloadHash = "";
         releaseWakeLock();
+        trackClient.disconnect();
         if (locationManager != null) {
             try { locationManager.removeUpdates(this); }
             catch (SecurityException ignored) {}
@@ -605,7 +704,9 @@ public final class NavigationTrackingService extends Service implements Location
 
     @Override
     public void onDestroy() {
+        serviceRunning = false;
         releaseWakeLock();
+        trackClient.disconnect();
         if (locationManager != null) {
             try { locationManager.removeUpdates(this); }
             catch (SecurityException ignored) {}

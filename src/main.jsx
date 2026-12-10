@@ -26,9 +26,7 @@ const SafetyGuard = React.lazy(() =>
 const LiveTrackView = React.lazy(() =>
   import("./LiveTrackView").then((m) => ({ default: m.LiveTrackView })),
 );
-const DemoLanding = React.lazy(() =>
-  import("./DemoLanding").then((m) => ({ default: m.DemoLanding })),
-);
+import { DemoLanding } from "./DemoLanding";
 const AnimatedDemoLanding = React.lazy(() =>
   import("./AnimatedDemoLanding").then((m) => ({ default: m.AnimatedDemoLanding })),
 );
@@ -49,6 +47,35 @@ import { SettingsModal } from "./SettingsModal";
 import { supabase } from "./supabase";
 import "./styles.css";
 import "./mobile-ui.css";
+class RouteErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <main style={{ maxWidth: 520, margin: "120px auto 40px", padding: 24, color: "#e6edf3", textAlign: "center" }}>
+          <h2 style={{ marginBottom: 8 }}>Something tripped this view</h2>
+          <p style={{ opacity: 0.75, fontSize: 14, marginBottom: 18 }}>
+            {this.state.error?.message || "Unexpected interface error"}
+          </p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            <button type="button" className="primary compact" onClick={() => window.location.reload()}>
+              Reload View
+            </button>
+            <a className="secondary" href="/explore">Return to Explore</a>
+          </div>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const nav = [
   ["Core idea", "discover"],
   ["Scoring", "formula"],
@@ -557,10 +584,19 @@ function App() {
           conn.sendAck(payload.triggerId, action, "executed", started ? "Started 2W SensorManager" : "2W sensors unavailable");
           return;
         }
-        if (action === "wake_word_simulate") {
-          const cmd = String(payload?.params?.command || "take me to nearest open shop quickly");
-          window.WAYORA_WAKE_WORD_TRIGGERED?.(`Hey Wayora ${cmd}`, cmd);
-          conn.sendAck(payload.triggerId, action, "executed", `Simulated "Hey Wayora ${cmd}"`);
+        if (action === "wake_word_simulate" || action === "wavy_wake_hindi") {
+          const cmd =
+            action === "wavy_wake_hindi"
+              ? "mere aas paas khuli medical shop dikhao"
+              : String(payload?.params?.command || "take me to nearest open shop quickly");
+          window.WAYORA_WAKE_WORD_TRIGGERED?.(`Hey Wavy ${cmd}`, cmd);
+          conn.sendAck(payload.triggerId, action, "executed", `Simulated "Hey Wavy ${cmd}"`);
+          return;
+        }
+        if (action === "bring_app_foreground") {
+          window.WayoraNative?.bringAppToForeground?.("/explore");
+          window.dispatchEvent(new CustomEvent("wayora:resume-active-nav"));
+          conn.sendAck(payload.triggerId, action, "executed", "Requested native foreground + map resume");
           return;
         }
 
@@ -842,10 +878,187 @@ function App() {
     cls.toggle("route-safety", isSafety);
     cls.toggle("route-home", isHome);
     cls.toggle("route-traffic", isTrafficDemo);
-  }, [isExplore, isTrack, isCommunity, isSafety, isHome, isTrafficDemo]);
+    cls.toggle("nav-locked", isHome && open);
+  }, [isExplore, isTrack, isCommunity, isSafety, isHome, isTrafficDemo, open]);
 
   return (
     <>
+      {isHome ? (
+        <header className={`nav${open ? " is-open" : ""}`}>
+          <div className="wrap nav__bar">
+            <a className="skip-link" href="#top">Skip to content</a>
+            <a className="nav__logo" href="#top" aria-label="WAYORA home" onClick={() => menu(false)}>
+              <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
+                <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
+              </svg>
+              WAYORA
+            </a>
+            <nav className="nav__links" aria-label="Main" onClick={() => menu(false)}>
+              <div className="nav__item">
+                <a className="nav__link" href="#app-frame">Overview</a>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="#systems">
+                  Systems
+                  <svg className="chev" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </a>
+                <div className="nav__menu">
+                  <div className="wrap grid">
+                    <div className="menu-col span-4">
+                      <p className="t-label">Route engine</p>
+                      <a href="#systems-env">Environmental hazards<span>Open-Meteo rain, elevation screening, reports</span></a>
+                      <a href="#systems-sensors">2W road anomalies<span>Phone sensor pothole and speed-breaker clusters</span></a>
+                      <a href="#app-frame">Passing-time timeline<span>Hourly open-shop and acoustic schedule shifts</span></a>
+                    </div>
+                    <div className="menu-col span-4">
+                      <p className="t-label">Live protection</p>
+                      <a href="/safety">SafeTrack &amp; Vault<span>Offline GPS queue, encrypted timeline, Guardian mail</span></a>
+                      <a href="/community">Community Circle<span>Pinned street reports and Metro/BMTC companions</span></a>
+                      <a href="#wavy">Wavy voice &amp; Co-Ride<span>Hands-free wake word, plate OCR, QR shared cabs</span></a>
+                    </div>
+                    <div className="span-4">
+                      <a className="menu-card" href="/explore">
+                        <div className="panel" aria-hidden="true">
+                          <div className="stage">
+                            <div className="at-center" style={{ "--w": "240px", padding: "14px", background: "#141918", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.12)", color: "#f1f1ef", fontSize: "12px" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                                <strong style={{ color: "#c5f36a" }}>Indiranagar -&gt; MG Rd</strong>
+                                <span>84/100</span>
+                              </div>
+                              <div style={{ color: "#9a9b96" }}>22 min · 142 shops open now</div>
+                            </div>
+                          </div>
+                        </div>
+                        <strong>Open Route Explorer</strong>
+                        <span style={{ color: "var(--muted)", fontSize: "14px" }}>Inspect corridors, weather timing, and bus/metro transfers.</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="#wavy">Wavy</a>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="#formula">Scoring</a>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="#download">Android App</a>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="/community">Community</a>
+              </div>
+              <div className="nav__item">
+                <a className="nav__link" href="/safety">Safety</a>
+              </div>
+            </nav>
+            <div className="nav__actions">
+              {user ? (
+                <div className="top-profile-wrap" ref={profileWrapRef}>
+                  <button
+                    type="button"
+                    className="top-profile-pill"
+                    aria-expanded={profileOpen}
+                    aria-label="Account profile and settings"
+                    onClick={() => setProfileOpen((v) => !v)}
+                  >
+                    {profileAvatar ? (
+                      <img src={profileAvatar} alt={profileDisplayName} className="top-avatar" />
+                    ) : (
+                      <span className="top-avatar-fallback">{profileDisplayName[0]?.toUpperCase()}</span>
+                    )}
+                    <span className="top-pill-meta">
+                      <strong>{profileDisplayName}</strong>
+                      <small>{profile.commuterTag}</small>
+                    </span>
+                    <ChevronDown size={14} />
+                  </button>
+                  {profileOpen && (
+                    <div className="top-profile-popover">
+                      <div className="top-pop-head">
+                        <div>
+                          <strong>{profileDisplayName}</strong>
+                          <small>{profile.email || user.email}</small>
+                        </div>
+                        <span className="top-verified-pill">
+                          <CheckCircle2 size={12} />{" "}
+                          {user.app_metadata?.provider === "google" ? "Google" : "Email"}
+                        </span>
+                      </div>
+                      <div className="profile-readonly-summary">
+                        <span>{profile.gender || "Prefer not to say"}</span>
+                        <span>{profile.commuterTag || "Daily Commuter"}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="profile-edit-action"
+                        onClick={() => openProfileEditor({ tab: "profile" })}
+                      >
+                        {profileSaved ? "Saved ✓" : "Edit profile"}
+                      </button>
+                      <button
+                        type="button"
+                        className="profile-edit-action"
+                        style={{ marginTop: 6 }}
+                        onClick={() => openProfileEditor({ tab: "monitoring" })}
+                      >
+                        Settings &amp; Permissions
+                      </button>
+                      <div className="profile-safety-control">
+                        <span>SafeTrack</span>
+                        <button
+                          type="button"
+                          className={`profile-safety-toggle${safetyEnabled ? " is-on" : ""}`}
+                          aria-pressed={safetyEnabled}
+                          onClick={toggleSafeTrack}
+                        >
+                          {safetyEnabled ? "On" : "Off"}
+                        </button>
+                      </div>
+                      <div className="top-pop-footer">
+                        <span className="profile-safety-caption">
+                          {safetyEnabled ? "Guardian alerts enabled" : "Guardian alerts paused"}
+                        </span>
+                        <button
+                          type="button"
+                          className="top-signout-btn"
+                          onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
+                        >
+                          <LogOut size={13} /> Sign out
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="nav__link"
+                  onClick={() => show("Log in")}
+                >
+                  Sign in
+                </button>
+              )}
+              <a className="btn btn--primary" href="/explore">
+                Open route map
+              </a>
+            </div>
+            <button
+              type="button"
+              className="nav__toggle"
+              aria-expanded={open}
+              aria-label={open ? "Close navigation menu" : "Open navigation menu"}
+              onClick={() => menu((v) => !v)}
+            >
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                <path d="M2 5h14M2 13h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        </header>
+      ) : (
       <header className={isExplore ? "hdr-explore" : ""}>
         <div className="bar">
           <Brand />
@@ -951,7 +1164,8 @@ function App() {
           </div>
         </div>
       </header>
-      {open && (
+      )}
+      {!isHome && open && (
         <>
           <div className="mobile-drawer-backdrop" onClick={() => menu(false)} aria-hidden="true" />
           <aside className="mobile-drawer" aria-label="Mobile navigation menu">
@@ -1000,58 +1214,58 @@ function App() {
           </aside>
         </>
       )}
-      {isExplore ? (
-        <React.Suspense fallback={<p>Loading route explorer…</p>}>
-          <Explorer user={user} login={() => show("Log in")} />
-        </React.Suspense>
-      ) : isTrafficDemo ? (
-        <React.Suspense fallback={<p>Loading traffic sandbox…</p>}>
-          <TrafficDemo />
-        </React.Suspense>
-      ) : isCommunity ? (
-        <React.Suspense fallback={<p>Loading community hub…</p>}>
-          <CommunityHub
-            user={user}
-            sharedProfile={profile}
-            onSharedProfileChange={setProfile}
-            onSignIn={() => show("Log in")}
-          />
-        </React.Suspense>
-      ) : isSafety ? (
-        <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
-          <SafetyGuard
-            user={user}
-            sharedProfile={profile}
-            onSignIn={() => show("Log in")}
-          />
-        </React.Suspense>
-      ) : isTrack ? (
-        <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
-          <LiveTrackView />
-        </React.Suspense>
-      ) : isLabRemote ? (
-        <React.Suspense fallback={<div className="native-startup" role="status">Loading remote demo console…</div>}>
-          <RemoteDemoPage
-            user={user}
-            onSignIn={() => show("Log in")}
-          />
-        </React.Suspense>
-      ) : isLandingTest ? (
-        <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
-          <AnimatedDemoLanding
-            user={user}
-            onOpenDialog={(name) => show(name)}
-          />
-        </React.Suspense>
-      ) : (
-        <React.Suspense fallback={<div className="native-startup" role="status">Opening WAYORA…</div>}>
+      <RouteErrorBoundary>
+        {isExplore ? (
+          <React.Suspense fallback={<p>Loading route explorer…</p>}>
+            <Explorer user={user} login={() => show("Log in")} />
+          </React.Suspense>
+        ) : isTrafficDemo ? (
+          <React.Suspense fallback={<p>Loading traffic sandbox…</p>}>
+            <TrafficDemo />
+          </React.Suspense>
+        ) : isCommunity ? (
+          <React.Suspense fallback={<p>Loading community hub…</p>}>
+            <CommunityHub
+              user={user}
+              sharedProfile={profile}
+              onSharedProfileChange={setProfile}
+              onSignIn={() => show("Log in")}
+            />
+          </React.Suspense>
+        ) : isSafety ? (
+          <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
+            <SafetyGuard
+              user={user}
+              sharedProfile={profile}
+              onSignIn={() => show("Log in")}
+            />
+          </React.Suspense>
+        ) : isTrack ? (
+          <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
+            <LiveTrackView />
+          </React.Suspense>
+        ) : isLabRemote ? (
+          <React.Suspense fallback={<div className="native-startup" role="status">Loading remote demo console…</div>}>
+            <RemoteDemoPage
+              user={user}
+              onSignIn={() => show("Log in")}
+            />
+          </React.Suspense>
+        ) : isLandingTest ? (
+          <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
+            <AnimatedDemoLanding
+              user={user}
+              onOpenDialog={(name) => show(name)}
+            />
+          </React.Suspense>
+        ) : (
           <DemoLanding
             user={user}
             onOpenDialog={(name) => show(name)}
             onCommunityGoogleSignIn={() => signWithGoogle("/community")}
           />
-        </React.Suspense>
-      )}
+        )}
+      </RouteErrorBoundary>
       {remoteToast && (
         <div
           role="status"
@@ -1244,10 +1458,16 @@ function App() {
             type="button"
             className="native-gemini-nav"
             onClick={() => window.dispatchEvent(new Event("wayora:open-gemini"))}
-            aria-label="Open Gemini Live assistant"
+            aria-label="Open Wavy AI assistant"
           >
-            <Sparkles size={18} />
-            <span>Gemini</span>
+            <svg width="19" height="19" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+              <line x1="14" y1="2.5" x2="14" y2="6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+              <circle cx="14" cy="2.2" r="1.8" fill="currentColor" />
+              <rect x="4" y="6.2" width="20" height="16.5" rx="6.5" stroke="currentColor" strokeWidth="2" />
+              <circle cx="11.2" cy="14" r="1.6" fill="currentColor" />
+              <circle cx="16.8" cy="14" r="1.6" fill="currentColor" />
+            </svg>
+            <span>Wavy</span>
           </button>
         )}
         {!isNativeApp && (

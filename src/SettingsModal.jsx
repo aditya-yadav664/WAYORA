@@ -155,6 +155,14 @@ export function SettingsModal({
       if (key === "enableRoadConditionSensors") {
         if (!val) window.WayoraNative?.stopRoadConditionSensing?.();
       }
+      if (key === "guardianShareCamera" || key === "guardianShareMic" || key === "guardianShareGps" || key === "sosVideoQuality") {
+        window.WayoraNative?.updateNativeDistressChannels?.(
+          Boolean(next.guardianShareCamera),
+          Boolean(next.guardianShareMic),
+          Boolean(next.guardianShareGps),
+          next.sosVideoQuality || "battery",
+        );
+      }
       if (key === "enableWakeWordWayora") {
         if (val && next.allowBackgroundExecution !== false) {
           window.WayoraNative?.startWakeWordService?.();
@@ -429,8 +437,8 @@ export function SettingsModal({
 
                 <label className="settings-toggle-row" style={{ marginTop: 10 }}>
                   <div>
-                    <strong>Proactive Gemini Spoken Check-In</strong>
-                    <small>Gemini speaks aloud if you go off-route in a dark/quiet stretch or encounter severe hazards, emailing your Guardian if unanswered.</small>
+                    <strong>Proactive Wavy Check-In &amp; Hazard Alerts</strong>
+                    <small>Wavy asks if you&apos;re okay when suspicious deviations/night stops happen and warns ahead for speed breakers or hazards.</small>
                   </div>
                   <input
                     type="checkbox"
@@ -440,8 +448,8 @@ export function SettingsModal({
                 </label>
                 <label className="settings-toggle-row">
                   <div>
-                    <strong>Live Guardian Mic &amp; Video + Vault Capture (No-Reply)</strong>
-                    <small>When an off-route check-in goes unanswered, starts a visible camera &amp; mic stream on your Guardian link and saves locally in Encrypted Vault.</small>
+                    <strong>Auto-Start Guardian Stream on Unanswered SOS</strong>
+                    <small>Starts visible camera &amp; mic stream on your Guardian link if an off-route check-in goes unanswered.</small>
                   </div>
                   <input
                     type="checkbox"
@@ -449,6 +457,51 @@ export function SettingsModal({
                     onChange={(e) => updateFeature("enableEmergencyVisibleCapture", e.target.checked)}
                   />
                 </label>
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Guardian Stream · Share Live GPS</strong>
+                    <small>Keeps sending GPS even when app is minimized or screen is off.</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(features.guardianShareGps)}
+                    onChange={(e) => updateFeature("guardianShareGps", e.target.checked)}
+                  />
+                </label>
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Guardian Stream · Share Camera Video</strong>
+                    <small>Can be disabled anytime by you or Wavy to conserve battery &amp; mobile data.</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(features.guardianShareCamera)}
+                    onChange={(e) => updateFeature("guardianShareCamera", e.target.checked)}
+                  />
+                </label>
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Guardian Stream · Share Microphone Audio</strong>
+                    <small>Disable to send only silent location/video to Guardian.</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(features.guardianShareMic)}
+                    onChange={(e) => updateFeature("guardianShareMic", e.target.checked)}
+                  />
+                </label>
+                <div className="profile-editor-fields" style={{ marginTop: 6 }}>
+                  <label>
+                    SOS Live Video Quality
+                    <select
+                      value={features.sosVideoQuality || "battery"}
+                      onChange={(e) => updateFeature("sosVideoQuality", e.target.value)}
+                    >
+                      <option value="battery">Battery &amp; Data Saver (1.6s preview frames)</option>
+                      <option value="hd_video">Smooth Live Video (480p higher frame rate)</option>
+                    </select>
+                  </label>
+                </div>
 
                 <div className="settings-inline-actions">
                   <button
@@ -544,9 +597,9 @@ export function SettingsModal({
                 </p>
                 <label className="settings-toggle-row">
                   <div>
-                    <strong>Hands-Free &ldquo;Hey Wayora&rdquo; Voice Wake (Background)</strong>
+                    <strong>Hands-Free &ldquo;Hey Wavy&rdquo; Voice Standby (Background)</strong>
                     <small>
-                      Listens locally for &ldquo;Wayora&rdquo; or &ldquo;Hey Wayora&rdquo; even while minimized and wakes Gemini Live.{" "}
+                      Low-power standby mic listens for &ldquo;Wavy&rdquo; or &ldquo;Wayora&rdquo; even while minimized and wakes Wavy AI.{" "}
                       {window.WayoraNative ? (
                         <span style={{ color: permState.wakeStatus === "listening" ? "#c5f36a" : "#fde68a" }}>
                           Status: {permState.wakeStatus}
@@ -594,10 +647,10 @@ export function SettingsModal({
                       className="profile-editor-cancel"
                       onClick={() => {
                         onClose?.();
-                        window.WAYORA_WAKE_WORD_TRIGGERED?.("Hey Wayora", "");
+                        window.WAYORA_WAKE_WORD_TRIGGERED?.("Hey Wavy", "");
                       }}
                     >
-                      Test Hey Wayora
+                      Test Hey Wavy
                     </button>
                   </div>
                 )}

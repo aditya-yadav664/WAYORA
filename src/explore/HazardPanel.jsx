@@ -228,7 +228,8 @@ export function IntelligenceLayersBar({
 export function IntelligenceMarkerDetail({ item, onClose, user, onCorroborated }) {
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
-  if (!item) return null;
+  const raw = item?.raw || item?.data || null;
+  if (!item || !raw) return null;
 
   const isHazard = item.kind === "hazard";
   const isFloodScreen = item.kind === "flood_screen";
@@ -236,11 +237,11 @@ export function IntelligenceMarkerDetail({ item, onClose, user, onCorroborated }
   const isAcoustic = item.kind === "acoustic";
 
   async function handleVote(vote) {
-    if (!user || !isHazard || !item.raw?.id || busy) return;
+    if (!user || !isHazard || !raw.id || busy) return;
     setBusy(true);
     setStatusMsg("");
     try {
-      await corroborateHazardObservation(item.raw.id, vote);
+      await corroborateHazardObservation(raw.id, vote);
       setStatusMsg(vote === "confirm" ? "Corroboration recorded." : "Resolution vote recorded.");
       onCorroborated?.();
     } catch (err) {
@@ -256,7 +257,7 @@ export function IntelligenceMarkerDetail({ item, onClose, user, onCorroborated }
         <div>
           <span className="intel-kicker">
             {isHazard
-              ? VERIFICATION_LABELS[item.raw?.verification_status] || "Environmental hazard"
+              ? VERIFICATION_LABELS[raw.verification_status] || "Environmental hazard"
               : isFloodScreen
                 ? "Elevation + Rain Screening"
                 : isAnomaly
@@ -265,12 +266,12 @@ export function IntelligenceMarkerDetail({ item, onClose, user, onCorroborated }
           </span>
           <h4>
             {isHazard
-              ? HAZARD_TYPES[item.raw?.hazard_type]?.label || item.raw?.hazard_type
+              ? HAZARD_TYPES[raw.hazard_type]?.label || raw.hazard_type || "Hazard"
               : isFloodScreen
                 ? "Low-lying Terrain Dip"
                 : isAnomaly
-                  ? ANOMALY_LABELS[item.raw?.anomaly_type] || item.raw?.anomaly_type
-                  : ACOUSTIC_BAND_LABELS[item.raw?.activityBand] || "Acoustic Segment"}
+                  ? ANOMALY_LABELS[raw.anomaly_type] || raw.anomaly_type || "Road Anomaly"
+                  : ACOUSTIC_BAND_LABELS[raw.activityBand] || "Acoustic Segment"}
           </h4>
         </div>
         <button type="button" className="intel-icon-btn" onClick={onClose} aria-label="Close detail">
@@ -281,44 +282,44 @@ export function IntelligenceMarkerDetail({ item, onClose, user, onCorroborated }
       <div className="intel-detail-grid">
         {isHazard && (
           <>
-            <div><small>Severity</small><strong>{item.raw.severity}</strong></div>
-            <div><small>Confidence</small><strong>{Math.round((item.raw.confidence_score || 0.5) * 100)}%</strong></div>
-            <div><small>Source</small><strong>{item.raw.source}</strong></div>
-            <div><small>Observed</small><strong>{new Date(item.raw.observed_at).toLocaleTimeString()}</strong></div>
-            <div><small>Expires</small><strong>{new Date(item.raw.expires_at).toLocaleString()}</strong></div>
-            <div><small>Reports</small><strong>{item.raw.corroboration_count || 1} independent</strong></div>
+            <div><small>Severity</small><strong>{raw.severity || "moderate"}</strong></div>
+            <div><small>Confidence</small><strong>{Math.round((raw.confidence_score ?? raw.confidence ?? 0.5) * 100)}%</strong></div>
+            <div><small>Source</small><strong>{raw.source || "community"}</strong></div>
+            <div><small>Observed</small><strong>{raw.observed_at ? new Date(raw.observed_at).toLocaleTimeString() : "Just now"}</strong></div>
+            <div><small>Expires</small><strong>{raw.expires_at ? new Date(raw.expires_at).toLocaleString() : "Active"}</strong></div>
+            <div><small>Reports</small><strong>{raw.corroboration_count || raw.report_count || 1} independent</strong></div>
           </>
         )}
         {isFloodScreen && (
           <>
-            <div><small>Elevation</small><strong>{item.raw.elevationM} m</strong></div>
-            <div><small>Local Dip</small><strong>-{item.raw.dipMetres} m</strong></div>
-            <div><small>Forecast Rain</small><strong>{item.raw.precipitationMm} mm ({item.raw.precipProbPct}%)</strong></div>
+            <div><small>Elevation</small><strong>{raw.elevationM ?? "—"} m</strong></div>
+            <div><small>Local Dip</small><strong>-{raw.dipMetres ?? raw.localDropM ?? 0} m</strong></div>
+            <div><small>Forecast Rain</small><strong>{raw.precipitationMm ?? 0} mm ({raw.precipProbPct ?? 0}%)</strong></div>
             <div><small>Status</small><strong>Predicted screening</strong></div>
           </>
         )}
         {isAnomaly && (
           <>
-            <div><small>Confidence</small><strong>{Math.round((item.raw.confidence_score || 0.6) * 100)}%</strong></div>
-            <div><small>Sessions</small><strong>{item.raw.observation_count || 1} rider sessions</strong></div>
-            <div><small>Last seen</small><strong>{new Date(item.raw.last_observed_at).toLocaleDateString()}</strong></div>
-            <div><small>Affected</small><strong>{(item.raw.affected_modes || ["scooter"]).join(", ")}</strong></div>
+            <div><small>Confidence</small><strong>{Math.round((raw.confidence_score ?? raw.confidence ?? 0.6) * 100)}%</strong></div>
+            <div><small>Sessions</small><strong>{raw.observation_count || raw.corroboration_count || 1} rider sessions</strong></div>
+            <div><small>Last seen</small><strong>{raw.last_observed_at ? new Date(raw.last_observed_at).toLocaleDateString() : "Today"}</strong></div>
+            <div><small>Affected</small><strong>{(raw.affected_modes || ["scooter"]).join(", ")}</strong></div>
           </>
         )}
         {isAcoustic && (
           <>
-            <div><small>Activity Level</small><strong>{item.raw.activityLevel}</strong></div>
-            <div><small>Confidence</small><strong>{Math.round((item.raw.confidence || 0.5) * 100)}%</strong></div>
-            <div><small>Sessions</small><strong>{item.raw.observationCount} observations</strong></div>
-            <div><small>Category</small><strong>{item.raw.dominantCategory}</strong></div>
-            <div><small>Freshness</small><strong>{item.raw.isCurrent ? "Current window" : "Historical pattern"}</strong></div>
-            <div><small>Last update</small><strong>{item.raw.lastObservedAt ? new Date(item.raw.lastObservedAt).toLocaleTimeString() : "N/A"}</strong></div>
+            <div><small>Activity Level</small><strong>{raw.activityLevel || "Measured"}</strong></div>
+            <div><small>Confidence</small><strong>{Math.round((raw.confidence ?? 0.5) * 100)}%</strong></div>
+            <div><small>Sessions</small><strong>{raw.observationCount ?? raw.observation_count ?? 1} observations</strong></div>
+            <div><small>Category</small><strong>{raw.dominantCategory || raw.sound_category || "ambient"}</strong></div>
+            <div><small>Freshness</small><strong>{raw.isCurrent ? "Current window" : "Historical pattern"}</strong></div>
+            <div><small>Last update</small><strong>{raw.lastObservedAt ? new Date(raw.lastObservedAt).toLocaleTimeString() : "N/A"}</strong></div>
           </>
         )}
       </div>
 
-      {isHazard && item.raw?.description && (
-        <p className="intel-detail-desc">{item.raw.description}</p>
+      {isHazard && raw.description && (
+        <p className="intel-detail-desc">{raw.description}</p>
       )}
       {isFloodScreen && (
         <p className="intel-detail-desc">

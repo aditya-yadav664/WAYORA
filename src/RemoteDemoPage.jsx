@@ -18,7 +18,11 @@ export function RemoteDemoPage({ user, onSignIn }) {
   const [peers, setPeers] = useState([]);
   const [logs, setLogs] = useState([]);
   const [sendingId, setSendingId] = useState("");
+  const [customCmd, setCustomCmd] = useState("");
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const connRef = useRef(null);
+  const labUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/lab-remote` : "https://wayora.ai.studio/lab-remote";
 
   useEffect(() => {
     if (!user?.id) return undefined;
@@ -121,7 +125,64 @@ export function RemoteDemoPage({ user, onSignIn }) {
                 </small>
               </div>
             ))}
+            <button
+              type="button"
+              className="profile-editor-cancel"
+              style={{ marginLeft: "auto", padding: "6px 12px", fontSize: 12 }}
+              onClick={() => {
+                navigator.clipboard?.writeText(labUrl).catch(() => {});
+                setCopiedUrl(true);
+                setTimeout(() => setCopiedUrl(false), 1800);
+              }}
+            >
+              {copiedUrl ? "Copied Lab URL ✓" : `Copy Link (${labUrl})`}
+            </button>
           </div>
+        )}
+        {user && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const txt = customCmd.trim();
+              if (!txt || !connRef.current) return;
+              await connRef.current.sendTrigger("wake_word_simulate", {
+                label: `Wavy: ${txt}`,
+                command: txt,
+              });
+              setLogs((prev) => [
+                {
+                  id: `custom-${Date.now()}`,
+                  kind: "sent",
+                  action: "wake_word_simulate",
+                  detail: `Sent custom Wavy command: "${txt}"`,
+                  device: "This controller",
+                  time: new Date().toLocaleTimeString(),
+                },
+                ...prev.slice(0, 39),
+              ]);
+              setCustomCmd("");
+            }}
+            style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}
+          >
+            <input
+              type="text"
+              value={customCmd}
+              onChange={(e) => setCustomCmd(e.target.value)}
+              placeholder="Send any custom spoken prompt to Wavy on phone (English / Hindi / Hinglish)..."
+              style={{
+                flex: "1 1 260px",
+                padding: "9px 12px",
+                borderRadius: 10,
+                border: "1px solid rgba(255,255,255,0.14)",
+                background: "rgba(5, 11, 14, 0.75)",
+                color: "#f1f5f9",
+                fontSize: 13,
+              }}
+            />
+            <button type="submit" className="primary compact" disabled={!customCmd.trim()}>
+              Send to Wavy
+            </button>
+          </form>
         )}
       </section>
 
@@ -302,7 +363,7 @@ const styles = {
   },
   grid: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1.7fr) minmax(300px, 0.9fr)",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 310px), 1fr))",
     gap: 18,
     alignItems: "start",
   },

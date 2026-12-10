@@ -12,8 +12,11 @@ android {
     applicationId = "com.wayora.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 12
-    versionName = "1.2.0"
+    versionCode = 15
+    versionName = "1.2.3"
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
     buildConfigField(
       "String",
       "GOOGLE_WEB_CLIENT_ID",
@@ -33,6 +36,16 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
+  androidResources {
+    localeFilters += listOf("en", "hi")
+  }
+
+  packaging {
+    resources {
+      excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+    }
+  }
+
   buildFeatures {
     compose = true
     buildConfig = true
@@ -40,6 +53,7 @@ android {
 }
 
 dependencies {
+  implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation(libs.androidx.core.ktx)
   implementation("androidx.credentials:credentials:1.3.0")
   implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
@@ -78,7 +92,9 @@ dependencies {
 }
 
 val syncWayoraWeb by tasks.registering(Sync::class) {
-  from(rootProject.projectDir.parentFile.resolve("dist"))
+  from(rootProject.projectDir.parentFile.resolve("dist")) {
+    exclude("downloads/**")
+  }
   into(layout.projectDirectory.dir("src/main/assets/www"))
 }
 

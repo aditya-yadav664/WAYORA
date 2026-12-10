@@ -34,21 +34,37 @@ export function loadSafetyConfig(userId = "") {
     const raw = JSON.parse(
       localStorage.getItem(scopedKey(SAFETY_STORAGE_KEY, userId)) || "null",
     );
-    if (!raw || typeof raw !== "object") return { ...DEFAULT_SAFETY_CONFIG };
+    const fallback = userId
+      ? JSON.parse(localStorage.getItem(SAFETY_STORAGE_KEY) || "null")
+      : null;
+    const merged = raw && typeof raw === "object" ? raw : fallback;
+    if (!merged || typeof merged !== "object") return { ...DEFAULT_SAFETY_CONFIG };
+    const guardianEmail =
+      String(merged.guardianEmail || "").trim() ||
+      String(fallback?.guardianEmail || "").trim();
+    const guardianName =
+      String(merged.guardianName || "").trim() ||
+      String(fallback?.guardianName || "").trim();
+    const senderName =
+      String(merged.senderName || "").trim() ||
+      String(fallback?.senderName || "").trim();
     return {
       ...DEFAULT_SAFETY_CONFIG,
-      ...raw,
+      ...merged,
+      guardianEmail,
+      guardianName,
+      senderName,
       customNote:
-        !raw.customNote || OLD_DEFAULT_NOTES.has(raw.customNote)
+        !merged.customNote || OLD_DEFAULT_NOTES.has(merged.customNote)
           ? DEFAULT_SAFETY_CONFIG.customNote
-          : raw.customNote,
+          : merged.customNote,
       deviationMeters: Math.max(
         50,
-        Math.min(10000, Number(raw.deviationMeters) || DEFAULT_SAFETY_CONFIG.deviationMeters),
+        Math.min(10000, Number(merged.deviationMeters) || DEFAULT_SAFETY_CONFIG.deviationMeters),
       ),
       cooldownMinutes: Math.max(
         1,
-        Math.min(120, Number(raw.cooldownMinutes) || DEFAULT_SAFETY_CONFIG.cooldownMinutes),
+        Math.min(120, Number(merged.cooldownMinutes) || DEFAULT_SAFETY_CONFIG.cooldownMinutes),
       ),
     };
   } catch {
@@ -72,6 +88,9 @@ export function saveSafetyConfig(config, userId = "") {
   if (typeof localStorage !== "undefined") {
     try {
       localStorage.setItem(scopedKey(SAFETY_STORAGE_KEY, userId), JSON.stringify(clean));
+      if (userId && clean.guardianEmail) {
+        localStorage.setItem(SAFETY_STORAGE_KEY, JSON.stringify(clean));
+      }
     } catch {
       /* ignore */
     }

@@ -351,6 +351,8 @@ export default function Explorer({ user, login }) {
   const [vehicleMonitorState, setVehicleMonitorState] = useState(null);
   const [welfareAlert, setWelfareAlert] = useState(null);
   const [sosCaptureOpen, setSosCaptureOpen] = useState(false);
+  const [sosEmailStatus, setSosEmailStatus] = useState(null);
+  const lastSosMailSentRef = useRef(0);
   const lastWelfareAutoAtRef = useRef(0);
   const deviationStartedAtRef = useRef(0);
   const prevDestDistRef = useRef(null);
@@ -1117,7 +1119,7 @@ export default function Explorer({ user, login }) {
                 scoredOut[idx] = synced;
                 return synced;
               }
-              return analysed;
+              return calibrateRouteBaselineTime(analysed, nextMode, analysed.start);
             }),
           );
           completedCount += 1;
@@ -1318,9 +1320,15 @@ export default function Explorer({ user, login }) {
       instruction: step.instruction,
     }));
     const title = `${from.label?.split(",")[0] || "Start"} → ${to.label?.split(",")[0] || "Destination"}`;
+    const travelerName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter";
     const restorablePayload = {
       journeyId: safetySessionId || `wayora-${Date.now()}`,
       title,
+      travelerName,
+      destinationLabel: to.label || title,
+      guardianShareGps: featurePrefs.guardianShareGps !== false,
+      supabaseUrl: import.meta.env?.VITE_SUPABASE_URL || "",
+      supabaseKey: import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "",
       mode,
       from,
       to,
@@ -1357,11 +1365,8 @@ export default function Explorer({ user, login }) {
     window.WayoraNative?.startNavigationTracking?.(serialized);
   }, [navActive, r?.id, r?.line?.coordinates, mode, from.label, to.label, safetySessionId]);
 
-  // Auto-restore active live navigation when reopening Android app or page
-  const navRestoredOnceRef = useRef(false);
-  useEffect(() => {
-    if (navRestoredOnceRef.current) return;
-    navRestoredOnceRef.current = true;
+  // Auto-restore ONLY if Android NavigationTrackingService is genuinely active, or web reload < 30m
+  const restoreActiveNavFromSnapshot = () => {
     try {
       let parsed = null;
       const nativeSnapFn = window.WayoraNative?.getActiveNavigationSnapshot;
@@ -1369,35 +1374,63 @@ export default function Explorer({ user, login }) {
         const nativeSnap = JSON.parse(nativeSnapFn() || "{}");
         if (!nativeSnap.active) {
           localStorage.removeItem("wayora_active_nav_snapshot_v1");
-          return;
+          return false;
         }
         if (nativeSnap.routeJson) {
           parsed = JSON.parse(nativeSnap.routeJson);
         }
-      }
-      if (!parsed) {
+      } else {
         const raw = localStorage.getItem("wayora_active_nav_snapshot_v1");
-        if (raw) parsed = JSON.parse(raw);
+        if (raw) {
+          const candidate = JSON.parse(raw);
+          const resumeParam =
+            typeof window !== "undefined" &&
+            new URLSearchParams(window.location.search).get("resume_nav") === "1";
+          const freshWeb = candidate?.savedAt && Date.now() - candidate.savedAt < 30 * 60_000;
+          if (resumeParam || freshWeb) parsed = candidate;
+          else localStorage.removeItem("wayora_active_nav_snapshot_v1");
+        }
       }
-      if (!parsed?.routeSnapshot?.line?.coordinates?.length) return;
-      // Ignore stale snapshots older than 6 hours
+      if (!parsed?.routeSnapshot?.line?.coordinates?.length) return false;
       if (parsed.savedAt && Date.now() - parsed.savedAt > 6 * 3600_000) {
         localStorage.removeItem("wayora_active_nav_snapshot_v1");
-        return;
+        return false;
       }
       if (parsed.from?.coords) setFrom(parsed.from);
       if (parsed.to?.coords) setTo(parsed.to);
       if (["walk", "motorcycle", "drive", "bus"].includes(parsed.mode)) setMode(parsed.mode);
       const restored = parsed.routeSnapshot;
-      setRoutes([restored]);
+      setRoutes((prev) => (prev.some((x) => x.id === restored.id) ? prev : [restored, ...prev]));
       select(restored.id);
       setTimeout(() => {
         startNavigation(restored);
-      }, 80);
+      }, 60);
+      return true;
     } catch {
-      /* ignore corrupt snapshot */
+      return false;
     }
-  }, []);
+  };
+  const navRestoredOnceRef = useRef(false);
+  useEffect(() => {
+    if (!navRestoredOnceRef.current) {
+      navRestoredOnceRef.current = true;
+      restoreActiveNavFromSnapshot();
+    }
+    const onResumeNav = () => {
+      if (!navActive) restoreActiveNavFromSnapshot();
+      else setNavFollow(true);
+    };
+    window.WAYORA_STOP_NAVIGATION_FROM_NATIVE = () => {
+      stopNavigation();
+    };
+    window.addEventListener("wayora:resume-active-nav", onResumeNav);
+    return () => {
+      window.removeEventListener("wayora:resume-active-nav", onResumeNav);
+      if (window.WAYORA_STOP_NAVIGATION_FROM_NATIVE) {
+        delete window.WAYORA_STOP_NAVIGATION_FROM_NATIVE;
+      }
+    };
+  }, [navActive]);
 
   useEffect(() => {
     const native = window.WayoraNative;
@@ -1532,7 +1565,7 @@ export default function Explorer({ user, login }) {
         };
         setIntelLayers((prev) => ({ ...prev, hazards: true }));
         setActiveHazards((prev) => [marker, ...prev]);
-        setSelectedIntelMarker({ kind: "hazard", data: marker });
+        setSelectedIntelMarker({ kind: "hazard", raw: marker });
       } else if (action === "weather_storm_alert") {
         setIntelLayers((prev) => ({ ...prev, floodScreening: true }));
         setRoutes((curr) =>
@@ -1630,8 +1663,10 @@ export default function Explorer({ user, login }) {
           center_lon: lon,
           latitude: lat,
           longitude: lon,
+          soundCategory: isLoud ? "unusually_loud" : "general_crowd_ambience",
           sound_category: isLoud ? "unusually_loud" : "general_crowd_ambience",
           confidence: isLoud ? 0.91 : 0.86,
+          soundLevelBand: isLoud ? "very_loud" : "moderate",
           sound_level_band: isLoud ? "very_loud" : "moderate",
           observation_count: 4,
           time_window: acousticWindow,
@@ -1654,14 +1689,16 @@ export default function Explorer({ user, login }) {
           latitude: lat - 0.0009,
           longitude: lon + 0.0008,
           confidence: isPothole ? 0.84 : 0.79,
+          confidence_score: isPothole ? 0.84 : 0.79,
           corroboration_count: 3,
+          observation_count: 3,
           affected_modes: ["two_wheeler", "car"],
           source: "demo_trigger",
           last_observed_at: nowIso,
           expires_at: expIso,
         };
         setRoadAnomalies((prev) => [anomaly, ...prev]);
-        setSelectedIntelMarker({ kind: "road_anomaly", data: anomaly });
+        setSelectedIntelMarker({ kind: "road_anomaly", raw: anomaly });
       } else if (action === "coride_open_modal") {
         setCoRideOpen(true);
       } else if (action === "coride_arrival_event") {
@@ -1699,6 +1736,67 @@ export default function Explorer({ user, login }) {
             },
           }),
         );
+      } else if (action === "speed_breaker_ahead") {
+        speakSafetyCheckPrompt("Caution: suspected speed breaker in about 100 metres ahead.");
+        setRoadAnomalies((prev) => [
+          {
+            id: `demo-sb-${Date.now()}`,
+            anomaly_type: "speed_breaker",
+            latitude: lat + 0.0008,
+            longitude: lon + 0.0002,
+            confidence: 0.88,
+            corroboration_count: 4,
+            affected_modes: ["two_wheeler", "car"],
+            source: "demo_trigger",
+            last_observed_at: nowIso,
+            expires_at: expIso,
+          },
+          ...prev,
+        ]);
+        window.dispatchEvent(
+          new CustomEvent("wayora:gemini-warning-prompt", {
+            detail: {
+              autoConnect: false,
+              prompt: "[ROUTE SAFETY AHEAD] Caution: suspected speed breaker in about 100 metres. Warn the driver naturally.",
+            },
+          }),
+        );
+      } else if (action === "sos_start_hd" || action === "sos_gps_only_battery" || action === "sos_stop_all") {
+        if (action === "sos_stop_all") {
+          setSosCaptureOpen(false);
+          window.WayoraNative?.stopNativeDistressStream?.();
+        } else if (action === "sos_gps_only_battery") {
+          const next = saveFeatureSettings(
+            {
+              ...featurePrefs,
+              guardianShareGps: true,
+              guardianShareCamera: false,
+              guardianShareMic: false,
+              sosVideoQuality: "battery",
+            },
+            user?.id || "",
+          );
+          setFeaturePrefs(next);
+          window.WayoraNative?.updateNativeDistressChannels?.(false, false, true, "battery");
+        } else {
+          const next = saveFeatureSettings(
+            {
+              ...featurePrefs,
+              guardianShareGps: true,
+              guardianShareCamera: true,
+              guardianShareMic: true,
+              sosVideoQuality: "hd_video",
+            },
+            user?.id || "",
+          );
+          setFeaturePrefs(next);
+          setSosCaptureOpen(true);
+          void dispatchGuardianSosEmail({
+            alertType: "manual_sos",
+            reason: "Remote Lab HD SOS Stream started",
+            includeStreamLink: true,
+          });
+        }
       }
     };
     window.addEventListener(DEMO_TRIGGER_EVENT, onDemoTrigger);
@@ -1830,6 +1928,86 @@ export default function Explorer({ user, login }) {
     speakSafetyCheckPrompt("Glad you are safe. Continuing normal Wayora monitoring.");
   }
 
+  async function dispatchGuardianSosEmail({
+    alertType = "manual_sos",
+    reason = "Emergency SOS Guardian alert activated",
+    offRouteMetres = 0,
+    includeStreamLink = true,
+    force = false,
+  } = {}) {
+    const cfg = loadSafetyConfig(user?.id || "");
+    const recipient = String(cfg?.guardianEmail || "").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      const msg = "No Guardian email saved — add one in Settings -> Profile & Guardian to send SOS emails.";
+      setSosEmailStatus({ state: "missing_email", to: "", detail: msg, at: Date.now() });
+      setGeo(msg);
+      return { ok: false, reason: "missing_guardian_email" };
+    }
+    const now = Date.now();
+    if (!force && now - lastSosMailSentRef.current < 90_000) {
+      return { ok: true, skippedCooldown: true, recipientEmail: recipient };
+    }
+    lastSosMailSentRef.current = now;
+    setSosEmailStatus({ state: "sending", to: recipient, detail: `Sending SOS email to ${recipient}…`, at: now });
+
+    let coords = navGps?.coords || activeNavSample?.coords || position?.coords || from?.coords || null;
+    if (!coords && typeof navigator !== "undefined" && navigator.geolocation) {
+      coords = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (p) => resolve(browserCoordinate(p.coords)),
+          () => resolve(null),
+          { enableHighAccuracy: false, maximumAge: 30000, timeout: 4000 },
+        );
+      });
+    }
+
+    const jId = safetySessionId || "wayora-trip";
+    try {
+      await sendBrevoDeviationAlert({
+        alertType,
+        distressStreamActive: Boolean(includeStreamLink),
+        config: {
+          ...cfg,
+          customNote: reason || cfg.customNote,
+        },
+        userId: user?.id || "",
+        travelerName:
+          cfg.senderName ||
+          user?.user_metadata?.full_name ||
+          user?.email?.split("@")[0] ||
+          "Wayora Commuter",
+        destinationLabel: to.label || "Planned destination",
+        plannedRouteLabel: verifiedVehicle?.confirmed_registration
+          ? `Plate ${verifiedVehicle.confirmed_registration}`
+          : "Active Wayora Route",
+        coords,
+        offRouteMetres: offRouteMetres ?? Math.round(navProgress?.distanceFromRouteM || 0),
+        accuracyM: navGps?.accuracy ?? position?.accuracy ?? null,
+        sessionId: jId,
+      });
+      const okMsg = `SOS alert email delivered to ${recipient} ✓`;
+      setSosEmailStatus({ state: "sent", to: recipient, detail: okMsg, at: Date.now() });
+      setGeo(okMsg);
+      return { ok: true, recipientEmail: recipient };
+    } catch (err) {
+      lastSosMailSentRef.current = 0;
+      const errMsg = `SOS email failed (${err?.message || "network error"}) — tap Send SOS Email to retry.`;
+      setSosEmailStatus({ state: "error", to: recipient, detail: errMsg, at: Date.now() });
+      setGeo(errMsg);
+      return { ok: false, error: err?.message || "send_failed" };
+    }
+  }
+
+  function openSosAndAlertGuardian(reason = "Traveler opened Live SOS Guardian Stream") {
+    setSosCaptureOpen(true);
+    void dispatchGuardianSosEmail({
+      alertType: "manual_sos",
+      reason,
+      offRouteMetres: Math.round(navProgress?.distanceFromRouteM || 0),
+      includeStreamLink: true,
+    });
+  }
+
   async function handleWelfareEscalateNow(alertObj, isTimeout = false) {
     setWelfareAlert(null);
     const coords = navGps?.coords || position?.coords || from?.coords || null;
@@ -1858,35 +2036,21 @@ export default function Explorer({ user, login }) {
         alertObj?.includeLiveCapture ??
         featurePrefs.enableEmergencyVisibleCapture,
     );
-    const cfg = loadSafetyConfig(user?.id || "");
-    if (cfg?.guardianEmail) {
-      sendBrevoDeviationAlert({
-        alertType: isTimeout ? "welfare_timeout" : "manual_sos",
-        distressStreamActive: shouldCapture,
-        config: {
-          ...cfg,
-          customNote: isTimeout
-            ? `Unanswered WAYORA spoken welfare check after ${alertObj?.reason || "off-route in dark stretch"}.`
-            : `Traveler pressed Alert Guardian during WAYORA safety check (${alertObj?.reason || ""}).`,
-        },
-        userId: user?.id || "",
-        travelerName: cfg.senderName || user?.user_metadata?.full_name || "Wayora Commuter",
-        destinationLabel: to.label || "Planned destination",
-        plannedRouteLabel: verifiedVehicle?.confirmed_registration
-          ? `Plate ${verifiedVehicle.confirmed_registration}`
-          : "Active Wayora Route",
-        coords,
-        offRouteMetres: offMetres,
-        sessionId: jId,
-      }).catch(() => {});
-    }
-
     if (shouldCapture) {
       setSosCaptureOpen(true);
     }
+    const mailRes = await dispatchGuardianSosEmail({
+      alertType: isTimeout ? "welfare_timeout" : "manual_sos",
+      reason: isTimeout
+        ? `Unanswered WAYORA spoken welfare check after ${alertObj?.reason || "off-route in dark stretch"}.`
+        : `Traveler pressed Alert Guardian during WAYORA safety check (${alertObj?.reason || ""}).`,
+      offRouteMetres: offMetres,
+      includeStreamLink: shouldCapture,
+      force: true,
+    });
     speakSafetyCheckPrompt(
-      cfg?.guardianEmail
-        ? "Guardian email warning initiated and logged in your SafeTrack Vault."
+      mailRes.ok
+        ? "Guardian email warning sent and logged in your SafeTrack Vault."
         : "Safety escalation logged in your SafeTrack Vault.",
     );
   }
@@ -1970,7 +2134,10 @@ export default function Explorer({ user, login }) {
       }
     }
 
-    if (cfg.enabled && cfg.includeLiveLocation && liveCoords) {
+    const nowPush = Date.now();
+    const lastPush = liveBroadcasterRef.current?._lastPushAt || 0;
+    if (cfg.enabled && cfg.includeLiveLocation && liveCoords && (nowPush - lastPush >= 2500 || originalDriftM >= (cfg.deviationMeters || 500))) {
+      if (liveBroadcasterRef.current) liveBroadcasterRef.current._lastPushAt = nowPush;
       liveBroadcasterRef.current?.push({
         travelerName:
           user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter",
@@ -2630,6 +2797,9 @@ export default function Explorer({ user, login }) {
       const chosen = firstPhaseRoutes[0] || null;
       if (args.autoStartNav && chosen) {
         startNavigation(chosen);
+        if (typeof document !== "undefined" && document.hidden) {
+          window.WayoraNative?.bringAppToForeground?.("/explore");
+        }
       }
       return {
         status: args.autoStartNav && chosen ? "navigating" : "routes_computed",
@@ -2689,6 +2859,9 @@ export default function Explorer({ user, login }) {
       const chosen = phase1Routes[0] || null;
       if (chosen) {
         startNavigation(chosen);
+        if (typeof document !== "undefined" && document.hidden) {
+          window.WayoraNative?.bringAppToForeground?.("/explore");
+        }
       }
       return {
         status: chosen ? "navigating" : "route_failed",
@@ -2819,7 +2992,51 @@ export default function Explorer({ user, login }) {
       }
       if (!r) return { error: "Select a route first before starting navigation." };
       startNavigation(r);
+      if (typeof document !== "undefined" && document.hidden) {
+        window.WayoraNative?.bringAppToForeground?.("/explore");
+      }
       return { navActive: true, routeId: r.id };
+    }
+    if (name === "open_navigation_screen") {
+      const targetPath = args.path && String(args.path).startsWith("/") ? String(args.path) : "/explore";
+      window.WayoraNative?.bringAppToForeground?.(targetPath);
+      if (navActive) setNavFollow(true);
+      else if (r) startNavigation(r);
+      return { foregroundRequested: true, path: targetPath, navActive: Boolean(navActive || r) };
+    }
+    if (name === "configure_guardian_stream") {
+      const next = saveFeatureSettings(
+        {
+          ...featurePrefs,
+          ...(typeof args.shareGps === "boolean" ? { guardianShareGps: args.shareGps } : {}),
+          ...(typeof args.shareCamera === "boolean" ? { guardianShareCamera: args.shareCamera } : {}),
+          ...(typeof args.shareMic === "boolean" ? { guardianShareMic: args.shareMic } : {}),
+          ...(args.videoQuality === "hd_video" || args.videoQuality === "battery"
+            ? { sosVideoQuality: args.videoQuality }
+            : {}),
+        },
+        user?.id || "",
+      );
+      setFeaturePrefs(next);
+      if (args.stopAll) {
+        setSosCaptureOpen(false);
+        window.WayoraNative?.stopNativeDistressStream?.();
+      } else {
+        window.WayoraNative?.updateNativeDistressChannels?.(
+          next.guardianShareCamera !== false,
+          next.guardianShareMic !== false,
+          next.guardianShareGps !== false,
+          next.sosVideoQuality || "battery",
+        );
+      }
+      return {
+        updated: true,
+        shareGps: next.guardianShareGps !== false,
+        shareCamera: next.guardianShareCamera !== false,
+        shareMic: next.guardianShareMic !== false,
+        videoQuality: next.sosVideoQuality || "battery",
+        stoppedAll: Boolean(args.stopAll),
+      };
     }
     if (name === "get_environmental_and_trip_warnings") {
       return {
@@ -2870,7 +3087,7 @@ export default function Explorer({ user, login }) {
         };
       }
       if (act === "open_visible_sos_capture") {
-        setSosCaptureOpen(true);
+        openSosAndAlertGuardian("Traveler triggered Live SOS Cam via Wavy");
         return { captureModalOpened: true };
       }
       if (act === "switch_safest_route") {
@@ -2914,6 +3131,7 @@ export default function Explorer({ user, login }) {
     setPickingVia(false);
     offRouteStreakRef.current = 0;
     lastSpokenStepRef.current = "";
+    announcedHazardsRef.current.clear();
     setSimActive(false);
     setSimPlaying(false);
     setSimDistanceKm(0);
@@ -3194,6 +3412,54 @@ export default function Explorer({ user, login }) {
     lastSpokenStepRef.current = cueKey;
     speaker.speak(spoken);
   }, [navActive, navVoice, navProgress]);
+
+  // Proactive Wavy & spoken ahead alerts (25m-160m) for suspected speed breakers, potholes & flood/hazards on live route
+  const announcedHazardsRef = useRef(new Set());
+  useEffect(() => {
+    if (!navActive || !featurePrefs.enableGeminiProactiveWelfare) return;
+    const coords = activeNavSample?.coords || position?.coords;
+    if (!Array.isArray(coords) || coords.length < 2) return;
+
+    const candidates = [
+      ...(roadAnomalies || []).map((a) => ({
+        id: `road-${a.id}`,
+        lat: a.latitude,
+        lon: a.longitude,
+        label:
+          a.anomaly_type === "speed_breaker"
+            ? "suspected speed breaker"
+            : a.anomaly_type === "pothole"
+              ? "reported pothole"
+              : "rough road surface",
+      })),
+      ...(activeHazards || []).map((h) => ({
+        id: `haz-${h.id}`,
+        lat: h.latitude,
+        lon: h.longitude,
+        label: String(h.hazard_type || "road hazard").replace(/_/g, " "),
+      })),
+    ];
+
+    for (const item of candidates) {
+      if (!Number.isFinite(item.lat) || !Number.isFinite(item.lon)) continue;
+      if (announcedHazardsRef.current.has(item.id)) continue;
+      const dMetres = Math.round(haversineMetres(coords, [item.lon, item.lat]));
+      if (dMetres >= 25 && dMetres <= 150) {
+        announcedHazardsRef.current.add(item.id);
+        const msg = `Caution: ${item.label} in about ${Math.max(30, Math.round(dMetres / 10) * 10)} metres.`;
+        if (navVoice) getNavSpeaker().speak(msg);
+        window.dispatchEvent(
+          new CustomEvent("wayora:gemini-warning-prompt", {
+            detail: {
+              autoConnect: false,
+              prompt: `[ROUTE SAFETY AHEAD] ${msg} Mention this briefly to the user if Wavy is active.`,
+            },
+          }),
+        );
+        break;
+      }
+    }
+  }, [navActive, navVoice, activeNavSample?.coords, position?.coords, roadAnomalies, activeHazards, featurePrefs.enableGeminiProactiveWelfare]);
   useEffect(() => {
     if (
       !poi?.p.place_id ||
@@ -4086,7 +4352,7 @@ export default function Explorer({ user, login }) {
                 <button
                   type="button"
                   className={`mobile-float-pill ${sosCaptureOpen ? "warn" : ""}`}
-                  onClick={() => setSosCaptureOpen(true)}
+                  onClick={() => openSosAndAlertGuardian("Traveler tapped Live SOS Cam")}
                   title="Broadcast live camera & audio feed to Guardian link"
                 >
                   Live SOS Cam
@@ -4289,7 +4555,7 @@ export default function Explorer({ user, login }) {
               vehicleMonitor={vehicleMonitorState}
               onOpenVerifyVehicle={() => setVehicleVerifyOpen(true)}
               onOpenCoRide={() => setCoRideOpen(true)}
-              onOpenSosCam={() => setSosCaptureOpen(true)}
+              onOpenSosCam={() => openSosAndAlertGuardian("Traveler opened Live SOS Cam from HUD")}
               onMarkIncident={async () => {
                 const c = activeNavSample?.coords || position?.coords;
                 await recordIncidentEvent({
@@ -4969,6 +5235,20 @@ export default function Explorer({ user, login }) {
         onEscalateNow={handleWelfareEscalateNow}
         captureOpen={sosCaptureOpen}
         onCloseCapture={() => setSosCaptureOpen(false)}
+        sosEmailStatus={sosEmailStatus}
+        onSendSosEmailNow={(forceSend = true) =>
+          void dispatchGuardianSosEmail({
+            alertType: "manual_sos",
+            reason: "Traveler sent live SOS camera & location link",
+            includeStreamLink: true,
+            force: Boolean(forceSend),
+          })
+        }
+        streamPrefs={featurePrefs}
+        onChangeStreamPrefs={(updated) => {
+          const saved = saveFeatureSettings(updated, user?.id || "");
+          setFeaturePrefs(saved);
+        }}
         onSavedCaptureMeta={(meta) => {
           const coords = navGps?.coords || position?.coords || from?.coords || null;
           void recordIncidentEvent({

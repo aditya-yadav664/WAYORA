@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { startTransition, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -8,10 +8,37 @@ import {
   MicOff,
   PhoneOff,
   Send,
-  Sparkles,
   VolumeX,
   X,
 } from "lucide-react";
+
+function WavyBotIcon({ size = 20, state = "idle" }) {
+  const active = state === "listening" || state === "speaking" || state === "thinking";
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 28 28"
+      fill="none"
+      className={`wavy-robo-svg ${active ? `is-${state}` : ""}`}
+      aria-hidden="true"
+    >
+      <line x1="14" y1="2.5" x2="14" y2="6" stroke="#c5f36a" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="14" cy="2.2" r="1.8" fill={state === "speaking" ? "#38bdf8" : "#c5f36a"} />
+      <rect x="4" y="6.2" width="20" height="16.5" rx="6.5" fill="#132629" stroke="#c5f36a" strokeWidth="1.8" />
+      <rect x="7" y="9.5" width="14" height="8.5" rx="3.5" fill="#091316" />
+      <circle className="wavy-eye" cx="11.2" cy="13.8" r="1.6" fill="#c5f36a" />
+      <circle className="wavy-eye" cx="16.8" cy="13.8" r="1.6" fill="#c5f36a" />
+      <path
+        d={state === "speaking" ? "M10.5 19.6 Q14 21.8 17.5 19.6" : "M11.5 19.8 Q14 21 16.5 19.8"}
+        stroke="#7dd3fc"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        fill="none"
+      />
+    </svg>
+  );
+}
 import { supabase } from "../supabase";
 import {
   GeminiLiveSession,
@@ -117,33 +144,41 @@ export function GeminiVoiceAssistant({
   useEffect(() => () => sessionRef.current?.stop(), []);
 
   function appendTranscript({ role, text, streaming, final }) {
-    setMessages((curr) => {
-      if (role === "tool") {
-        return [...curr.slice(-24), { id: Date.now() + Math.random(), role, text }];
-      }
-      if (!text && final) {
-        const last = curr[curr.length - 1];
-        if (last && last.role === role && !last.sealed) {
-          return [...curr.slice(0, -1), { ...last, sealed: true }];
+    const update = () => {
+      setMessages((curr) => {
+        if (role === "tool") {
+          return [...curr.slice(-24), { id: Date.now() + Math.random(), role, text }];
         }
-        return curr;
-      }
-      const last = curr[curr.length - 1];
-      if (streaming && last && last.role === role && !last.sealed) {
+        if (!text && final) {
+          const last = curr[curr.length - 1];
+          if (last && last.role === role && !last.sealed) {
+            return [...curr.slice(0, -1), { ...last, sealed: true }];
+          }
+          return curr;
+        }
+        const last = curr[curr.length - 1];
+        if (streaming && last && last.role === role && !last.sealed) {
+          return [
+            ...curr.slice(0, -1),
+            { ...last, text: `${last.text}${last.text && !text.startsWith(" ") ? "" : ""}${text}` },
+          ];
+        }
+        if (final && last && last.role === role && !last.sealed) {
+          return [...curr.slice(0, -1), { ...last, text: text || last.text, sealed: true }];
+        }
+        const sealedCurr = last && !last.sealed ? [...curr.slice(0, -1), { ...last, sealed: true }] : curr;
         return [
-          ...curr.slice(0, -1),
-          { ...last, text: `${last.text}${last.text && !text.startsWith(" ") ? "" : ""}${text}` },
+          ...sealedCurr.slice(-24),
+          { id: Date.now() + Math.random(), role, text: text || "", sealed: Boolean(final) },
         ];
-      }
-      if (final && last && last.role === role && !last.sealed) {
-        return [...curr.slice(0, -1), { ...last, text: text || last.text, sealed: true }];
-      }
-      const sealedCurr = last && !last.sealed ? [...curr.slice(0, -1), { ...last, sealed: true }] : curr;
-      return [
-        ...sealedCurr.slice(-24),
-        { id: Date.now() + Math.random(), role, text: text || "", sealed: Boolean(final) },
-      ];
-    });
+      });
+    };
+    // Defer user transcription state updates so Wavy's audio playback renders and speaks FIRST.
+    if (role === "user" && streaming) {
+      startTransition(update);
+    } else {
+      update();
+    }
   }
 
   async function resolveLiveCredential() {
@@ -336,20 +371,20 @@ export function GeminiVoiceAssistant({
   const isLive = state !== "idle";
   const statusLabel =
     state === "connecting"
-      ? "Connecting Gemini Live…"
+      ? "Waking Wavy…"
       : state === "hearing"
         ? "Hearing you…"
         : state === "listening"
-          ? "Listening hands-free…"
+          ? "Wavy listening…"
           : state === "speaking"
-            ? "Speaking live…"
+            ? "Wavy speaking…"
             : state === "thinking"
               ? "Thinking…"
               : state === "muted"
-                ? "Mic muted · live"
+                ? "Mic muted · Wavy"
                 : state === "ready"
-                  ? "Live text ready"
-                  : "Gemini Live Voice";
+                  ? "Wavy ready"
+                  : "Wavy";
 
   return (
     <div
@@ -368,13 +403,13 @@ export function GeminiVoiceAssistant({
             setOpen(true);
             if (!isLive && hasKey) startLiveSession();
           }}
-          title="Hands-free Gemini Multimodal Live Voice Assistant"
+          title="Talk to Wavy — WAYORA's hands-free robot co-pilot"
         >
-          <Sparkles size={15} />
-          <span>{isLive ? statusLabel : "Gemini Live"}</span>
+          <WavyBotIcon size={20} state={state} />
+          <span>{isLive ? statusLabel : "Ask Wavy"}</span>
         </button>
       ) : (
-        <section className="gva-panel" aria-label="Gemini Live Voice Assistant">
+        <section className="gva-panel" aria-label="Wavy Voice Assistant">
           {isMobile && (
             <div
               className="gva-swipe-handle"
@@ -401,9 +436,9 @@ export function GeminiVoiceAssistant({
           )}
           <div className="gva-head">
             <div className="gva-title">
-              <span className={`gva-dot ${state}`} />
+              <WavyBotIcon size={24} state={state} />
               <div>
-                <strong>Gemini Live Voice</strong>
+                <strong>Wavy</strong>
                 <small>{statusLabel} · {gpsReady ? "GPS ready" : "GPS standby"}</small>
               </div>
             </div>
@@ -481,14 +516,14 @@ export function GeminiVoiceAssistant({
               <div className="gva-feed">
                 {messages.length === 0 ? (
                   <div className="gva-empty">
-                    Ask anything hands-free — general questions, Bengaluru spots, route comparisons,
-                    open shops, live traffic, or voice map commands. You can interrupt mid-reply.
+                    Hi, I&apos;m Wavy! Ask me in English, Hindi, or any language — routes, open shops,
+                    hazards ahead, Guardian controls, or live traffic.
                   </div>
                 ) : (
                   messages.map((m) => (
                     <div key={m.id} className={`gva-msg gva-msg-${m.role}`}>
                       {m.role !== "tool" && (
-                        <small>{m.role === "user" ? "You" : "Gemini"}</small>
+                        <small>{m.role === "user" ? "You" : "Wavy"}</small>
                       )}
                       <span>{m.text}</span>
                     </div>
@@ -519,7 +554,7 @@ export function GeminiVoiceAssistant({
                         muted
                           ? "Unmute mic"
                           : state === "speaking"
-                            ? "Mic paused while Gemini speaks"
+                            ? "Mic paused while Wavy speaks"
                             : "Mute mic"
                       }
                     >

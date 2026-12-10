@@ -81,6 +81,15 @@ export function ProactiveWelfareCheck({
   captureOpen,
   onCloseCapture,
   onSavedCaptureMeta,
+  sosEmailStatus = null, // { state: 'sending'|'sent'|'error'|'missing_email', to, detail }
+  onSendSosEmailNow,
+  streamPrefs = {
+    guardianShareGps: true,
+    guardianShareCamera: true,
+    guardianShareMic: true,
+    sosVideoQuality: "battery",
+  },
+  onChangeStreamPrefs,
 }) {
   const [secondsLeft, setSecondsLeft] = useState(COUNTDOWN_SECONDS);
   const escalatedRef = useRef(false);
@@ -175,6 +184,10 @@ export function ProactiveWelfareCheck({
   const [guardianViewers, setGuardianViewers] = useState(0);
   const [transportMode, setTransportMode] = useState("standby");
 
+  const [nativeBgStreaming, setNativeBgStreaming] = useState(() =>
+    Boolean(typeof window !== "undefined" && window.WayoraNative?.isNativeDistressStreamActive?.()),
+  );
+
   useEffect(() => {
     if (!captureOpen) return undefined;
     let active = true;
@@ -185,6 +198,41 @@ export function ProactiveWelfareCheck({
     setCaptureStatus("recording");
     setTransportMode("standby");
     chunksRef.current = [];
+
+    const sbUrl = import.meta.env?.VITE_SUPABASE_URL || "";
+    const sbKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "";
+    const shareCam = streamPrefs?.guardianShareCamera !== false;
+    const shareMic = streamPrefs?.guardianShareMic !== false;
+    const shareGps = streamPrefs?.guardianShareGps !== false;
+    const quality = streamPrefs?.sosVideoQuality === "hd_video" ? "hd_video" : "battery";
+
+    if (window.WayoraNative?.startNativeDistressStream && sessionId && sbUrl && sbKey) {
+      try {
+        window.WayoraNative.startNativeDistressStream(
+          sessionId,
+          sbUrl,
+          sbKey,
+          shareCam,
+          shareMic,
+          shareGps,
+          quality,
+        );
+        setNativeBgStreaming(true);
+        setTransportMode("relay");
+        setCaptureNotice(
+          `Background Guardian Stream (${quality === "hd_video" ? "HD Smooth Video" : "Battery Saver"}) — works minimized or screen off.`,
+        );
+        secTimer = setInterval(() => {
+          setRecordingSec((s) => s + 1);
+        }, 1000);
+        return () => {
+          active = false;
+          if (secTimer) clearInterval(secTimer);
+        };
+      } catch {
+        /* fall through to WebView getUserMedia if native call throws */
+      }
+    }
 
     (async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -202,15 +250,30 @@ export function ProactiveWelfareCheck({
       }
 
       const rawAudio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      const videoConstraint =
+        quality === "hd_video"
+          ? { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } }
+          : { facingMode: "environment", width: { ideal: 320 }, height: { ideal: 240 } };
       const candidates = [
-        { constraints: { video: { facingMode: "environment" }, audio: true }, mode: "av" },
-        { constraints: { video: { facingMode: "environment" }, audio: rawAudio }, mode: "av" },
-        { constraints: { video: true, audio: true }, mode: "av" },
-        { constraints: { video: true, audio: rawAudio }, mode: "av" },
-        { constraints: { video: { facingMode: "environment" }, audio: false }, mode: "video_only" },
-        { constraints: { video: true, audio: false }, mode: "video_only" },
-        { constraints: { audio: true }, mode: "audio_only" },
-        { constraints: { audio: rawAudio }, mode: "audio_only" },
+        ...(shareCam && shareMic
+          ? [
+              { constraints: { video: videoConstraint, audio: true }, mode: "av" },
+              { constraints: { video: videoConstraint, audio: rawAudio }, mode: "av" },
+              { constraints: { video: true, audio: true }, mode: "av" },
+            ]
+          : []),
+        ...(shareCam
+          ? [
+              { constraints: { video: videoConstraint, audio: false }, mode: "video_only" },
+              { constraints: { video: true, audio: false }, mode: "video_only" },
+            ]
+          : []),
+        ...(shareMic
+          ? [
+              { constraints: { audio: true }, mode: "audio_only" },
+              { constraints: { audio: rawAudio }, mode: "audio_only" },
+            ]
+          : []),
       ];
       let stream = null;
       let acquiredMode = "";
@@ -357,13 +420,25 @@ export function ProactiveWelfareCheck({
     });
   }
 
+  function minimizeCaptureModal() {
+    onCloseCapture?.();
+  }
+
   function discardCapture() {
     chunksRef.current = [];
+    if (window.WayoraNative?.stopNativeDistressStream) {
+      try {
+        window.WayoraNative.stopNativeDistressStream();
+      } catch {
+        /* ignore */
+      }
+    }
+    setNativeBgStreaming(false);
     stopMediaTracks();
     onCloseCapture?.();
   }
 
-  if (!welfareAlert && !captureOpen) return null;
+  if (!welfareAlert && !captureOpen && !nativeBgStreaming) return null;
 
   return (
     <>
@@ -439,7 +514,12 @@ export function ProactiveWelfareCheck({
                   VISIBLE SOS CHECK-IN &amp; LIVE GUARDIAN STREAM ({recordingSec}s)
                 </strong>
               </div>
-              <button type="button" onClick={discardCapture} style={bannerStyles.closeIcon} aria-label="Close capture">
+              <button
+                type="button"
+                onClick={nativeBgStreaming ? minimizeCaptureModal : discardCapture}
+                style={bannerStyles.closeIcon}
+                aria-label={nativeBgStreaming ? "Minimize (keep streaming)" : "Close capture"}
+              >
                 <X size={15} />
               </button>
             </div>
@@ -452,6 +532,57 @@ export function ProactiveWelfareCheck({
                   : "Ready — share your Guardian link below to watch live"}
               </strong>
             </p>
+            {sessionId && (
+              <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                {[
+                  ["guardianShareGps", "GPS"],
+                  ["guardianShareCamera", "Camera"],
+                  ["guardianShareMic", "Mic"],
+                ].map(([k, lbl]) => {
+                  const on = streamPrefs?.[k] !== false;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      className="journey-chip-btn"
+                      aria-pressed={on}
+                      style={{ fontSize: 11, padding: "4px 9px" }}
+                      onClick={() => {
+                        const updated = { ...streamPrefs, [k]: !on };
+                        onChangeStreamPrefs?.(updated);
+                        window.WayoraNative?.updateNativeDistressChannels?.(
+                          updated.guardianShareCamera !== false,
+                          updated.guardianShareMic !== false,
+                          updated.guardianShareGps !== false,
+                          updated.sosVideoQuality || "battery",
+                        );
+                      }}
+                    >
+                      {lbl}: {on ? "ON" : "OFF"}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="journey-chip-btn"
+                  aria-pressed={streamPrefs?.sosVideoQuality === "hd_video"}
+                  style={{ fontSize: 11, padding: "4px 9px" }}
+                  onClick={() => {
+                    const nextQ = streamPrefs?.sosVideoQuality === "hd_video" ? "battery" : "hd_video";
+                    const updated = { ...streamPrefs, sosVideoQuality: nextQ };
+                    onChangeStreamPrefs?.(updated);
+                    window.WayoraNative?.updateNativeDistressChannels?.(
+                      updated.guardianShareCamera !== false,
+                      updated.guardianShareMic !== false,
+                      updated.guardianShareGps !== false,
+                      nextQ,
+                    );
+                  }}
+                >
+                  {streamPrefs?.sosVideoQuality === "hd_video" ? "Quality: HD Video" : "Quality: Battery Saver"}
+                </button>
+              </div>
+            )}
             {sessionId && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button
@@ -467,6 +598,20 @@ export function ProactiveWelfareCheck({
                 >
                   <Copy size={12} /> {copiedGuardianUrl ? "Guardian Link Copied ✓" : "Copy Guardian Live Link"}
                 </button>
+                {onSendSosEmailNow && (
+                  <button
+                    type="button"
+                    className="journey-chip-btn"
+                    onClick={() => onSendSosEmailNow(true)}
+                    disabled={sosEmailStatus?.state === "sending"}
+                  >
+                    {sosEmailStatus?.state === "sending"
+                      ? "Sending SOS Email…"
+                      : sosEmailStatus?.state === "sent"
+                        ? "Resend SOS Email ✓"
+                        : "Send SOS Email"}
+                  </button>
+                )}
                 {typeof navigator !== "undefined" && navigator.share && (
                   <button
                     type="button"
@@ -479,6 +624,36 @@ export function ProactiveWelfareCheck({
                     <Share2 size={12} /> Share
                   </button>
                 )}
+              </div>
+            )}
+            {sosEmailStatus?.detail && (
+              <div
+                role="status"
+                style={{
+                  fontSize: 11.5,
+                  borderRadius: 10,
+                  padding: "7px 10px",
+                  color:
+                    sosEmailStatus.state === "sent"
+                      ? "#d9f99d"
+                      : sosEmailStatus.state === "error" || sosEmailStatus.state === "missing_email"
+                        ? "#fecaca"
+                        : "#cbd5e1",
+                  background:
+                    sosEmailStatus.state === "sent"
+                      ? "rgba(132, 204, 22, 0.14)"
+                      : sosEmailStatus.state === "error" || sosEmailStatus.state === "missing_email"
+                        ? "rgba(239, 68, 68, 0.15)"
+                        : "rgba(255, 255, 255, 0.06)",
+                  border:
+                    sosEmailStatus.state === "sent"
+                      ? "1px solid rgba(197, 243, 106, 0.4)"
+                      : sosEmailStatus.state === "error" || sosEmailStatus.state === "missing_email"
+                        ? "1px solid rgba(248, 113, 113, 0.45)"
+                        : "1px solid rgba(255, 255, 255, 0.12)",
+                }}
+              >
+                {sosEmailStatus.detail}
               </div>
             )}
             {captureNotice && !captureError && (
@@ -508,6 +683,11 @@ export function ProactiveWelfareCheck({
                   </button>
                 </div>
               </div>
+            ) : nativeBgStreaming ? (
+              <div style={{ ...bannerStyles.savedBox, borderColor: "rgba(239,68,68,0.45)", background: "rgba(185,28,28,0.16)", color: "#fecaca" }}>
+                <Camera size={15} color="#ef4444" />
+                <span>Native Camera &amp; Mic SOS Stream active — keeps running if you close this popup, minimize app, or lock screen.</span>
+              </div>
             ) : captureStatus === "saved" ? (
               <div style={bannerStyles.savedBox}>
                 <CheckCircle2 size={15} color="#c5f36a" /> Evidence clip metadata sealed in Encrypted Vault.
@@ -521,16 +701,62 @@ export function ProactiveWelfareCheck({
               </div>
             )}
             <div style={bannerStyles.actions}>
-              {captureStatus === "recording" && (
+              {nativeBgStreaming && (
+                <button type="button" style={bannerStyles.safeBtn} onClick={minimizeCaptureModal}>
+                  Keep Streaming in Background
+                </button>
+              )}
+              {captureStatus === "recording" && !nativeBgStreaming && (
                 <button type="button" style={bannerStyles.safeBtn} onClick={stopAndSaveCapture}>
                   <Square size={13} /> Stop &amp; Keep in Vault
                 </button>
               )}
               <button type="button" style={bannerStyles.helpBtn} onClick={discardCapture}>
-                <Trash2 size={13} /> {captureStatus === "saved" ? "Close" : "Discard & Stop"}
+                <Trash2 size={13} /> {nativeBgStreaming ? "Stop SOS Stream" : captureStatus === "saved" ? "Close" : "Discard & Stop"}
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {!captureOpen && nativeBgStreaming && (
+        <div
+          className="sos-live-pill"
+          style={{
+            position: "fixed",
+            top: 66,
+            right: 12,
+            zIndex: 1320,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "7px 11px",
+            borderRadius: 999,
+            background: "rgba(127, 29, 29, 0.94)",
+            border: "1px solid rgba(248, 113, 113, 0.7)",
+            color: "#fee2e2",
+            fontSize: 11.5,
+            fontWeight: 700,
+            boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
+          }}
+        >
+          <span style={bannerStyles.liveDot} />
+          <span>SOS Live ({recordingSec}s)</span>
+          <button
+            type="button"
+            onClick={discardCapture}
+            style={{
+              border: 0,
+              borderRadius: 999,
+              padding: "3px 8px",
+              background: "#ef4444",
+              color: "#fff",
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: "pointer",
+            }}
+          >
+            Stop
+          </button>
         </div>
       )}
     </>

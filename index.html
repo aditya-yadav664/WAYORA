@@ -1,12 +1,75 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software" data-radius="round" data-ground="sage" data-buttons="solid" data-motion>
   <head>
     <meta charset="utf-8" />
     <meta
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0b1011" />
+    <meta name="site-kind" content="software" />
+    <meta name="page-type" content="software" />
+    <meta name="theme-color" content="#1c1c1c" />
+    <meta property="og:title" content="WAYORA — Evening route app for commuters" />
+    <meta property="og:description" content="Compare routes by open shop hours, passing-time street activity, flood screening, and Guardian SafeTrack." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/favicon.svg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Mona+Sans:ital,wdth,wght@0,75..125,400..700;1,75..125,400..700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/system.css" />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/ui/cards.css" />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/motion/motion.css" />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/backgrounds/backgrounds.css" />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/layout/layout.css" />
+    <link data-landing-kit="1" rel="stylesheet" href="/assets/icons/icon.css" />
+    <style data-landing-kit="1">
+      :root {
+        --p-bg: #1c1c1c;
+        --p-surface: #262626;
+        --p-ink: #f1f1ef;
+        --p-muted: #9a9b96;
+        --p-accent: #8fa68e;
+        --p-accent-ink: #141914;
+        --p-action: #f1f1ef;
+        --p-action-ink: #1c1c1c;
+        --p-inv-bg: #f1f1ef;
+        --p-inv-surface: #e4e4df;
+        --p-inv-ink: #1c1c1c;
+        --p-inv-muted: #5c5e59;
+        --p-inv-accent: #4c644b;
+        --p-inv-accent-ink: #f1f1ef;
+        --p-inv-action: #1c1c1c;
+        --p-inv-action-ink: #f1f1ef;
+        --font-display: "Mona Sans", system-ui, -apple-system, sans-serif;
+        --font-text: "Mona Sans", system-ui, -apple-system, sans-serif;
+        --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+        --display-weight: 500;
+        --display-tracking: -0.025em;
+        --display-tracking-xl: -0.036em;
+        --ly-scale: 1;
+      }
+    </style>
+    <script>
+      (function () {
+        var path = window.location.pathname || "/";
+        if (path !== "/" && path !== "/index.html") {
+          document.querySelectorAll('[data-landing-kit="1"]').forEach(function (el) {
+            if ("disabled" in el) el.disabled = true;
+          });
+        } else {
+          document.documentElement.classList.add("m-enter", "mo-js");
+          setTimeout(function () {
+            document.documentElement.classList.add("m-enter-done", "mo-safe");
+          }, 900);
+        }
+      })();
+    </script>
     <script>
       if (window.WayoraNative) {
         document.documentElement.classList.add("wayora-native-app");
@@ -68,12 +131,12 @@
     </script>
     <meta
       name="description"
-      content="Explore illustrative route comparisons and discover WAYORA's community-powered approach to street awareness."
+      content="Compare Bengaluru walking, two-wheeler, car, and bus corridors by open shop hours at passing time, flood screening, and Guardian SafeTrack."
     />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>WAYORA — Know more than the way.</title>
+    <title>WAYORA — Evening route awareness for commuters</title>
   </head>
-  <body style="margin: 0; background: #0b1011">
+  <body style="margin: 0; background: #1c1c1c">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

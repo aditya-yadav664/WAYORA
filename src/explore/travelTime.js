@@ -4,19 +4,19 @@ const ZONE = "Asia/Kolkata";
 
 const SPEED_PROFILE_MS = {
   peak: {
-    drive: { trunk: 6.9, primary: 5.3, secondary: 4.4, local: 3.4, turnSec: 14 },
-    motorcycle: { trunk: 8.8, primary: 7.2, secondary: 6.1, local: 4.7, turnSec: 8 },
-    walk: { trunk: 1.28, primary: 1.28, secondary: 1.3, local: 1.32, turnSec: 4 },
+    drive: { trunk: 5.6, primary: 4.3, secondary: 3.5, local: 2.7, turnSec: 18 },
+    motorcycle: { trunk: 7.4, primary: 6.0, secondary: 5.0, local: 3.9, turnSec: 10 },
+    walk: { trunk: 1.25, primary: 1.25, secondary: 1.28, local: 1.3, turnSec: 4 },
   },
   moderate: {
-    drive: { trunk: 8.6, primary: 6.8, secondary: 5.7, local: 4.3, turnSec: 10 },
-    motorcycle: { trunk: 10.3, primary: 8.3, secondary: 7.2, local: 5.6, turnSec: 6 },
-    walk: { trunk: 1.32, primary: 1.32, secondary: 1.32, local: 1.34, turnSec: 3 },
+    drive: { trunk: 7.4, primary: 5.8, secondary: 4.8, local: 3.6, turnSec: 12 },
+    motorcycle: { trunk: 9.2, primary: 7.4, secondary: 6.3, local: 4.9, turnSec: 7 },
+    walk: { trunk: 1.3, primary: 1.3, secondary: 1.3, local: 1.32, turnSec: 3 },
   },
   night: {
-    drive: { trunk: 11.7, primary: 9.4, secondary: 7.8, local: 5.8, turnSec: 5 },
-    motorcycle: { trunk: 11.7, primary: 9.7, secondary: 8.0, local: 6.1, turnSec: 4 },
-    walk: { trunk: 1.34, primary: 1.34, secondary: 1.34, local: 1.35, turnSec: 2 },
+    drive: { trunk: 10.6, primary: 8.4, secondary: 7.0, local: 5.2, turnSec: 6 },
+    motorcycle: { trunk: 11.0, primary: 8.9, secondary: 7.3, local: 5.6, turnSec: 4 },
+    walk: { trunk: 1.32, primary: 1.32, secondary: 1.32, local: 1.34, turnSec: 2 },
   },
 };
 
@@ -110,12 +110,28 @@ export function estimateBengaluruRouteTimeSec(route, mode = route?.mode || "driv
   }
 
   const rawSec = Number(route?.rawTimeSec ?? route?.time) || 0;
+  // Incorporate live street activity density (busy open-shop streets add pedestrian/parking friction
+  // for vehicles during day/evening) and active weather/hazard slowdowns.
+  let conditionFactor = 1.0;
+  if (effectiveMode !== "walk") {
+    const score = Number(route?.score);
+    if (Number.isFinite(score) && score > 0 && regime !== "night") {
+      conditionFactor += Math.max(0, (score - 45) / 55) * (effectiveMode === "drive" ? 0.14 : 0.08);
+    }
+    const rainMm = Number(route?.environmentalHazards?.worstWeather?.rainMm || 0);
+    if (rainMm >= 2) conditionFactor += Math.min(0.22, 0.06 + rainMm * 0.012);
+    const hazCount = Array.isArray(route?.environmentalHazards?.matchedHazards)
+      ? route.environmentalHazards.matchedHazards.length
+      : 0;
+    if (hazCount > 0) conditionFactor += Math.min(0.16, hazCount * 0.04);
+  }
+  const adjustedTotalSec = totalSec * conditionFactor;
   const minFloorSec =
     effectiveMode === "walk"
-      ? Math.round(totalDistM / 1.45)
-      : Math.max(Math.round(rawSec * 1.05), Math.round(totalDistM / 13.5));
+      ? Math.round(totalDistM / 1.42)
+      : Math.max(Math.round(rawSec * 1.08), Math.round(totalDistM / 12.8));
 
-  return Math.max(60, Math.round(Math.max(minFloorSec, totalSec)));
+  return Math.max(60, Math.round(Math.max(minFloorSec, adjustedTotalSec)));
 }
 
 /**
@@ -145,7 +161,9 @@ export function calibrateRouteBaselineTime(route, mode = route?.mode || "drive",
     time: calibratedSec,
     steps: scaleStepsDuration(route.steps, calibratedSec),
     etaMeta: {
-      source: `Bengaluru ${regime} estimate`,
+      source: Number.isFinite(Number(route?.score))
+        ? `Bengaluru ${regime} + street activity`
+        : `Bengaluru ${regime} estimate`,
       liveMin: Math.ceil(calibratedSec / 60),
       delayMin: rawTimeSec > 0 ? Math.max(0, Math.round((calibratedSec - rawTimeSec) / 60)) : 0,
     },

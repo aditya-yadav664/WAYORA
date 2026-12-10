@@ -2,9 +2,9 @@
   min-height: calc(100dvh - 70px);
   overflow-x: clip;
   background:
-    radial-gradient(900px circle at 82% -10%, rgba(34, 197, 94, 0.14), transparent 55%),
-    radial-gradient(600px circle at 10% 35%, rgba(251, 113, 133, 0.08), transparent 55%),
-    #06090b;
+    radial-gradient(900px circle at 82% -10%, rgba(143, 166, 142, 0.16), transparent 55%),
+    radial-gradient(600px circle at 10% 35%, rgba(56, 189, 248, 0.09), transparent 55%),
+    #0a0e0d;
   color: #f8fafc;
   padding: 28px 0 70px;
 }
