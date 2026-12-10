@@ -1,0 +1,30 @@
+{
+  "moments": [
+    {
+      "id": "iris-opens",
+      "at": "2026-12-10T08:09:58.277Z",
+      "seed": "ed67a70a"
+    },
+    {
+      "id": "word-highlight",
+      "at": "2026-12-10T08:09:58.277Z",
+      "seed": "ed67a70a"
+    }
+  ],
+  "palettes": [
+    "mint-pink-accounts",
+    "charcoal-room-sage"
+  ],
+  "types": [
+    "funnel",
+    "mona"
+  ],
+  "dealt": [
+    "funnel",
+    "instrument",
+    "geist",
+    "mona",
+    "outfit",
+    "manrope"
+  ]
+}

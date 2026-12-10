@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 
 function apkDownloadHeaders() {
   const applyHeaders = (req, res, next) => {
@@ -20,11 +20,18 @@ function apkDownloadHeaders() {
   };
 }
 
-export default defineConfig({
-  plugins: [apkDownloadHeaders()],
-  server: {
-    watch: {
-      ignored: ["**/.taste-skill/**", "**/public/downloads/**", "**/android/**"],
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), "");
+  const geminiKey = env.VITE_GEMINI_API_KEY || env.GEMINI_API_KEY || "";
+  return {
+    plugins: [apkDownloadHeaders()],
+    define: {
+      __WAYORA_GEMINI_KEY__: JSON.stringify(geminiKey),
     },
-  },
+    server: {
+      watch: {
+        ignored: ["**/.taste-skill/**", "**/public/downloads/**", "**/android/**"],
+      },
+    },
+  };
 });

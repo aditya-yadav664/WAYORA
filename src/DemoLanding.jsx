@@ -619,8 +619,6 @@ function PhoneScreenContent({ id }) {
 }
 
 export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
-  const [angle, setAngle] = useState(0);
-  const [orbitPaused, setOrbitPaused] = useState(false);
   const [selectedFeatureId, setSelectedFeatureId] = useState(null);
   const [phoneIdx, setPhoneIdx] = useState(0);
   const [phonePaused, setPhonePaused] = useState(false);
@@ -628,7 +626,8 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
   const [depTime, setDepTime] = useState("21:45");
   const [activeSegIdx, setActiveSegIdx] = useState(0);
   const [formulaMode, setFormulaMode] = useState("walk");
-  const mouseBiasRef = useRef(0);
+  const angleRef = useRef(0);
+  const cardRefs = useRef([]);
 
   const selectedFeature = useMemo(
     () => VORTEX_FEATURES.find((f) => f.id === selectedFeatureId) || null,
@@ -644,19 +643,40 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
   }, []);
 
   useEffect(() => {
-    if (orbitPaused || selectedFeatureId) return;
+    const count = VORTEX_FEATURES.length;
+    const applyOrbit = (baseAngle) => {
+      const rx = 212;
+      const ry = 202;
+      for (let i = 0; i < count; i++) {
+        const el = cardRefs.current[i];
+        if (!el) continue;
+        const theta = baseAngle + (i / count) * Math.PI * 2;
+        const x = Math.cos(theta) * rx;
+        const y = Math.sin(theta) * ry;
+        const depth = (Math.sin(theta) + 1) * 0.5;
+        const scale = 0.88 + depth * 0.16;
+        el.style.transform = `translate(-50%, -50%) translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(3)})`;
+        el.style.zIndex = String(Math.round(10 + depth * 20));
+        el.style.opacity = (0.88 + depth * 0.12).toFixed(3);
+      }
+    };
+
+    applyOrbit(angleRef.current);
+    if (selectedFeatureId) return;
     if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
     let raf = 0;
     let last = performance.now();
     const tick = (now) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      setAngle((prev) => (prev + dt * 0.065) % (Math.PI * 2));
+      angleRef.current = (angleRef.current + dt * 0.18) % (Math.PI * 2);
+      applyOrbit(angleRef.current);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(tick);
-  }, [orbitPaused, selectedFeatureId]);
+    return () => cancelAnimationFrame(raf);
+  }, [selectedFeatureId]);
 
   useEffect(() => {
     if (phonePaused) return;
@@ -703,37 +723,21 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
               <p className="vv-hint">Click any orbiting WAYORA feature card to expand details.</p>
             </div>
 
-            <div
-              className="vv-ring-stage"
-              onMouseEnter={() => setOrbitPaused(true)}
-              onMouseLeave={() => setOrbitPaused(false)}
-            >
+            <div className="vv-ring-stage">
               <div className="vv-ring-orbit" role="list" aria-label="Interactive WAYORA capabilities">
                 {VORTEX_FEATURES.map((feat, i) => {
-                  const n = VORTEX_FEATURES.length;
-                  const theta = angle + (i / n) * Math.PI * 2;
-                  const x = Math.cos(theta) * 236;
-                  const y = Math.sin(theta) * 194;
-                  const depth = (Math.sin(theta) + 1) * 0.5;
-                  const scale = 0.8 + depth * 0.34;
-                  const zIndex = Math.round(10 + depth * 30);
-                  const blurPx = (1 - depth) * 1.1;
                   const isSel = selectedFeatureId === feat.id;
                   const isLight = feat.tone === "ivory";
 
                   return (
                     <button
                       key={feat.id}
+                      ref={(el) => { cardRefs.current[i] = el; }}
                       type="button"
                       role="listitem"
                       className={`vv-card vv-card--${feat.tone}${isSel ? " is-selected" : ""}`}
                       onClick={() => setSelectedFeatureId(feat.id)}
                       aria-label={`${feat.title} — click to expand`}
-                      style={{
-                        zIndex: isSel ? 60 : zIndex,
-                        transform: `translate(-50%, -50%) translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`,
-                        filter: blurPx > 0.35 && !isSel ? `blur(${blurPx.toFixed(2)}px)` : "none",
-                      }}
                     >
                       <span className="vv-card__cap">{feat.short}</span>
                       <TileMiniArt id={feat.id} light={isLight} />

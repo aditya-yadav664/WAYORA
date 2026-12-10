@@ -588,7 +588,7 @@ test("geminiLive builds open-ended tool setup and round-trips 16-bit PCM audio c
   });
   assert.equal(payload.setup.generationConfig.responseModalities[0], "AUDIO");
   assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.disabled, false);
-  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 220);
+  assert.equal(payload.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 650);
   assert.ok(WAYORA_TOOL_DECLARATIONS.some((t) => t.name === "open_navigation_screen"));
   assert.ok(WAYORA_TOOL_DECLARATIONS.some((t) => t.name === "configure_guardian_stream"));
   assert.equal(payload.setup.generationConfig.thinkingConfig?.thinkingBudget, 0);

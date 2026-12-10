@@ -567,6 +567,7 @@ public final class NavigationTrackingService extends Service implements Location
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openApp);
 
         if (Build.VERSION.SDK_INT >= 36) {

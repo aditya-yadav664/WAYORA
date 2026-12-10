@@ -1,14 +1,4 @@
-import {
-  DEFAULT_LIVE_MODEL,
-  discoverLiveModel,
-  requestGeminiLiveToken,
-  pcm16Base64ToFloat32,
-} from "./geminiLive.js";
-
-const VOICE_NAME = "Aoede";
-const CACHE_LIMIT = 40;
-const NAV_SYSTEM_PROMPT =
-  "You are Wayora's GPS voice navigator. Speak ONLY the exact navigation cue provided by the user clearly, smoothly, and completely at a steady pace. Do not add greetings, commentary, or extra words.";
+import { speakNativeText, stopNativeText } from "./nativeTts.js";
 
 const ROAD_ABBR = [
   [/\bRd\.?(?=\s|,|$)/gi, "Road"],
@@ -62,280 +52,87 @@ export function pickBestBrowserVoice(voices = []) {
   return [...pool].sort((a, b) => score(b) - score(a))[0] || null;
 }
 
-function concatFloat32(chunks) {
-  const total = chunks.reduce((n, c) => n + c.length, 0);
-  const out = new Float32Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
-}
-
-/**
- * Persistent Gemini neural-voice navigator (`Aoede`) over a lightweight audio-only WebSocket.
- * Plays complete sentences smoothly without cutting off mid-phrase or flip-flopping voices.
- */
+/** Speaks navigation cues with the phone/browser voice engine without Gemini requests. */
 export function createNavVoiceSpeaker() {
-  const phraseCache = new Map();
-  let ctx = null;
-  let nextPlayTime = 0;
-  let ws = null;
-  let connectPromise = null;
-  let setupDone = false;
-  let activeSources = new Set();
-  let activeTurnText = "";
-  let activeTurnChunks = [];
-  let inFlight = false;
   let queuedText = "";
-  let turnTimeout = null;
   let cancelled = false;
-
-  function ensureCtx() {
-    if (typeof window === "undefined") return null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!ctx) {
-      ctx = new AudioCtx({ sampleRate: 24000 });
-      nextPlayTime = ctx.currentTime;
-    }
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
-    return ctx;
-  }
-
-  function schedulePcm(samples) {
-    const audioCtx = ensureCtx();
-    if (!audioCtx || !samples?.length || cancelled) return;
-    const buf = audioCtx.createBuffer(1, samples.length, 24000);
-    buf.getChannelData(0).set(samples);
-    const src = audioCtx.createBufferSource();
-    src.buffer = buf;
-    src.connect(audioCtx.destination);
-    const startAt = Math.max(audioCtx.currentTime + 0.025, nextPlayTime);
-    nextPlayTime = startAt + buf.duration;
-    activeSources.add(src);
-    src.onended = () => {
-      activeSources.delete(src);
-      if (activeSources.size === 0 && !inFlight && !cancelled && queuedText) {
-        const next = queuedText;
-        queuedText = "";
-        speak(next);
-      }
-    };
-    src.start(startAt);
-  }
-
-  function flushNextIfIdle() {
-    if (!inFlight && activeSources.size === 0 && !cancelled && queuedText) {
-      const next = queuedText;
-      queuedText = "";
-      speak(next);
-    }
-  }
-
-  function speakFallback(text) {
-    if (typeof window === "undefined" || !window.speechSynthesis || cancelled) return;
-    try {
-      const utter = new SpeechSynthesisUtterance(text);
-      const best = pickBestBrowserVoice(window.speechSynthesis.getVoices?.() || []);
-      if (best) utter.voice = best;
-      utter.rate = 0.98;
-      utter.pitch = 1.02;
-      inFlight = true;
-      utter.onend = () => {
-        inFlight = false;
-        flushNextIfIdle();
-      };
-      utter.onerror = () => {
-        inFlight = false;
-        flushNextIfIdle();
-      };
-      window.speechSynthesis.speak(utter);
-    } catch {
-      inFlight = false;
-    }
-  }
-
-  function ensureConnection() {
-    if (ws && ws.readyState === WebSocket.OPEN && setupDone) return Promise.resolve(true);
-    if (connectPromise) return connectPromise;
-
-    connectPromise = (async () => {
-      try {
-        const key = await requestGeminiLiveToken();
-        if (!key) return false;
-        const model = await discoverLiveModel(key).catch(() => DEFAULT_LIVE_MODEL);
-        const isEphemeral = key.startsWith("auth_tokens/");
-        const url = isEphemeral
-          ? `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(key)}`
-          : `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
-
-        return await new Promise((resolve) => {
-          const sock = new WebSocket(url);
-          ws = sock;
-          setupDone = false;
-          let settled = false;
-          const finishConn = (ok) => {
-            if (!settled) {
-              settled = true;
-              resolve(ok);
-            }
-          };
-
-          sock.onopen = () => {
-            sock.send(
-              JSON.stringify({
-                setup: {
-                  model: model.startsWith("models/") ? model : `models/${model}`,
-                  generationConfig: {
-                    responseModalities: ["AUDIO"],
-                    thinkingConfig: { thinkingBudget: 0 },
-                    speechConfig: {
-                      voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_NAME } },
-                    },
-                  },
-                  systemInstruction: { parts: [{ text: NAV_SYSTEM_PROMPT }] },
-                },
-              }),
-            );
-          };
-
-          sock.onmessage = async (ev) => {
-            try {
-              const txt = ev.data instanceof Blob ? await ev.data.text() : ev.data;
-              const msg = JSON.parse(txt);
-              if (msg.setupComplete && !setupDone) {
-                setupDone = true;
-                finishConn(true);
-                return;
-              }
-              const sc = msg.serverContent;
-              if (!sc) return;
-              const parts = sc.modelTurn?.parts || [];
-              for (const part of parts) {
-                if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData?.data) {
-                  const samples = pcm16Base64ToFloat32(part.inlineData.data);
-                  activeTurnChunks.push(samples);
-                  schedulePcm(samples);
-                }
-              }
-              if (sc.turnComplete) {
-                clearTimeout(turnTimeout);
-                inFlight = false;
-                if (activeTurnText && activeTurnChunks.length) {
-                  const combined = concatFloat32(activeTurnChunks);
-                  if (phraseCache.size >= CACHE_LIMIT) {
-                    phraseCache.delete(phraseCache.keys().next().value);
-                  }
-                  phraseCache.set(activeTurnText, combined);
-                }
-                activeTurnText = "";
-                activeTurnChunks = [];
-                flushNextIfIdle();
-              }
-            } catch {
-              /* ignore malformed keepalive */
-            }
-          };
-
-          sock.onerror = () => {
-            clearTimeout(turnTimeout);
-            inFlight = false;
-            setupDone = false;
-            finishConn(false);
-          };
-
-          sock.onclose = () => {
-            clearTimeout(turnTimeout);
-            inFlight = false;
-            setupDone = false;
-            if (ws === sock) ws = null;
-            finishConn(false);
-          };
-        });
-      } finally {
-        connectPromise = null;
-      }
-    })();
-
-    return connectPromise;
-  }
+  let speaking = false;
+  let nativeId = "";
 
   function warmUp() {
     cancelled = false;
-    ensureCtx();
-    ensureConnection().catch(() => {});
+    if (typeof window !== "undefined") window.speechSynthesis?.getVoices?.();
   }
 
   async function speak(text) {
     const clean = String(text || "").trim();
     if (!clean) return;
     cancelled = false;
-    ensureCtx();
-
-    // Never chop off an actively playing sentence mid-word; queue latest cue instead
-    const browserSpeaking =
-      typeof window !== "undefined" && Boolean(window.speechSynthesis?.speaking);
-    if (inFlight || activeSources.size > 0 || browserSpeaking) {
-      if (clean !== activeTurnText) {
-        queuedText = clean;
+    if (speaking || window.speechSynthesis?.speaking || window.speechSynthesis?.pending) {
+      queuedText = clean;
+      return;
+    }
+    speaking = true;
+    const nativeUtteranceId = await speakNativeText(clean, "en-IN", (event, id) => {
+      if (event === "start" || id !== nativeId) return;
+      nativeId = "";
+      speaking = false;
+      if (event === "error") {
+        speakBrowser(clean);
+        return;
       }
+      playQueued();
+    });
+    if (cancelled) {
+      if (nativeUtteranceId) stopNativeText(nativeUtteranceId);
+      speaking = false;
       return;
     }
-
-    if (phraseCache.has(clean)) {
-      activeTurnText = clean;
-      schedulePcm(phraseCache.get(clean));
-      activeTurnText = "";
+    if (nativeUtteranceId) {
+      nativeId = nativeUtteranceId;
       return;
     }
+    speakBrowser(clean);
+  }
 
-    const ok = await ensureConnection();
-    if (cancelled) return;
+  function playQueued() {
+    if (cancelled || speaking || !queuedText) return;
+    const next = queuedText;
+    queuedText = "";
+    void speak(next);
+  }
 
-    if (!ok || !ws || ws.readyState !== WebSocket.OPEN || !setupDone) {
-      speakFallback(clean);
+  function speakBrowser(clean) {
+    if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
+      speaking = false;
       return;
     }
-
-    inFlight = true;
-    activeTurnText = clean;
-    activeTurnChunks = [];
-    clearTimeout(turnTimeout);
-    turnTimeout = setTimeout(() => {
-      inFlight = false;
-      activeTurnText = "";
-      activeTurnChunks = [];
-      flushNextIfIdle();
-    }, 9000);
-
-    ws.send(
-      JSON.stringify({
-        clientContent: {
-          turns: [{ role: "user", parts: [{ text: clean }] }],
-          turnComplete: true,
-        },
-      }),
-    );
+    try {
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const best = pickBestBrowserVoice(window.speechSynthesis.getVoices?.() || []);
+      if (best) utterance.voice = best;
+      utterance.rate = 0.98;
+      utterance.pitch = 1.02;
+      const done = () => {
+        speaking = false;
+        playQueued();
+      };
+      utterance.onend = done;
+      utterance.onerror = done;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      speaking = false;
+    }
   }
 
   function cancel() {
     cancelled = true;
     queuedText = "";
-    inFlight = false;
-    activeTurnText = "";
-    activeTurnChunks = [];
-    clearTimeout(turnTimeout);
-    for (const src of activeSources) {
-      try {
-        src.stop();
-      } catch {
-        /* ignore */
-      }
+    speaking = false;
+    if (nativeId) {
+      stopNativeText(nativeId);
+      nativeId = "";
     }
-    activeSources.clear();
-    if (ctx) nextPlayTime = ctx.currentTime;
     if (typeof window !== "undefined" && window.speechSynthesis) {
       try {
         window.speechSynthesis.cancel();
@@ -347,15 +144,6 @@ export function createNavVoiceSpeaker() {
 
   function destroy() {
     cancel();
-    if (ws && ws.readyState <= WebSocket.OPEN) {
-      try {
-        ws.close(1000, "Nav stopped");
-      } catch {
-        /* ignore */
-      }
-    }
-    ws = null;
-    setupDone = false;
   }
 
   return { speak, warmUp, cancel, destroy };

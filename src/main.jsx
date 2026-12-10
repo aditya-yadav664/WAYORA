@@ -615,11 +615,11 @@ function App() {
     return () => conn.disconnect?.();
   }, [user?.id]);
 
-  // Clear any previously cached client-side Gemini key. Gemini credentials are server-side now.
+  // Clear legacy client-side Gemini key. Wake detection uses Android speech recognition;
+  // Wavy Live credentials are short-lived, one-use tokens minted server-side.
   useEffect(() => {
     try {
       localStorage.removeItem("wayora_gemini_api_key_v1");
-      window.WayoraNative?.setWakeGeminiKey?.("");
     } catch {
       /* ignore */
     }

@@ -50,12 +50,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Assistant-grade foreground wake listener for "Wayora", "Hey Wayora", "Wavy", and "Hey Wavyora".
- * Uses native AudioRecord(VOICE_RECOGNITION, 16kHz) + local energy/VAD ring buffer (discarded in RAM)
- * rather than relying solely on background SpeechRecognizer, which modern OEM/Google builds often mute.
- * When speech activity crosses the local VAD threshold, only the brief 0.35s-2.6s spoken burst is
- * checked via Gemini 2.5 Flash audio understanding (or explicit SpeechRecognizer fallback if unkeyed),
- * zeroing audio buffers immediately after check.
+ * Foreground Android SpeechRecognizer loop for "Wayora", "Hey Wayora", "Wavy", and "Hey Wavyora".
+ * Speech recognition stays active while minimized, and short recognition sessions restart after each
+ * utterance. Voice wake detection does not send audio to Gemini or require a Gemini API key on-device.
  */
 public class WayoraWakeWordService extends Service {
     private static final String TAG = "WayoraWakeWord";
@@ -203,15 +200,12 @@ public class WayoraWakeWordService extends Service {
             emitState("permission_missing");
             return;
         }
-        if (audioThread != null && audioThread.isAlive() && micCaptureActive.get()) {
-            return;
-        }
-        stopFallbackRecognizer();
+        if (fallbackRecognizer != null || (audioThread != null && audioThread.isAlive() && micCaptureActive.get())) return;
+        // Keep Android's own recognizer listening continuously. Starting it only after
+        // VAD has captured an utterance misses the wake phrase that just finished.
         micCaptureActive.set(true);
         emitState("listening");
-
-        audioThread = new Thread(this::runAudioWakeLoop, "WayoraWakeAudio");
-        audioThread.start();
+        tryFallbackOfflineRecognizerOnce();
     }
 
     @SuppressLint("MissingPermission")
@@ -295,7 +289,7 @@ public class WayoraWakeWordService extends Service {
                 System.arraycopy(frame, 0, preRoll[preRollIdx], 0, FRAME_SAMPLES);
                 preRollIdx = (preRollIdx + 1) % PRE_ROLL_FRAMES;
 
-                if (voiced && (System.currentTimeMillis() - lastCheckMs > 1800L)) {
+                if (voiced && (System.currentTimeMillis() - lastCheckMs > 1100L)) {
                     voicedCount++;
                     if (voicedCount >= 2) {
                         capturingSpeech = true;
@@ -366,7 +360,7 @@ public class WayoraWakeWordService extends Service {
         }
         if (totalSamples == 0) return false;
         double zcr = (double) zeroCrossings / totalSamples;
-        return zcr >= 0.015 && zcr <= 0.42;
+        return zcr >= 0.004 && zcr <= 0.65;
     }
 
     private byte[] encodeWav(List<short[]> frames, int frameLen) {
@@ -400,7 +394,7 @@ public class WayoraWakeWordService extends Service {
     private void dispatchSpeechCheck(final byte[] wavBytes) {
         final String apiKey = getGeminiKeyPref(this);
         if (apiKey == null || apiKey.trim().isEmpty()) {
-            // No Gemini key cached yet: fall back to transient SpeechRecognizer burst on UI thread
+            // Keep the Gemini API key server-side. Android SpeechRecognizer checks the captured phrase.
             mainHandler.post(this::tryFallbackOfflineRecognizerOnce);
             return;
         }
@@ -510,7 +504,8 @@ public class WayoraWakeWordService extends Service {
                     ? SpeechRecognizer.createSpeechRecognizer(this, component)
                     : SpeechRecognizer.createSpeechRecognizer(this);
             if (fallbackRecognizer == null) {
-                startMicLoopIfNeeded();
+                emitState("mic_busy");
+                mainHandler.postDelayed(this::startMicLoopIfNeeded, 1500L);
                 return;
             }
             fallbackRecognizer.setRecognitionListener(new RecognitionListener() {
@@ -525,7 +520,7 @@ public class WayoraWakeWordService extends Service {
                 public void onError(int error) {
                     stopFallbackRecognizer();
                     if (runningDesired.get() && !pausedForWebMedia.get()) {
-                        mainHandler.postDelayed(() -> startMicLoopIfNeeded(), 300L);
+                        mainHandler.postDelayed(() -> startMicLoopIfNeeded(), error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 900L : 250L);
                     }
                 }
 
@@ -534,27 +529,35 @@ public class WayoraWakeWordService extends Service {
                     boolean matched = handleSpeechBundle(results);
                     stopFallbackRecognizer();
                     if (!matched && runningDesired.get() && !pausedForWebMedia.get()) {
-                        startMicLoopIfNeeded();
+                        mainHandler.postDelayed(() -> startMicLoopIfNeeded(), 180L);
                     }
                 }
 
                 @Override
                 public void onPartialResults(Bundle partialResults) {
-                    if (handleSpeechBundle(partialResults)) {
-                        stopFallbackRecognizer();
-                    }
+                    // Wait for final results so a trailing destination is captured with the wake phrase.
                 }
             });
 
             Intent recogIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
+            recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Locale.getDefault().toLanguageTag());
+            recogIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
+            recogIntent.putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true);
+            recogIntent.putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES",
+                    new String[]{"en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"});
+            recogIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
+            recogIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L);
             recogIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             recogIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
             fallbackRecognizer.startListening(recogIntent);
         } catch (Throwable ignored) {
             stopFallbackRecognizer();
-            if (runningDesired.get() && !pausedForWebMedia.get()) startMicLoopIfNeeded();
+            if (runningDesired.get() && !pausedForWebMedia.get()) {
+                emitState("mic_busy");
+                mainHandler.postDelayed(this::startMicLoopIfNeeded, 1000L);
+            }
         }
     }
 

@@ -28,6 +28,8 @@ import android.os.Looper;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 import android.util.Rational;
 import android.util.Base64;
@@ -106,6 +108,8 @@ public final class WayoraActivity extends Activity {
     private static final int WAKE_WORD_PERMISSION_REQUEST = 7109;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private TextToSpeech wavyTextToSpeech;
+    private volatile boolean wavyTextToSpeechReady;
     private WebView webView;
     private View pipDirectionsView;
     private TextView pipInstructionView;
@@ -159,6 +163,7 @@ public final class WayoraActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        initializeWavyTextToSpeech();
         prepareSystemBars();
 
         FrameLayout root = new FrameLayout(this);
@@ -1157,7 +1162,97 @@ public final class WayoraActivity extends Activity {
         }
     }
 
+    private void initializeWavyTextToSpeech() {
+        wavyTextToSpeech = new TextToSpeech(this, status -> {
+            wavyTextToSpeechReady = status == TextToSpeech.SUCCESS;
+            if (wavyTextToSpeechReady && wavyTextToSpeech != null) {
+                int languageResult = wavyTextToSpeech.setLanguage(Locale.getDefault());
+                if (languageResult == TextToSpeech.LANG_MISSING_DATA
+                        || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    wavyTextToSpeech.setLanguage(Locale.US);
+                }
+            }
+        });
+        wavyTextToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String utteranceId) {
+                notifyWavyTts(utteranceId, "start");
+            }
+
+            @Override
+            public void onDone(String utteranceId) {
+                notifyWavyTts(utteranceId, "done");
+            }
+
+            @Override
+            public void onError(String utteranceId) {
+                notifyWavyTts(utteranceId, "error");
+            }
+
+            @Override
+            public void onStop(String utteranceId, boolean interrupted) {
+                notifyWavyTts(utteranceId, interrupted ? "stopped" : "done");
+            }
+        });
+    }
+
+    private void notifyWavyTts(String utteranceId, String event) {
+        if (utteranceId == null || webView == null) return;
+        String idJson = JSONObject.quote(utteranceId);
+        String eventJson = JSONObject.quote(event);
+        mainHandler.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.WAYORA_NATIVE_TTS_EVENT&&window.WAYORA_NATIVE_TTS_EVENT(" + idJson + "," + eventJson + ");",
+                        null
+                );
+            }
+        });
+    }
+
     private final class NativeBridge {
+        @JavascriptInterface
+        public boolean isWavyTtsReady() {
+            return wavyTextToSpeechReady && wavyTextToSpeech != null;
+        }
+
+        @JavascriptInterface
+        public boolean speakWavy(String text, String languageTag, String utteranceId) {
+            if (!wavyTextToSpeechReady || wavyTextToSpeech == null) return false;
+            if (text == null || text.trim().isEmpty() || text.length() > 4000) return false;
+            runOnUiThread(() -> {
+                TextToSpeech tts = wavyTextToSpeech;
+                if (tts == null || !wavyTextToSpeechReady) {
+                    notifyWavyTts(utteranceId, "error");
+                    return;
+                }
+                try {
+                    Locale requested = languageTag == null || languageTag.trim().isEmpty()
+                            ? Locale.getDefault() : Locale.forLanguageTag(languageTag.trim());
+                    int languageResult = tts.setLanguage(requested);
+                    if (languageResult == TextToSpeech.LANG_MISSING_DATA
+                            || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.getDefault());
+                    }
+                    int result = tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+                    if (result == TextToSpeech.ERROR) notifyWavyTts(utteranceId, "error");
+                } catch (RuntimeException failure) {
+                    Log.w(TAG, "Native Wavy speech failed.", failure);
+                    notifyWavyTts(utteranceId, "error");
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public void stopWavySpeech() {
+            runOnUiThread(() -> {
+                if (wavyTextToSpeech != null) {
+                    try { wavyTextToSpeech.stop(); } catch (RuntimeException ignored) {}
+                }
+            });
+        }
+
         @JavascriptInterface
         public boolean startNativeGoogleSignIn() {
             runOnUiThread(WayoraActivity.this::startNativeGoogleSignInFlow);
@@ -2440,6 +2535,12 @@ public final class WayoraActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        wavyTextToSpeechReady = false;
+        if (wavyTextToSpeech != null) {
+            try { wavyTextToSpeech.stop(); } catch (RuntimeException ignored) {}
+            try { wavyTextToSpeech.shutdown(); } catch (RuntimeException ignored) {}
+            wavyTextToSpeech = null;
+        }
         if (!isChangingConfigurations() && isFinishing() && !isBackgroundExecutionAllowed(this)) {
             dispatchWakeServiceAction(WayoraWakeWordService.ACTION_STOP);
             stopNavigationTrackingFromApp();

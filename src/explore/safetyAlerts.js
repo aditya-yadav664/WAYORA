@@ -254,9 +254,9 @@ function buildAlertCopy({
       accent: "#ef4444",
       subject: `[URGENT WAYORA SOS] ${traveler} requested Guardian help`,
       headline: `${traveler} triggered an emergency Guardian alert`,
-      intro: `Hi ${guardian}, <strong>${traveler}</strong> manually requested immediate Guardian attention via Wayora SafeTrack / Gemini Live. Check their live location & stream below right away.`,
+      intro: `Hi ${guardian}, <strong>${traveler}</strong> manually requested immediate Guardian attention via WAYORA SafeTrack and Wavy. Check their live location & stream below right away.`,
       metricLabel: "Alert Source",
-      metricValue: "Direct traveler / Gemini SOS trigger",
+      metricValue: "Direct traveler / Wavy SOS trigger",
       logType: "Manual SOS Alert",
     };
   }

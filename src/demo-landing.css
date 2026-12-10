@@ -157,8 +157,8 @@ section.vv-hero > .wrap.vv-hero__grid {
 
 .vv-ring-orbit {
   position: relative;
-  width: 620px;
-  height: 620px;
+  width: 640px;
+  height: 640px;
   flex-shrink: 0;
 }
 
@@ -166,10 +166,10 @@ section.vv-hero > .wrap.vv-hero__grid {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 200px;
-  height: 200px;
-  padding: 15px 16px;
-  border-radius: 18px;
+  width: 228px;
+  height: 228px;
+  padding: 16px 18px;
+  border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: pointer;
   display: flex;
@@ -192,11 +192,11 @@ section.vv-hero > .wrap.vv-hero__grid {
 .vv-card--sage { background: linear-gradient(155deg, #252f27, #121813); color: #f1f3ef; }
 .vv-card--ivory { background: linear-gradient(155deg, #f3f3ee, #deded6); color: #111613; }
 
-.vv-tile__svg { width: 132px; height: 132px; align-self: center; }
+.vv-tile__svg { width: 152px; height: 152px; align-self: center; }
 
 .vv-card__cap {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding: 2px 7px;

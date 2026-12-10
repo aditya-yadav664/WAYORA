@@ -1139,6 +1139,65 @@
   background: rgba(56, 189, 248, 0.14);
 }
 
+.journey-chip-btn.sos-channel-toggle {
+  min-height: 34px;
+  padding: 5px 9px;
+  gap: 7px;
+  font-size: 11px;
+  position: relative;
+  z-index: 2;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.sos-channel-toggle[aria-checked="true"] {
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #d7f3ff;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.sos-channel-toggle[aria-checked="false"] {
+  border-color: #53615d;
+  color: #a9b6b1;
+  background: rgba(14, 24, 25, 0.8);
+}
+
+.sos-channel-switch {
+  display: inline-flex;
+  width: 25px;
+  height: 14px;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: #47534f;
+  transition: background 0.16s ease;
+}
+
+.sos-channel-switch > span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e6ece8;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.sos-channel-toggle[aria-checked="true"] .sos-channel-switch {
+  background: #128fbb;
+}
+
+.sos-channel-toggle[aria-checked="true"] .sos-channel-switch > span {
+  transform: translateX(11px);
+  background: #fff;
+}
+
+.sos-channel-hint {
+  flex-basis: 100%;
+  color: #9aada6;
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 1px 2px 2px;
+}
+
 .pick-hint.interactive {
   pointer-events: auto;
   bottom: 84px;

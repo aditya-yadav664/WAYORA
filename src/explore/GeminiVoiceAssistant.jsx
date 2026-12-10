@@ -40,8 +40,10 @@ function WavyBotIcon({ size = 20, state = "idle" }) {
 }
 import {
   GeminiLiveSession,
+  prefetchGeminiLiveToken,
   requestGeminiLiveToken,
 } from "./geminiLive";
+import { GeminiFlashLiteSession } from "./geminiFlashLite";
 import "./gemini-voice.css";
 
 let nativePermissionRequestId = 1;
@@ -88,6 +90,7 @@ export function GeminiVoiceAssistant({
   bottomOffset,
   obscured = false,
   onOpenChange,
+  wakeEnabled = true,
 }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -136,7 +139,27 @@ export function GeminiVoiceAssistant({
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, open, kbOpen, expanded]);
 
-  useEffect(() => () => sessionRef.current?.stop(), []);
+  useEffect(() => {
+    void prefetchGeminiLiveToken();
+    const localGeminiKey =
+      (typeof __WAYORA_GEMINI_KEY__ !== "undefined" ? __WAYORA_GEMINI_KEY__ : "")
+      || import.meta.env?.VITE_GEMINI_API_KEY
+      || "";
+    if (localGeminiKey && window.WayoraNative?.setWakeWordGeminiKey) {
+      try {
+        window.WayoraNative.setWakeWordGeminiKey(localGeminiKey);
+        if (wakeEnabled && !window.WayoraNative?.isWakeWordServiceRunning?.()) {
+          const st = JSON.parse(window.WayoraNative?.getWakeWordStatus?.() || "{}");
+          if (st?.permissionGranted) {
+            window.WayoraNative?.startWakeWordService?.();
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    return () => sessionRef.current?.stop();
+  }, []);
 
   function appendTranscript({ role, text, streaming, final }) {
     const update = () => {
@@ -176,53 +199,63 @@ export function GeminiVoiceAssistant({
     }
   }
 
-  async function resolveLiveCredential() {
-    return requestGeminiLiveToken();
-  }
-
   async function startLiveSession() {
     setError("");
-    const credential = (await resolveLiveCredential()).trim();
-    if (!credential) {
-      setOpen(true);
-      setError("Wavy could not get a Gemini session. Check the Supabase Gemini function and its server secret, then try again.");
-      return;
-    }
-
     setOpen(true);
-    if (window.WayoraNative?.requestMicrophonePermission) {
-      const microphoneGranted = await requestNativeMicrophonePermission();
-      if (!microphoneGranted) {
-        setError("Microphone access is off. Allow it in Android app permissions, then try again.");
-        setState("idle");
-        return;
-      }
+    setState("connecting");
+    const permissionPromise = window.WayoraNative?.requestMicrophonePermission
+      ? requestNativeMicrophonePermission()
+      : Promise.resolve(true);
+    const microphoneGranted = await permissionPromise;
+
+    if (!microphoneGranted) {
+      setError("Microphone access is off. Allow it in Android app permissions, then try again.");
+      setState("idle");
+      return false;
     }
 
     sessionRef.current?.stop();
-    const sess = new GeminiLiveSession({
-      apiKey: credential,
+    setMuted(false);
+    window.WayoraNative?.prepareWebMediaCapture?.(true);
+    window.WayoraNative?.pauseWakeWordService?.();
+    await new Promise((r) => setTimeout(r, 240));
+
+    if (!gpsReady && onRequestGps) {
+      Promise.resolve(onRequestGps()).catch(() => {});
+    }
+
+    const commonCallbacks = {
       getContext: () => latestRef.current.getContext?.(),
       onToolCall: (name, args) => latestRef.current.onToolCall?.(name, args),
       onState: (nextState) => setState(nextState),
       onTranscript: appendTranscript,
       onMicLevel: (lvl) => setMicLevel((prev) => prev * 0.45 + lvl * 0.55),
       onError: (msg) => setError(msg),
-    });
-    sessionRef.current = sess;
-    setMuted(false);
-    window.WayoraNative?.prepareWebMediaCapture?.(true);
-    window.WayoraNative?.pauseWakeWordService?.();
-    await new Promise((r) => setTimeout(r, 240));
+    };
 
     try {
-      if (!gpsReady && onRequestGps) {
-        Promise.resolve(onRequestGps()).catch(() => {});
+      const envKey =
+        (typeof __WAYORA_GEMINI_KEY__ !== "undefined" ? __WAYORA_GEMINI_KEY__ : "")
+        || import.meta.env?.VITE_GEMINI_API_KEY
+        || "";
+      const token = await requestGeminiLiveToken();
+      const credentials = [envKey, token].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+      for (const cred of credentials) {
+        const liveSess = new GeminiLiveSession({ apiKey: cred, ...commonCallbacks });
+        sessionRef.current = liveSess;
+        try {
+          await liveSess.connect({ enableMic: true });
+          return true;
+        } catch {
+          liveSess.stop();
+        }
       }
-      await sess.connect({ enableMic: true });
+      const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
+      sessionRef.current = fallbackSess;
+      await fallbackSess.connect({ enableMic: true });
       return true;
     } catch (err) {
-      setError(err?.message || "Could not connect to Gemini Multimodal Live.");
+      setError(err?.message || "Could not start Wavy voice recognition.");
       setState("idle");
       window.WayoraNative?.prepareWebMediaCapture?.(false);
       window.WayoraNative?.resumeWakeWordService?.();
@@ -256,8 +289,11 @@ export function GeminiVoiceAssistant({
         /* ignore */
       }
       const command = String(ev?.detail?.command || "").trim();
+      const routeRequest = /\b(direction|directions|navigate|navigation|route|take me|go to|drive me|walk me|start guiding|show me the way)\b/i.test(command);
       const followUp = command
-        ? command
+        ? routeRequest
+          ? `The user said this after waking you from the phone home screen: "${command}". This is a live route request. Immediately use plan_route for the destination in that request, use the user's current GPS when no origin is stated, and set autoStartNav:true for a clear request to take/go/navigate/start guidance. Then use open_navigation_screen for /explore so the app shows the map and directions. Ask one short follow-up only if the destination cannot be identified. Reply in the same language the user spoke.`
+          : command
         : "The user just said 'Hey Wavyy' to wake you. Immediately reply aloud in 2-3 friendly words like 'Hey! Wayora listening.' and be ready for their next question.";
       window.WayoraNative?.pauseWakeWordService?.();
       setOpen(true);
@@ -310,6 +346,61 @@ export function GeminiVoiceAssistant({
       window.removeEventListener("wayora:close-gemini", closeAssistant);
     };
   }, [state]);
+
+  // Passive in-map "Hey Wavy" / "Hey Wayora" listener when panel is idle (browser or when native wake isn't running)
+  useEffect(() => {
+    if (!wakeEnabled || state !== "idle") return undefined;
+    if (window.WayoraNative?.isWakeWordServiceRunning?.()) return undefined;
+    const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SR) return undefined;
+
+    let cancelled = false;
+    let rec = null;
+    let restartId = null;
+
+    const startWake = () => {
+      if (cancelled) return;
+      try {
+        rec = new SR();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = String(navigator?.language || "en-IN");
+        rec.onresult = (ev) => {
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const txt = String(ev.results[i]?.[0]?.transcript || "").trim();
+            const m = txt.match(/\b(?:hey\s*)?(wavy+|wayora+|wavyora)\b([\s\S]*)/i);
+            if (m) {
+              cancelled = true;
+              try { rec.abort(); } catch { /* ignore */ }
+              const cmd = String(m[2] || "").replace(/^[,.\s]+/, "").trim();
+              window.dispatchEvent(new CustomEvent("wayora:wake-word-triggered", { detail: { transcript: txt, command: cmd } }));
+              return;
+            }
+          }
+        };
+        rec.onerror = (ev) => {
+          if (ev?.error === "not-allowed" || ev?.error === "service-not-allowed") cancelled = true;
+        };
+        rec.onend = () => {
+          rec = null;
+          if (!cancelled) restartId = setTimeout(startWake, 450);
+        };
+        rec.start();
+      } catch {
+        /* ignore if mic unavailable until user taps Wavy */
+      }
+    };
+    const initTimer = setTimeout(startWake, 700);
+    return () => {
+      cancelled = true;
+      clearTimeout(initTimer);
+      clearTimeout(restartId);
+      if (rec) {
+        rec.onend = null;
+        try { rec.abort(); } catch { /* ignore */ }
+      }
+    };
+  }, [wakeEnabled, state]);
 
   function stopSession() {
     sessionRef.current?.stop();

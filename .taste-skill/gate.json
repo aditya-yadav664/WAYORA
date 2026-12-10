@@ -1,0 +1,275 @@
+{
+ "start": "2026-12-10T08:10:10.126Z",
+ "round": 3,
+ "idle": 0,
+ "errors": 0,
+ "status": "open",
+ "history": [
+  {
+   "at": "2026-12-10T08:51:30.461Z",
+   "mode": "manual",
+   "status": "fail",
+   "fails": 1,
+   "round": 1,
+   "reused": false,
+   "stopHookActive": false
+  },
+  {
+   "at": "2026-12-10T08:54:36.693Z",
+   "mode": "manual",
+   "status": "fail",
+   "fails": 3,
+   "round": 2,
+   "reused": false,
+   "stopHookActive": false
+  },
+  {
+   "at": "2026-12-10T08:58:47.739Z",
+   "mode": "manual",
+   "status": "open",
+   "fails": 1,
+   "round": 3,
+   "reused": false,
+   "stopHookActive": false
+  }
+ ],
+ "max": 3,
+ "marker": {
+  "page": null,
+  "dir": "C:\\Users\\adity\\OneDrive\\Desktop\\Wayora",
+  "kind": "software",
+  "start": "2026-12-10T08:10:10.126Z",
+  "by": "start.mjs",
+  "url": "http://localhost:5174/",
+  "category": "route app",
+  "primary": "Open route map"
+ },
+ "manual": true,
+ "roundKey": "587e80055a980631:da39a3ee",
+ "roundFree": false,
+ "idleFree": false,
+ "blockKey": null,
+ "fp": "587e80055a980631",
+ "page": "http://localhost:5174/",
+ "found": {
+  "fails": [
+   {
+    "check": "no-visual",
+    "where": "section#app-frame \"WAYORA corridor timing. Open shops score\"",
+    "msg": "pictures, effects and mocks cover 13% of this section; a feature section needs a visual (about 25% or more)",
+    "fix": "give the section a visual: a UI fragment on a ground, real icons, or a photograph that fits",
+    "widths": [
+     390
+    ],
+    "from": "consistency",
+    "ids": [
+     "no-visual"
+    ],
+    "wheres": [
+     "section#app-frame \"WAYORA corridor timing. Open shops score\""
+    ]
+   }
+  ],
+  "warns": [
+   {
+    "check": "scroll-reveal",
+    "where": "section#statement > div.wrap > div.wl-statement > p.mo-wh__text.wl-wh-sub \"Every rating reflects countable street e\"",
+    "msg": "starts \"color\" (0.2 s) the moment it is scrolled into view (an IntersectionObserver) on span.mo-w:nth-of-type(1) (inside a dealt moment's section, [data-moment]: an enter moment is expected on every kind; its still is judged under reduced motion)",
+    "fix": "show it at rest: no fade, rise or unmask when it is scrolled into view",
+    "widths": [
+     1440,
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "no-visual",
+    "where": "section#app-frame \"WAYORA corridor timing. Open shops score\"",
+    "msg": "pictures, effects and mocks cover 22% of this section; a feature section needs a visual (about 25% or more)",
+    "fix": "give the section a visual: a UI fragment on a ground, real icons, or a photograph that fits",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "copy-headings",
+    "where": "div#systems-env > div.grid.grid--top > article.card.span-6:nth-of-type(1) > h3 \"WAYORA rainfall hazard layer\"",
+    "msg": "the card title \"WAYORA rainfall hazard layer\" names no product, part, place or section (2 card titles like it) (and 1 more like it: \"WAYORA plate OCR monitor\")",
+    "fix": "name the thing in every heading: the product, a part, the place or a section noun",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "section-gaps",
+    "where": "main#top > section.hero.hero--centred / section#app-frame",
+    "msg": "uneven space at the edge of a band: 111px outside its edge, 67px inside it (the space on either side of a change of ground reads as one gap only when the two match)",
+    "fix": "use one gap between sections (all within 25% of each other)",
+    "widths": [
+     1440,
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div#root > header.nav > div.wrap.nav__bar > a.nav__logo \"WAYORA\"",
+    "msg": "\"WAYORA\" opens a section headed \"Bengaluru route app for late-night commuters\"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Overview\"",
+    "msg": "\"Overview\" opens a section headed \"WAYORA corridor timing. Open shops scored at your \"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(2) > a.nav__link \"Systems\"",
+    "msg": "\"Systems\" opens a section headed \"WAYORA safety modules. Weather timing, sensors, an\"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.nav__menu > div.wrap.grid > div.menu-col.span-4:nth-of-type(1) > a:nth-of-type(1) \"Environmental hazardsOpen-Meteo rain, el\"",
+    "msg": "\"Environmental hazardsOpen-Meteo rain, el\" opens a section headed \"WAYORA safety modules. Weather timing, sensors, an\"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.nav__menu > div.wrap.grid > div.menu-col.span-4:nth-of-type(1) > a:nth-of-type(2) \"2W road anomaliesPhone sensor pothole an\"",
+    "msg": "\"2W road anomaliesPhone sensor pothole an\" opens a section headed \"WAYORA plate OCR monitor\"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(4) > a.nav__link \"Scoring\"",
+    "msg": "\"Scoring\" opens a section headed \"WAYORA 100-point rubric. Weighted for your travel \"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-current",
+    "where": "div#root > header.nav",
+    "msg": "the nav stays on screen with 4 links to the page's sections, but never marks the one you are in (no link changes as the page scrolls)",
+    "fix": "mark the link of the section on screen (a colour, a weight or a line under it) as the visitor scrolls",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "action-repeat",
+    "where": "header.nav > div.wrap.nav__bar > div.nav__actions > a.btn.btn--primary \"open route map\"",
+    "msg": "\"open route map\" shows 2 times on the first screen at 1440px (nav, hero): the nav's button and the hero's; nothing else on the screen may repeat it",
+    "fix": "show the action once a screen besides the nav's button: the hero's, the close's or the phone bar's, never all at once",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav",
+    "where": "div#root > header.nav > div.wrap.nav__bar > button.nav__toggle",
+    "msg": "the nav is lopsided: its last item ends 12px inside the content's edge (365px), while its first starts on the other edge",
+    "fix": "start the nav's first item and end its last on the content's two edges",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "tap-size",
+    "where": "div.span-5.wl-sim-controls > div:nth-of-type(1) > div.wl-app__corridors > button.wl-app__btn:nth-of-type(1) \"Indiranagar -> MG Road\"",
+    "msg": "a 342x37px tap target (and 2 more like it on this screen): under the 44px a phone needs",
+    "fix": "make every link and control outside running text 44px tall on a phone: display: inline-flex; align-items: center; min-height: 44px (a footer list then needs no gap), a 44px small button, or a transparent ::before laid past the box",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "proximity",
+    "where": "section#app-frame > div.wrap > div.grid.wl-sim-grid > div.frame.wl-sim-visual \"CORRIDORS Indiranagar -> MG Road SV Road\"",
+    "msg": "stacked at this width, the visual starts 16px under the text and buttons above it (\"CORRIDORS Indiranagar -> MG Ro\"): it reads glued to them (and 1 more like it: \"Corridor score 82/100 Op\")",
+    "fix": "give the stacked split the section's own gap between text and visual (40px or more on a phone)",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "fade-cut",
+    "where": "div#systems-env > div.grid.grid--top > article.card.span-6:nth-of-type(1) > p \"Matches Open-Meteo rain forecasts to arr\"",
+    "msg": "a line of article.card.span-6:nth-of-type(1) fades out under its edge (\"Matches Open-Meteo rai\"): drawn at a fraction of #cdcdcb on #262626, half-erased",
+    "fix": "fit the mock's rows inside its panel (fewer rows, a taller panel), or end the fade below the last whole row: no row half-erased",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "tap-size",
+    "where": "div.span-5.wl-sim-controls > div:nth-of-type(1) > div.wl-app__corridors > button.wl-app__btn:nth-of-type(2) \"SV Road Metro Feeder\"",
+    "msg": "a 272x37px tap target (and 1 more like it on this screen): under the 44px a phone needs",
+    "fix": "make every link and control outside running text 44px tall on a phone: display: inline-flex; align-items: center; min-height: 44px (a footer list then needs no gap), a 44px small button, or a transparent ::before laid past the box",
+    "widths": [
+     320
+    ],
+    "from": "consistency"
+   }
+  ],
+  "crashed": [],
+  "seconds": {
+   "consistency": 142,
+   "layout": 6
+  }
+ },
+ "open": [
+  {
+   "check": "no-visual",
+   "where": "section#app-frame \"WAYORA corridor timing. Open shops score\"",
+   "msg": "pictures, effects and mocks cover 13% of this section; a feature section needs a visual (about 25% or more)",
+   "fix": "give the section a visual: a UI fragment on a ground, real icons, or a photograph that fits",
+   "widths": [
+    390
+   ],
+   "from": "consistency",
+   "ids": [
+    "no-visual"
+   ],
+   "wheres": [
+    "section#app-frame \"WAYORA corridor timing. Open shops score\""
+   ]
+  }
+ ],
+ "waived": [],
+ "warnCount": 17,
+ "at": "2026-12-10T08:58:47.741Z",
+ "openTold": true
+}

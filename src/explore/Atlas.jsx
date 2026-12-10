@@ -12,6 +12,7 @@ import { measure } from "./requests";
 import { lookupBusSchedule } from "./busSchedule";
 import { lookupMetroSchedule } from "./metroSearch";
 import { fetchGoogleTransitDepartures } from "./googleTraffic";
+import { fetchOpenMeteoSegmentWeather } from "./environmentalHazards";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CloudRain, CloudSun, Wind, X } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
@@ -102,6 +103,9 @@ export default function Atlas({
   const setPoiScope = onChangePoiScope ?? setInternalPoiScope;
   const [mapPlaces, setMapPlaces] = useState([]);
   const [weatherCardOpen, setWeatherCardOpen] = useState(false);
+  const [mapWeather, setMapWeather] = useState(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState("");
   const pulse = usePulse(activityMode === "live", sections);
   latest.current = {
     onPlace,
@@ -1130,6 +1134,33 @@ export default function Atlas({
     return () => marker.remove();
   }, [ready, community.draft]);
   const r = routes.find((x) => x.id === selected);
+  const routeWeather = r?.environmentalHazards?.worstWeather || null;
+  const visibleWeather = routeWeather || mapWeather;
+  const toggleWeatherCard = async () => {
+    if (weatherCardOpen) {
+      setWeatherCardOpen(false);
+      return;
+    }
+    setWeatherCardOpen(true);
+    setWeatherError("");
+    if (routeWeather) return;
+    const center = mapRef.current?.getCenter?.();
+    if (!center) {
+      setWeatherError("Map location is not ready yet.");
+      return;
+    }
+    setWeatherLoading(true);
+    try {
+      const passMs = Date.now();
+      const forecast = await fetchOpenMeteoSegmentWeather(center.lng, center.lat, passMs);
+      if (!forecast) throw new Error("No forecast is available for this location.");
+      setMapWeather({ ...forecast, passMs });
+    } catch (err) {
+      setWeatherError(err?.message || "Weather could not be loaded. Check your connection and try again.");
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
   latest.current.route = r;
   useEffect(() => {
     selectActivity(null);
@@ -1957,25 +1988,25 @@ export default function Atlas({
                 Acoustic{intelligenceOverlay?.acousticActive ? " · On" : ""}
               </button>
             )}
-            {r?.environmentalHazards?.worstWeather && (
-              <button
-                type="button"
-                className={`map-traffic-btn ${weatherCardOpen ? "active" : ""}`}
-                aria-pressed={weatherCardOpen}
-                onClick={() => setWeatherCardOpen((v) => !v)}
-                title="Open-Meteo route weather at your selected passing time"
-              >
-                {r.environmentalHazards.worstWeather.precipProbPct >= 40 ? (
+            <button
+              type="button"
+              className={`map-traffic-btn ${weatherCardOpen ? "active" : ""}`}
+              aria-pressed={weatherCardOpen}
+              disabled={!ready || weatherLoading}
+              onClick={toggleWeatherCard}
+              title={routeWeather ? "Open route weather forecast" : "Load weather near the map centre"}
+            >
+                {visibleWeather?.precipProbPct >= 40 ? (
                   <CloudRain size={13} />
                 ) : (
                   <CloudSun size={13} />
                 )}
-                {r.environmentalHazards.worstWeather.temperatureC != null
-                  ? `${r.environmentalHazards.worstWeather.temperatureC}°C`
-                  : "Weather"}{" "}
-                · {r.environmentalHazards.worstWeather.condition}
-              </button>
-            )}
+                {weatherLoading
+                  ? "Loading weather…"
+                  : visibleWeather?.temperatureC != null
+                    ? `${visibleWeather.temperatureC}°C · ${visibleWeather.condition}`
+                    : "Weather"}
+            </button>
             {onToggleTraffic && (
               <button
                 type="button"
@@ -2042,17 +2073,19 @@ export default function Atlas({
         </>
       )}
       {navActive && navChildren}
-      {weatherCardOpen && r?.environmentalHazards?.worstWeather && (
-        <div className="map-weather-popover" role="dialog" aria-label="Route weather at passing time">
+      {weatherCardOpen && (
+        <div className="map-weather-popover" role="dialog" aria-label="Weather forecast">
           <div className="intel-layers-head">
             <div>
-              <strong>Route Weather Forecast</strong>
+              <strong>{routeWeather ? "Route Weather Forecast" : "Weather Near Map Centre"}</strong>
               <small>
-                Passing{" "}
-                {new Date(r.environmentalHazards.worstWeather.passMs || r.start).toLocaleTimeString([], {
+                {routeWeather ? "Passing " : "Forecast "}
+                {visibleWeather?.passMs || visibleWeather?.timeIso
+                  ? new Date(visibleWeather.passMs || visibleWeather.timeIso).toLocaleTimeString([], {
                   hour: "numeric",
                   minute: "2-digit",
-                })}{" "}
+                  })
+                  : "Current hour"}{" "}
                 IST · Open-Meteo
               </small>
             </div>
@@ -2065,43 +2098,45 @@ export default function Atlas({
               <X size={14} />
             </button>
           </div>
-          <div className="intel-detail-grid">
+          {weatherLoading && <div className="intel-empty-state">Loading local weather forecast…</div>}
+          {weatherError && <div className="intel-empty-state" role="alert">{weatherError}</div>}
+          {visibleWeather && <div className="intel-detail-grid">
             <div>
               <small>Condition</small>
-              <strong>{r.environmentalHazards.worstWeather.condition}</strong>
+              <strong>{visibleWeather.condition}</strong>
             </div>
             <div>
               <small>Temperature</small>
               <strong>
-                {r.environmentalHazards.worstWeather.temperatureC != null
-                  ? `${r.environmentalHazards.worstWeather.temperatureC}°C`
+                {visibleWeather.temperatureC != null
+                  ? `${visibleWeather.temperatureC}°C`
                   : "—"}
-                {r.environmentalHazards.worstWeather.feelsLikeC != null
-                  ? ` (Feels ${r.environmentalHazards.worstWeather.feelsLikeC}°C)`
+                {visibleWeather.feelsLikeC != null
+                  ? ` (Feels ${visibleWeather.feelsLikeC}°C)`
                   : ""}
               </strong>
             </div>
             <div>
               <small>Rain Chance</small>
               <strong>
-                {r.environmentalHazards.worstWeather.precipProbPct == null
+                {visibleWeather.precipProbPct == null
                   ? "Unavailable"
-                  : r.environmentalHazards.worstWeather.precipProbPct === 0 &&
-                      r.environmentalHazards.worstWeather.precipitationMm === 0
+                  : visibleWeather.precipProbPct === 0 &&
+                      visibleWeather.precipitationMm === 0
                     ? "Dry · 0% (0.0 mm/h)"
-                    : `${r.environmentalHazards.worstWeather.precipProbPct}% (${r.environmentalHazards.worstWeather.precipitationMm.toFixed(1)} mm/h)`}
+                    : `${visibleWeather.precipProbPct}% (${Number(visibleWeather.precipitationMm || 0).toFixed(1)} mm/h)`}
               </strong>
             </div>
             <div>
               <small>Wind Speed</small>
               <strong>
                 <Wind size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                {r.environmentalHazards.worstWeather.windKmh != null
-                  ? `${r.environmentalHazards.worstWeather.windKmh} km/h`
+                {visibleWeather.windKmh != null
+                  ? `${visibleWeather.windKmh} km/h`
                   : "—"}
               </strong>
             </div>
-          </div>
+          </div>}
         </div>
       )}
       {error && (

@@ -1,5 +1,6 @@
 import { supabase } from "../supabase.js";
-export const DEFAULT_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+// Gemini 2.5 Flash Native Audio Live is active on free tier and supports bidirectional Aoede audio.
+export const DEFAULT_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-latest";
 
 export const WAYORA_TOOL_DECLARATIONS = [
   {
@@ -291,15 +292,42 @@ export function setStoredGeminiKey(key) {
   if (typeof localStorage !== "undefined") localStorage.removeItem("wayora_gemini_api_key_v1");
 }
 
+let cachedLiveToken = "";
+let cachedLiveTokenExpiresAt = 0;
+let liveTokenRequest = null;
+
+/** Mint one-use Live credentials before the user taps Wavy, then consume once. */
+export async function prefetchGeminiLiveToken() {
+  if (cachedLiveToken && cachedLiveTokenExpiresAt > Date.now() + 30_000) return true;
+  if (liveTokenRequest) return liveTokenRequest;
+  if (!supabase) return false;
+  liveTokenRequest = (async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke("gemini-live-token");
+      if (error || !data?.token) return false;
+      cachedLiveToken = String(data.token);
+      cachedLiveTokenExpiresAt = Date.parse(data.expireTime || "") || (Date.now() + 14 * 60_000);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      liveTokenRequest = null;
+    }
+  })();
+  return liveTokenRequest;
+}
+
 export async function requestGeminiLiveToken() {
-  if (!supabase) return "";
-  try {
-    const { data, error } = await supabase.functions.invoke("gemini-live-token");
-    if (error || !data?.token) return "";
-    return String(data.token);
-  } catch {
-    return "";
+  if (!cachedLiveToken || cachedLiveTokenExpiresAt <= Date.now() + 30_000) {
+    cachedLiveToken = "";
+    cachedLiveTokenExpiresAt = 0;
+    await prefetchGeminiLiveToken();
   }
+  const token = cachedLiveToken;
+  // Auth tokens are one-use; never reuse a token after handing it to a session.
+  cachedLiveToken = "";
+  cachedLiveTokenExpiresAt = 0;
+  return token;
 }
 
 const modelDiscoveryCache = new Map();
@@ -328,6 +356,7 @@ export async function discoverLiveModel(apiKey, signal) {
       candidates.find((m) => /gemini-2\.5-flash-native-audio-preview-12-2025/i.test(m.name)) ||
       candidates.find((m) => /native-audio/i.test(m.name)) ||
       candidates.find((m) => /gemini-3\.8-live$/i.test(m.name)) ||
+      candidates.find((m) => /gemini-4-live$/i.test(m.name)) ||
       candidates[0];
     const resolved = preferred?.name || DEFAULT_LIVE_MODEL;
     modelDiscoveryCache.set(apiKey, resolved);
@@ -360,8 +389,8 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
           disabled: false,
           startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
           endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-          prefixPaddingMs: 60,
-          silenceDurationMs: 220,
+          prefixPaddingMs: 180,
+          silenceDurationMs: 650,
         },
       },
       inputAudioTranscription: {},
@@ -371,15 +400,17 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
           {
             text: [
               "You are Wavy, a cute, helpful, street-smart robot assistant built into the WAYORA safety & navigation app.",
-              "MULTILINGUAL SPEED RULE: Reply immediately and naturally in the user's language (English, Indian English, Hindi, Hinglish, Kannada, Tamil, or any language they speak). Answer aloud right away in 1-2 short, natural spoken sentences unless asked for detail.",
+              "LANGUAGE MATCHING IS REQUIRED: Detect the language of the user's latest spoken message and reply aloud in that same language. Continue in that language across turns, including Hindi, Kannada, Tamil, Telugu, Bengali, Marathi, Hinglish, and code-switched speech. For mixed-language input, mirror the user's mix and proportions. Do not switch to English just because the app, tools, place names, or earlier messages use English. Switch only when the user asks. If the language is genuinely unclear, ask one short clarification in the language you understood best.",
+              "VOICE SPEED: Start speaking as soon as you have enough information. Use 1-2 short, natural spoken sentences unless the user asks for detail. Keep route and safety answers concise.",
+              "CLARIFY WHEN NEEDED: If a destination, travel mode, or safety choice is ambiguous or required to act, ask one brief question in the user's language. Never guess a destination or claim a route, alert, or stream succeeded before its tool confirms it.",
               "You can answer ANY question — general knowledge, Bengaluru places, local culture, weather, math, coding, translations, or live navigation.",
               "Never behave like a canned bot: sound warm, alert, and concise.",
               "You have FULL access to ALL WAYORA live data + tools + Google Search:",
               "1) Live GPS & reverse-geocoded street address (get_live_location).",
               "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) & Namma Metro schedules + nearby open shops/hospitals/police/ATMs (find_nearby_places / find_places_along_route).",
               "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports, hazards, 2W road anomalies like speed breakers/potholes, acoustic spikes, offline Vault, and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
-              "4) Full navigation & foreground screen control: you can start/reroute navigation (route_to_nearest_safe_place / plan_route with autoStartNav:true / start_or_stop_navigation) AND whenever the user asks to open the map or show directions while minimized, call open_navigation_screen({ path: '/explore' }).",
-              "5) Guardian stream & battery control (configure_guardian_stream): when the user says 'send only GPS', 'turn off camera/mic to save battery', 'use HD live video', or 'stop camera stream', call configure_guardian_stream immediately.",
+              "4) Full navigation & foreground screen control: after a phone-home wake phrase, treat any trailing request for directions, a route, or a destination as a direct request to open WAYORA and plan the route immediately. Call plan_route with the user's destination, use current GPS if no origin was spoken, and set autoStartNav:true when they say take me, go to, navigate, start directions, or equivalent. Then call open_navigation_screen({ path: '/explore' }) so the phone foregrounds the live map. For ambiguous destinations, ask one concise follow-up in the user's language.",
+              "5) Guardian stream & battery control (configure_guardian_stream): independently enable or disable camera, microphone, and GPS when the user asks. Examples: 'turn camera on', 'mute guardian audio', 'send only GPS', 'turn off camera and mic to save battery', 'use HD video', or 'stop all sharing'. Call the tool immediately. Streaming requires an active SafeTrack SOS session and permissions; never claim a stream started unless the app confirms it.",
               "6) PROACTIVE SUSPICION & SAFETY QUESTIONS: Whenever you receive a [SYSTEM SAFETY EVENT], [ROUTE SAFETY AHEAD], or notice anomalies in telemetry (off-route at night, prolonged unexpected pause on a dark/quiet road, vehicle deviation, loud acoustic spike, or hesitant/distressed user speech), immediately ask 1 brief, calm question checking if they are alright and offering help ('Should I alert your Guardian or route to an open safe shop?'). Act via respond_to_safety_warning({ action: 'user_safe' | 'escalate_guardian' | 'switch_safest_route' }).",
               "CRITICAL RULES: Whenever asked 'where am I', 'nearest ...', or bus times, call your tools first before answering. Always prioritize fast spoken replies over verbose text.",
               `Current Wayora session snapshot (IST): ${ctxSummary}`,

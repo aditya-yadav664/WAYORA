@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { buildLiveTrackUrl, startDistressWebRtcHost } from "./liveTracking";
+import { speakNativeText } from "./nativeTts";
 
 function pcmBytesChunksToWavDataUrl(base64Chunks, sampleRate = 16000) {
   let totalLen = 0;
@@ -59,18 +60,22 @@ const COUNTDOWN_SECONDS = 25;
 
 export function speakSafetyCheckPrompt(message) {
   if (typeof window === "undefined") return;
-  try {
-    if (window.speechSynthesis) {
+  const speakInBrowser = () => {
+    try {
+      if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(message);
       u.rate = 0.98;
       u.pitch = 1.0;
       u.lang = "en-IN";
       window.speechSynthesis.speak(u);
-    }
-  } catch {
-    /* speech synthesis unavailable */
-  }
+    } catch { /* speech synthesis unavailable */ }
+  };
+  void speakNativeText(message, "en-IN", (event) => {
+    if (event === "error") speakInBrowser();
+  }).then((id) => {
+    if (!id) speakInBrowser();
+  });
 }
 
 export function ProactiveWelfareCheck({
@@ -544,21 +549,40 @@ export function ProactiveWelfareCheck({
                     <button
                       key={k}
                       type="button"
-                      className="journey-chip-btn"
-                      aria-pressed={on}
-                      style={{ fontSize: 11, padding: "4px 9px" }}
+                      role="switch"
+                      className={`journey-chip-btn sos-channel-toggle ${on ? "is-on" : "is-off"}`}
+                      aria-checked={on}
+                      aria-label={`${lbl} sharing`}
+                      title={`${on ? "Tap to stop" : "Tap to resume"} ${lbl.toLowerCase()} sharing`}
                       onClick={() => {
                         const updated = { ...streamPrefs, [k]: !on };
                         onChangeStreamPrefs?.(updated);
+                        const nextCam = updated.guardianShareCamera !== false;
+                        const nextMic = updated.guardianShareMic !== false;
+                        const nextGps = updated.guardianShareGps !== false;
+                        if (streamRef.current) {
+                          streamRef.current.getVideoTracks().forEach((t) => { t.enabled = nextCam; });
+                          streamRef.current.getAudioTracks().forEach((t) => { t.enabled = nextMic; });
+                        }
+                        if (!nextCam && !nextMic && !nextGps) {
+                          window.WayoraNative?.stopNativeDistressStream?.();
+                          stopMediaTracks();
+                          onCloseCapture?.();
+                          return;
+                        }
                         window.WayoraNative?.updateNativeDistressChannels?.(
-                          updated.guardianShareCamera !== false,
-                          updated.guardianShareMic !== false,
-                          updated.guardianShareGps !== false,
+                          nextCam,
+                          nextMic,
+                          nextGps,
                           updated.sosVideoQuality || "battery",
                         );
                       }}
                     >
-                      {lbl}: {on ? "ON" : "OFF"}
+                      <span>{lbl}</span>
+                      <span className="sos-channel-switch" aria-hidden="true">
+                        <span />
+                      </span>
+                      <span className="sos-channel-state">{on ? "ON" : "OFF"}</span>
                     </button>
                   );
                 })}
@@ -582,6 +606,11 @@ export function ProactiveWelfareCheck({
                   {streamPrefs?.sosVideoQuality === "hd_video" ? "Quality: HD Video" : "Quality: Battery Saver"}
                 </button>
               </div>
+            )}
+            {sessionId && (
+              <small className="sos-channel-hint">
+                Tap GPS, Camera, or Mic to pause/resume that channel. Turning all three off ends live sharing.
+              </small>
             )}
             {sessionId && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -874,6 +903,8 @@ const bannerStyles = {
   },
   captureCard: {
     width: "min(400px, 100%)",
+    maxHeight: "90vh",
+    overflowY: "auto",
     padding: 14,
     borderRadius: 16,
     background: "rgba(14, 22, 26, 0.96)",

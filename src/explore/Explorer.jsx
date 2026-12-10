@@ -120,7 +120,7 @@ import {
   submitRoadAnomalyCandidate,
 } from "./roadConditions";
 import { CoRideModal } from "./CoRideModal";
-import { loadFeatureSettings } from "./featureSettings";
+import { loadFeatureSettings, saveFeatureSettings } from "./featureSettings";
 import { DEMO_TRIGGER_EVENT } from "./remoteDemoBridge";
 import {
   ProactiveWelfareCheck,
@@ -3005,6 +3005,7 @@ export default function Explorer({ user, login }) {
       return { foregroundRequested: true, path: targetPath, navActive: Boolean(navActive || r) };
     }
     if (name === "configure_guardian_stream") {
+      const streamActive = Boolean(window.WayoraNative?.isNativeDistressStreamActive?.());
       const next = saveFeatureSettings(
         {
           ...featurePrefs,
@@ -3021,7 +3022,7 @@ export default function Explorer({ user, login }) {
       if (args.stopAll) {
         setSosCaptureOpen(false);
         window.WayoraNative?.stopNativeDistressStream?.();
-      } else {
+      } else if (streamActive) {
         window.WayoraNative?.updateNativeDistressChannels?.(
           next.guardianShareCamera !== false,
           next.guardianShareMic !== false,
@@ -3031,6 +3032,9 @@ export default function Explorer({ user, login }) {
       }
       return {
         updated: true,
+        settingsSaved: true,
+        streamActive: streamActive && !args.stopAll,
+        requiresActiveSos: !streamActive && !args.stopAll,
         shareGps: next.guardianShareGps !== false,
         shareCamera: next.guardianShareCamera !== false,
         shareMic: next.guardianShareMic !== false,
@@ -4588,6 +4592,7 @@ export default function Explorer({ user, login }) {
           bottomOffset={gvaBottomOffset}
           obscured={gvaObscured}
           onOpenChange={setMobileVoiceOpen}
+          wakeEnabled={featurePrefs.enableWakeWordWayora !== false}
         />
         {!isMobile && community.selected && (
           <ReportInfo

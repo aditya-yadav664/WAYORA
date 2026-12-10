@@ -2009,6 +2009,13 @@
   gap: 10px;
 }
 
+.map-weather-popover .intel-empty-state {
+  color: #a9bab5;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 2px;
+}
+
 @media (max-width: 767px) {
   .intel-layers-popover {
     top: auto;
