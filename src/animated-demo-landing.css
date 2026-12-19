@@ -774,3 +774,340 @@
     animation: none;
   }
 }
+
+/* ==========================================================================
+   LIGHT MODE OVERRIDES FOR ANIMATED STORY PAGE
+   ========================================================================== */
+html:not([data-theme="dark"]) .adl-page {
+  background:
+    radial-gradient(circle at 12% 14%, rgba(22, 163, 74, 0.08), transparent 34%),
+    radial-gradient(circle at 86% 24%, rgba(2, 132, 199, 0.08), transparent 36%),
+    #f6f8f6;
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-pill {
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(22, 163, 74, 0.28);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-live-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55);
+}
+
+html:not([data-theme="dark"]) .adl-h1 {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-h1 span {
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-subtitle {
+  color: #53665d;
+}
+
+html:not([data-theme="dark"]) .adl-btn-primary {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+html:not([data-theme="dark"]) .adl-btn-primary:hover {
+  box-shadow: 0 8px 24px rgba(22, 163, 74, 0.26);
+}
+
+html:not([data-theme="dark"]) .adl-btn-ghost {
+  background: rgba(255, 255, 255, 0.85);
+  color: #1e293b;
+  border-color: rgba(15, 29, 22, 0.12);
+}
+
+html:not([data-theme="dark"]) .adl-btn-ghost:hover {
+  background: #ffffff;
+}
+
+html:not([data-theme="dark"]) .adl-video-stage {
+  background: linear-gradient(155deg, #ffffff, #f1f5f3);
+  border-color: rgba(15, 29, 22, 0.1);
+  box-shadow: 0 28px 70px rgba(15, 29, 22, 0.12);
+}
+
+html:not([data-theme="dark"]) .adl-cinema-scene {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(245, 158, 11, 0.14), transparent 30%),
+    radial-gradient(circle at 72% 48%, rgba(22, 163, 74, 0.1), transparent 38%),
+    linear-gradient(180deg, #e7eef2 0%, #dce6ec 62%, #cfdbe2 100%);
+  border-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-thought-bubble {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 29, 22, 0.12);
+  box-shadow: 0 12px 26px rgba(15, 29, 22, 0.14);
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-thought-bubble.is-reassured {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(240, 253, 244, 0.96);
+}
+
+html:not([data-theme="dark"]) .adl-thought-bubble.is-alert {
+  border-color: rgba(225, 29, 72, 0.42);
+  background: rgba(255, 241, 242, 0.96);
+}
+
+html:not([data-theme="dark"]) .adl-thought-time {
+  color: #b45309;
+}
+
+html:not([data-theme="dark"]) .adl-thought-bubble.is-reassured .adl-thought-time {
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-thought-bubble.is-alert .adl-thought-time {
+  color: #be123c;
+}
+
+html:not([data-theme="dark"]) .adl-phone {
+  background: linear-gradient(155deg, #e2e8f0, #cbd5e1 45%, #f1f5f9);
+  border-color: rgba(15, 29, 22, 0.16);
+  box-shadow:
+    0 24px 55px rgba(15, 29, 22, 0.18),
+    0 0 36px rgba(22, 163, 74, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-phone-screen {
+  background: #f8faf9;
+}
+
+html:not([data-theme="dark"]) .adl-app-header {
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-app-brand {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-app-logo {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+html:not([data-theme="dark"]) .adl-app-safetrack-pill {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.34);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-app-safetrack-pill.is-alert {
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(225, 29, 72, 0.42);
+  color: #be123c;
+}
+
+html:not([data-theme="dark"]) .adl-app-map {
+  background: #eef3f0;
+}
+
+html:not([data-theme="dark"]) .adl-map-chip {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 29, 22, 0.12);
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .adl-map-chip.is-on {
+  background: rgba(22, 163, 74, 0.14);
+  border-color: rgba(22, 163, 74, 0.45);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-poi-popup {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(22, 163, 74, 0.36);
+  box-shadow: 0 10px 22px rgba(15, 29, 22, 0.14);
+}
+
+html:not([data-theme="dark"]) .adl-poi-title {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-poi-meta {
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .adl-poi-status {
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-gemini-fab {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(15, 29, 22, 0.12);
+  color: #0f1d16;
+  box-shadow: 0 8px 18px rgba(15, 29, 22, 0.14);
+}
+
+html:not([data-theme="dark"]) .adl-gemini-fab.is-active {
+  background: rgba(22, 163, 74, 0.14);
+  border-color: rgba(22, 163, 74, 0.45);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-inphone-banner {
+  background: rgba(255, 241, 242, 0.97);
+  border-color: rgba(225, 29, 72, 0.48);
+  box-shadow: 0 12px 24px rgba(15, 29, 22, 0.14);
+}
+
+html:not([data-theme="dark"]) .adl-inphone-banner.is-voice {
+  background: rgba(240, 253, 244, 0.97);
+  border-color: rgba(22, 163, 74, 0.45);
+}
+
+html:not([data-theme="dark"]) .adl-app-drawer {
+  background: #ffffff;
+  border-top-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-route-fromto {
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .adl-mode-mini {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-mode-mini.is-active {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.36);
+}
+
+html:not([data-theme="dark"]) .adl-real-route-card {
+  background: rgba(22, 163, 74, 0.06);
+  border-color: rgba(22, 163, 74, 0.3);
+}
+
+html:not([data-theme="dark"]) .adl-real-route-card.is-alt {
+  background: rgba(225, 29, 72, 0.06);
+  border-color: rgba(225, 29, 72, 0.28);
+}
+
+html:not([data-theme="dark"]) .adl-real-card-head {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-score-pill {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-score-pill.is-bad {
+  background: rgba(225, 29, 72, 0.12);
+  color: #be123c;
+}
+
+html:not([data-theme="dark"]) .adl-stat-box {
+  background: #ffffff;
+  border-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-stat-val {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-stat-lbl {
+  color: #64748b;
+}
+
+html:not([data-theme="dark"]) .adl-chapter-counter {
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-story-title {
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-story-desc {
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .adl-story-card {
+  background: #ffffff;
+  border-color: rgba(15, 29, 22, 0.1);
+}
+
+html:not([data-theme="dark"]) .adl-story-row {
+  background: #f8faf9;
+  border-color: rgba(15, 29, 22, 0.07);
+  color: #0f1d16;
+}
+
+html:not([data-theme="dark"]) .adl-story-row.is-active {
+  background: rgba(22, 163, 74, 0.08);
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+html:not([data-theme="dark"]) .adl-story-row.is-alert {
+  background: rgba(225, 29, 72, 0.07);
+  border-color: rgba(225, 29, 72, 0.26);
+}
+
+html:not([data-theme="dark"]) .adl-badge-open {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .adl-badge-warn {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+html:not([data-theme="dark"]) .adl-badge-danger {
+  background: rgba(225, 29, 72, 0.12);
+  color: #be123c;
+}
+
+html:not([data-theme="dark"]) .adl-eq-bar {
+  background: #16a34a;
+}
+
+html:not([data-theme="dark"]) .adl-player-bar {
+  background: rgba(248, 250, 249, 0.96);
+  border-top-color: rgba(15, 29, 22, 0.08);
+}
+
+html:not([data-theme="dark"]) .adl-timeline-track {
+  background: rgba(15, 29, 22, 0.1);
+}
+
+html:not([data-theme="dark"]) .adl-timeline-fill {
+  background: linear-gradient(90deg, #16a34a, #0284c7);
+}
+
+html:not([data-theme="dark"]) .adl-play-circle {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+html:not([data-theme="dark"]) .adl-time-readout {
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .adl-chapter-pill {
+  background: rgba(15, 29, 22, 0.04);
+  border-color: rgba(15, 29, 22, 0.1);
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .adl-chapter-pill.is-active {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.36);
+  color: #15803d;
+}
+

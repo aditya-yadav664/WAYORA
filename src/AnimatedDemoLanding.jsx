@@ -99,7 +99,8 @@ function formatClock(sec) {
   return `0:${String(s).padStart(2, "0")}`;
 }
 
-export function AnimatedDemoLanding({ onOpenDialog }) {
+export function AnimatedDemoLanding({ onOpenDialog, theme = "light" }) {
+  const isLight = theme === "light";
   const [videoTime, setVideoTime] = useState(0);
   const [playing, setPlaying] = useState(true);
   const trackRef = useRef(null);
@@ -214,48 +215,83 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                     <radialGradient id="lampGlow" cx="50%" cy="20%" r="65%">
                       <stop
                         offset="0%"
-                        stopColor={chapter.id === 1 ? "rgba(251,191,36,0.28)" : "rgba(184,255,46,0.20)"}
+                        stopColor={
+                          chapter.id === 1
+                            ? isLight
+                              ? "rgba(245,158,11,0.28)"
+                              : "rgba(251,191,36,0.28)"
+                            : isLight
+                              ? "rgba(22,163,74,0.20)"
+                              : "rgba(184,255,46,0.20)"
+                        }
                       />
                       <stop offset="100%" stopColor="rgba(0,0,0,0)" />
                     </radialGradient>
                     <linearGradient id="phoneGlow" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="rgba(184,255,46,0.35)" />
+                      <stop offset="0%" stopColor={isLight ? "rgba(22,163,74,0.32)" : "rgba(184,255,46,0.35)"} />
                       <stop offset="100%" stopColor="rgba(56,189,248,0)" />
                     </linearGradient>
                   </defs>
 
                   {/* Dim background buildings & shuttered alley */}
-                  <rect x="8" y="130" width="52" height="190" rx="3" fill="#090e12" stroke="rgba(255,255,255,0.05)" />
-                  <rect x="148" y="150" width="60" height="170" rx="3" fill="#090f14" stroke="rgba(255,255,255,0.05)" />
+                  <rect
+                    x="8"
+                    y="130"
+                    width="52"
+                    height="190"
+                    rx="3"
+                    fill={isLight ? "#cbd5e1" : "#090e12"}
+                    stroke={isLight ? "rgba(15,29,22,0.08)" : "rgba(255,255,255,0.05)"}
+                  />
+                  <rect
+                    x="148"
+                    y="150"
+                    width="60"
+                    height="170"
+                    rx="3"
+                    fill={isLight ? "#c2cedb" : "#090f14"}
+                    stroke={isLight ? "rgba(15,29,22,0.08)" : "rgba(255,255,255,0.05)"}
+                  />
 
                   {/* Streetlamp pole & warm cone */}
-                  <rect x="40" y="68" width="5" height="252" fill="#1e293b" />
-                  <path d="M 42 70 Q 52 54 78 58" stroke="#334155" strokeWidth="4" fill="none" />
-                  <ellipse cx="78" cy="61" rx="9" ry="4" fill={chapter.id === 1 ? "#fbbf24" : "#d9f99d"} />
+                  <rect x="40" y="68" width="5" height="252" fill={isLight ? "#64748b" : "#1e293b"} />
+                  <path d="M 42 70 Q 52 54 78 58" stroke={isLight ? "#475569" : "#334155"} strokeWidth="4" fill="none" />
+                  <ellipse
+                    cx="78"
+                    cy="61"
+                    rx="9"
+                    ry="4"
+                    fill={chapter.id === 1 ? (isLight ? "#f59e0b" : "#fbbf24") : isLight ? "#4ade80" : "#d9f99d"}
+                  />
                   <polygon points="72,64 84,64 138,318 20,318" fill="url(#lampGlow)" />
 
                   {/* Sidewalk */}
-                  <rect x="0" y="316" width="220" height="24" fill="#070a0d" />
-                  <line x1="0" y1="316" x2="220" y2="316" stroke="rgba(255,255,255,0.08)" />
+                  <rect x="0" y="316" width="220" height="24" fill={isLight ? "#94a3b8" : "#070a0d"} />
+                  <line x1="0" y1="316" x2="220" y2="316" stroke={isLight ? "rgba(15,29,22,0.14)" : "rgba(255,255,255,0.08)"} />
 
                   {/* Person silhouette standing & holding up phone */}
                   {/* Legs */}
-                  <path d="M 96 244 L 90 316 M 114 244 L 122 316" stroke="#18222c" strokeWidth="13" strokeLinecap="round" />
+                  <path d="M 96 244 L 90 316 M 114 244 L 122 316" stroke={isLight ? "#334155" : "#18222c"} strokeWidth="13" strokeLinecap="round" />
                   {/* Jacket / Torso */}
                   <path
                     d="M 82 178 Q 105 168 128 178 L 124 248 L 86 248 Z"
-                    fill="#1e293b"
-                    stroke="rgba(255,255,255,0.1)"
+                    fill={isLight ? "#475569" : "#1e293b"}
+                    stroke={isLight ? "rgba(15,29,22,0.12)" : "rgba(255,255,255,0.1)"}
                   />
                   {/* Head (slightly tilted down toward phone; looking tense in Ch1) */}
-                  <circle cx="105" cy="150" r="17" fill="#27323f" />
+                  <circle cx="105" cy="150" r="17" fill={isLight ? "#334155" : "#27323f"} />
                   {/* Subtle face light from phone screen */}
-                  <path d="M 110 140 A 15 15 0 0 1 118 158" stroke="rgba(184,255,46,0.45)" strokeWidth="2.5" fill="none" />
+                  <path
+                    d="M 110 140 A 15 15 0 0 1 118 158"
+                    stroke={isLight ? "rgba(22,163,74,0.6)" : "rgba(184,255,46,0.45)"}
+                    strokeWidth="2.5"
+                    fill="none"
+                  />
 
                   {/* Arm raised holding phone */}
                   <path
                     d={chapter.id === 1 ? "M 122 186 L 146 206 L 154 190" : "M 122 186 L 152 198 L 160 176"}
-                    stroke="#283546"
+                    stroke={isLight ? "#334155" : "#283546"}
                     strokeWidth="10"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -268,7 +304,7 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                     width="9"
                     height="17"
                     rx="2"
-                    fill="#b8ff2e"
+                    fill={isLight ? "#16a34a" : "#b8ff2e"}
                   />
                   <polygon
                     points={
@@ -319,12 +355,12 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                       {/* SafeTrack Deviation Banner */}
                       {isDrifting && (
                         <div className="adl-inphone-banner">
-                          <ShieldAlert size={14} color="#f87171" style={{ flexShrink: 0, marginTop: 1 }} />
+                          <ShieldAlert size={14} color={isLight ? "#e11d48" : "#f87171"} style={{ flexShrink: 0, marginTop: 1 }} />
                           <div>
-                            <div style={{ fontSize: 9.5, fontWeight: 800, color: "#fff" }}>
+                            <div style={{ fontSize: 9.5, fontWeight: 800, color: isLight ? "#9f1239" : "#fff" }}>
                               SafeTrack Alert (+560 m off route)
                             </div>
-                            <div style={{ fontSize: 8.2, color: "#fecaca", lineHeight: 1.3 }}>
+                            <div style={{ fontSize: 8.2, color: isLight ? "#be123c" : "#fecaca", lineHeight: 1.3 }}>
                               Email + live link sent to Mom (Guardian).
                             </div>
                           </div>
@@ -334,12 +370,12 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                       {/* Gemini Live Voice Banner */}
                       {isGeminiActive && (
                         <div className="adl-inphone-banner is-voice">
-                          <Mic size={14} color="#b8ff2e" style={{ flexShrink: 0, marginTop: 1 }} />
+                          <Mic size={14} color={isLight ? "#15803d" : "#b8ff2e"} style={{ flexShrink: 0, marginTop: 1 }} />
                           <div>
-                            <div style={{ fontSize: 9.5, fontWeight: 800, color: "#fff" }}>
+                            <div style={{ fontSize: 9.5, fontWeight: 800, color: isLight ? "#14532d" : "#fff" }}>
                               Gemini Live Co-Pilot
                             </div>
-                            <div style={{ fontSize: 8.2, color: "#cbd5db", lineHeight: 1.3 }}>
+                            <div style={{ fontSize: 8.2, color: isLight ? "#334155" : "#cbd5db", lineHeight: 1.3 }}>
                               “Stay on CMH Main Rd — 5 open shops &amp; Metro Gate B 200 m ahead.”
                             </div>
                           </div>
@@ -370,8 +406,12 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                         role="img"
                         aria-label="WAYORA Bengaluru Explorer map"
                       >
-                        {/* Dark city building footprints */}
-                        <g fill="#101c23" stroke="#182730" strokeWidth="0.8">
+                        {/* City building footprints */}
+                        <g
+                          fill={isLight ? "#dce5e0" : "#101c23"}
+                          stroke={isLight ? "#cbd5e1" : "#182730"}
+                          strokeWidth="0.8"
+                        >
                           <rect x="14" y="24" width="38" height="26" rx="2" />
                           <rect x="64" y="20" width="46" height="28" rx="2" />
                           <rect x="122" y="26" width="40" height="22" rx="2" />
@@ -386,7 +426,7 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                         </g>
 
                         {/* Arterial roads (100 Ft Rd & CMH Rd) */}
-                        <g stroke="#1e2f39" strokeWidth="5" fill="none" strokeLinecap="round">
+                        <g stroke={isLight ? "#ffffff" : "#1e2f39"} strokeWidth="5.5" fill="none" strokeLinecap="round">
                           <path d="M 10 156 L 265 34" />
                           <path d="M 35 12 L 105 178" />
                           <path d="M 148 12 L 210 176" />
@@ -398,7 +438,15 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                           <path
                             d="M 30 152 L 76 134 L 124 114 L 172 92 L 216 68 L 248 38"
                             fill="none"
-                            stroke={isDrifting ? "rgba(248,113,113,0.22)" : "rgba(184,255,46,0.16)"}
+                            stroke={
+                              isDrifting
+                                ? isLight
+                                  ? "rgba(225,29,72,0.2)"
+                                  : "rgba(248,113,113,0.22)"
+                                : isLight
+                                  ? "rgba(22,163,74,0.16)"
+                                  : "rgba(184,255,46,0.16)"
+                            }
                             strokeWidth="34"
                             strokeLinecap="round"
                             strokeLinejoin="round"
@@ -409,17 +457,17 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                         <path
                           d="M 30 152 Q 112 162 174 134 T 248 38"
                           fill="none"
-                          stroke="#f87171"
+                          stroke={isLight ? "#e11d48" : "#f87171"}
                           strokeWidth="3"
                           strokeDasharray="5 4"
-                          opacity={chapter.id === 2 ? 0.9 : 0.4}
+                          opacity={chapter.id === 2 ? 0.9 : 0.45}
                         />
 
-                        {/* Route A (Chosen Lit Route - Lime) */}
+                        {/* Route A (Chosen Lit Route) */}
                         <path
                           d="M 30 152 L 76 134 L 124 114 L 172 92 L 216 68 L 248 38"
                           fill="none"
-                          stroke="#b8ff2e"
+                          stroke={isLight ? "#16a34a" : "#b8ff2e"}
                           strokeWidth="5"
                           strokeLinecap="round"
                           strokeLinejoin="round"
@@ -433,20 +481,20 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                             stroke="#ffffff"
                             strokeWidth="1.8"
                             className="adl-dash-flow"
-                            opacity="0.8"
+                            opacity="0.85"
                           />
                         )}
 
                         {/* Real POI markers (Shops, Medical, CCTV, Metro) */}
-                        <circle cx="76" cy="134" r="4" fill="#b8ff2e" stroke="#06090b" strokeWidth="1.2" />
-                        <circle cx="104" cy="122" r="4" fill="#38bdf8" stroke="#06090b" strokeWidth="1.2" />
-                        <circle cx="148" cy="103" r="4" fill="#b8ff2e" stroke="#06090b" strokeWidth="1.2" />
-                        <circle cx="188" cy="83" r="4" fill="#fbbf24" stroke="#06090b" strokeWidth="1.2" />
-                        <circle cx="248" cy="38" r="5.5" fill="#a855f7" stroke="#ffffff" strokeWidth="1.4" />
+                        <circle cx="76" cy="134" r="4" fill={isLight ? "#16a34a" : "#b8ff2e"} stroke={isLight ? "#ffffff" : "#06090b"} strokeWidth="1.2" />
+                        <circle cx="104" cy="122" r="4" fill={isLight ? "#0284c7" : "#38bdf8"} stroke={isLight ? "#ffffff" : "#06090b"} strokeWidth="1.2" />
+                        <circle cx="148" cy="103" r="4" fill={isLight ? "#16a34a" : "#b8ff2e"} stroke={isLight ? "#ffffff" : "#06090b"} strokeWidth="1.2" />
+                        <circle cx="188" cy="83" r="4" fill={isLight ? "#d97706" : "#fbbf24"} stroke={isLight ? "#ffffff" : "#06090b"} strokeWidth="1.2" />
+                        <circle cx="248" cy="38" r="5.5" fill="#9333ea" stroke="#ffffff" strokeWidth="1.4" />
 
                         {/* Start A & End B */}
-                        <circle cx="30" cy="152" r="6" fill="#38bdf8" stroke="#06090b" strokeWidth="1.5" />
-                        <text x="27.5" y="155" fill="#06090b" fontSize="7" fontWeight="900">
+                        <circle cx="30" cy="152" r="6" fill={isLight ? "#0284c7" : "#38bdf8"} stroke={isLight ? "#ffffff" : "#06090b"} strokeWidth="1.5" />
+                        <text x="27.5" y="155" fill={isLight ? "#ffffff" : "#06090b"} fontSize="7" fontWeight="900">
                           A
                         </text>
 
@@ -454,11 +502,19 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                         <g transform={`translate(${liveGpsX}, ${liveGpsY})`}>
                           <circle
                             r="12"
-                            fill={isDrifting ? "rgba(248,113,113,0.32)" : "rgba(184,255,46,0.28)"}
+                            fill={
+                              isDrifting
+                                ? isLight
+                                  ? "rgba(225,29,72,0.28)"
+                                  : "rgba(248,113,113,0.32)"
+                                : isLight
+                                  ? "rgba(22,163,74,0.25)"
+                                  : "rgba(184,255,46,0.28)"
+                            }
                           />
                           <circle
                             r="5.5"
-                            fill={isDrifting ? "#f87171" : "#b8ff2e"}
+                            fill={isDrifting ? (isLight ? "#e11d48" : "#f87171") : isLight ? "#16a34a" : "#b8ff2e"}
                             stroke="#ffffff"
                             strokeWidth="1.8"
                           />
@@ -583,14 +639,14 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                   <>
                     <div className="adl-story-row is-active">
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <GitBranch size={14} color="#b8ff2e" />
+                        <GitBranch size={14} color={isLight ? "#15803d" : "#b8ff2e"} />
                         Prefer Road + No-U-Turn Guard
                       </span>
                       <span className="adl-badge-open">Active ✓</span>
                     </div>
                     <div className="adl-story-row">
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <Bus size={14} color="#fbbf24" />
+                        <Bus size={14} color={isLight ? "#b45309" : "#fbbf24"} />
                         SV Road Metro · Last Train
                       </span>
                       <span className="adl-badge-warn">11:05 PM IST</span>
@@ -608,7 +664,7 @@ export function AnimatedDemoLanding({ onOpenDialog }) {
                     </div>
                     <div className="adl-story-row is-active">
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                        <Mic size={14} color="#b8ff2e" />
+                        <Mic size={14} color={isLight ? "#15803d" : "#b8ff2e"} />
                         Gemini Live Voice Co-Pilot
                       </span>
                       <div className="adl-eq" aria-hidden="true">

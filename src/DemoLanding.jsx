@@ -36,7 +36,7 @@ const FOOTER_LINK_GROUPS = [
 
 const WAYORA_FOOTER_MARK = (
   <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
-    <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
+    <path fill="currentColor" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
   </svg>
 );
 
@@ -420,7 +420,7 @@ const MODE_BREAKDOWN = {
 
 
 
-function WavyVoiceCanvas({ active }) {
+function WavyVoiceCanvas({ active, theme = "light" }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -428,6 +428,7 @@ function WavyVoiceCanvas({ active }) {
     if (!canvas) return undefined;
     const ctx = canvas.getContext("2d");
     if (!ctx) return undefined;
+    const isLight = theme === "light";
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = 260;
@@ -437,17 +438,24 @@ function WavyVoiceCanvas({ active }) {
     ctx.scale(dpr, dpr);
 
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const waves = [
-      { freq: 0.032, speed: 3.4, amp: 21, phase: 0.0, fill: "rgba(56, 189, 248, 0.36)", stroke: "rgba(125, 211, 252, 0.94)" },
-      { freq: 0.048, speed: -2.7, amp: 18, phase: 1.4, fill: "rgba(197, 243, 106, 0.32)", stroke: "rgba(197, 243, 106, 0.95)" },
-      { freq: 0.025, speed: 2.1, amp: 23, phase: 2.6, fill: "rgba(129, 140, 248, 0.3)", stroke: "rgba(165, 180, 252, 0.84)" },
-      { freq: 0.062, speed: -3.9, amp: 13, phase: 0.7, fill: "rgba(45, 212, 191, 0.3)", stroke: "rgba(94, 234, 212, 0.88)" },
-    ];
+    const waves = isLight
+      ? [
+          { freq: 0.032, speed: 3.4, amp: 21, phase: 0.0, fill: "rgba(2, 132, 199, 0.22)", stroke: "rgba(2, 132, 199, 0.85)" },
+          { freq: 0.048, speed: -2.7, amp: 18, phase: 1.4, fill: "rgba(22, 163, 74, 0.22)", stroke: "rgba(22, 163, 74, 0.9)" },
+          { freq: 0.025, speed: 2.1, amp: 23, phase: 2.6, fill: "rgba(79, 70, 229, 0.16)", stroke: "rgba(79, 70, 229, 0.72)" },
+          { freq: 0.062, speed: -3.9, amp: 13, phase: 0.7, fill: "rgba(13, 148, 136, 0.18)", stroke: "rgba(13, 148, 136, 0.8)" },
+        ]
+      : [
+          { freq: 0.032, speed: 3.4, amp: 21, phase: 0.0, fill: "rgba(56, 189, 248, 0.36)", stroke: "rgba(125, 211, 252, 0.94)" },
+          { freq: 0.048, speed: -2.7, amp: 18, phase: 1.4, fill: "rgba(197, 243, 106, 0.32)", stroke: "rgba(197, 243, 106, 0.95)" },
+          { freq: 0.025, speed: 2.1, amp: 23, phase: 2.6, fill: "rgba(129, 140, 248, 0.3)", stroke: "rgba(165, 180, 252, 0.84)" },
+          { freq: 0.062, speed: -3.9, amp: 13, phase: 0.7, fill: "rgba(45, 212, 191, 0.3)", stroke: "rgba(94, 234, 212, 0.88)" },
+        ];
 
     const renderFrame = (timeSec) => {
       ctx.clearRect(0, 0, width, height);
       ctx.save();
-      ctx.globalCompositeOperation = "screen";
+      ctx.globalCompositeOperation = isLight ? "source-over" : "screen";
       const cy = height * 0.5;
       const energy = active ? 1 : 0.5;
       const cadence = 0.7 + 0.3 * Math.abs(Math.sin(timeSec * 2.3 + Math.sin(timeSec * 1.1)));
@@ -484,7 +492,7 @@ function WavyVoiceCanvas({ active }) {
       ctx.beginPath();
       ctx.moveTo(8, cy);
       ctx.lineTo(width - 8, cy);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
+      ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.42)";
       ctx.lineWidth = 0.9;
       ctx.stroke();
 
@@ -493,7 +501,9 @@ function WavyVoiceCanvas({ active }) {
         const py = cy + Math.sin(timeSec * 3.2 + i * 1.7) * 14 * speechPulse;
         ctx.beginPath();
         ctx.arc(px, py, 1.35, 0, Math.PI * 2);
-        ctx.fillStyle = i % 2 === 0 ? "rgba(197, 243, 106, 0.75)" : "rgba(125, 211, 252, 0.75)";
+        ctx.fillStyle = isLight
+          ? (i % 2 === 0 ? "rgba(22, 163, 74, 0.75)" : "rgba(2, 132, 199, 0.75)")
+          : (i % 2 === 0 ? "rgba(197, 243, 106, 0.75)" : "rgba(125, 211, 252, 0.75)");
         ctx.fill();
       }
       ctx.restore();
@@ -512,7 +522,7 @@ function WavyVoiceCanvas({ active }) {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [active]);
+  }, [active, theme]);
 
   return <canvas ref={canvasRef} className="lf-wavy-canvas" aria-hidden="true" />;
 }
@@ -548,7 +558,7 @@ function drawMapPill(ctx, text, cx, cy, opts = {}) {
   ctx.restore();
 }
 
-function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acoustic" }) {
+function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acoustic", theme = "light" }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -556,6 +566,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
     if (!canvas) return undefined;
     const ctx = canvas.getContext("2d");
     if (!ctx) return undefined;
+    const isLight = theme === "light";
 
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let width = 256;
@@ -571,7 +582,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
     };
     resize();
 
-    // Gentle S-curve spine of a live Bengaluru corridor approaching 12th Main right turn
+    // Gentle S-curve spine of a live corridor approaching main right turn
     const spineX = (wy) => {
       if (preferRoad) {
         return 0.02 * Math.sin(wy * 4.2) + Math.pow(Math.max(0, wy - 0.38), 1.65) * 0.42;
@@ -609,7 +620,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       }
     };
 
-    // 2.5D extruded dark Google Maps building footprint
+    // 2.5D extruded map building footprint
     const drawBuilding = (wx, wy, bw, bd, bh, isLitBlock) => {
       const basePts = [
         project(wx, wy),
@@ -626,7 +637,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.lineTo(topPts[1].x, topPts[1].y);
       ctx.lineTo(topPts[0].x, topPts[0].y);
       ctx.closePath();
-      ctx.fillStyle = "#0f1720";
+      ctx.fillStyle = isLight ? "#cbd5e1" : "#0f1720";
       ctx.fill();
 
       const sideIdx = wx < 0 ? [1, 2] : [3, 0];
@@ -636,7 +647,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.lineTo(topPts[sideIdx[1]].x, topPts[sideIdx[1]].y);
       ctx.lineTo(topPts[sideIdx[0]].x, topPts[sideIdx[0]].y);
       ctx.closePath();
-      ctx.fillStyle = "#121c27";
+      ctx.fillStyle = isLight ? "#dde5ea" : "#121c27";
       ctx.fill();
 
       ctx.beginPath();
@@ -645,9 +656,13 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.lineTo(topPts[2].x, topPts[2].y);
       ctx.lineTo(topPts[3].x, topPts[3].y);
       ctx.closePath();
-      ctx.fillStyle = isLitBlock ? "#192634" : "#141e29";
+      ctx.fillStyle = isLight
+        ? (isLitBlock ? "#ffffff" : "#eef2f6")
+        : (isLitBlock ? "#192634" : "#141e29");
       ctx.fill();
-      ctx.strokeStyle = isLitBlock ? "rgba(148, 163, 184, 0.14)" : "rgba(100, 116, 139, 0.09)";
+      ctx.strokeStyle = isLight
+        ? (isLitBlock ? "rgba(15, 23, 42, 0.14)" : "rgba(15, 23, 42, 0.08)")
+        : (isLitBlock ? "rgba(148, 163, 184, 0.14)" : "rgba(100, 116, 139, 0.09)");
       ctx.lineWidth = 0.6;
       ctx.stroke();
     };
@@ -676,7 +691,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, emphasized ? 9.5 : 8.2, 0, Math.PI * 2);
       ctx.fillStyle = `rgb(${rgb})`;
-      ctx.shadowColor = "rgba(0,0,0,0.55)";
+      ctx.shadowColor = isLight ? "rgba(15,23,42,0.28)" : "rgba(0,0,0,0.55)";
       ctx.shadowBlur = 7;
       ctx.fill();
       ctx.shadowBlur = 0;
@@ -696,19 +711,25 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       const flow = (timeSec * 0.24) % 0.3;
       ctx.clearRect(0, 0, width, height);
 
-      // Base dark Google Maps terrain
+      // Base terrain (bright clean daylight vs night indigo)
       const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-      bgGrad.addColorStop(0, "#080e14");
-      bgGrad.addColorStop(0.28, "#0c141c");
-      bgGrad.addColorStop(1, "#0b131a");
+      if (isLight) {
+        bgGrad.addColorStop(0, "#e4ebe7");
+        bgGrad.addColorStop(0.28, "#edf2ef");
+        bgGrad.addColorStop(1, "#e8eeeb");
+      } else {
+        bgGrad.addColorStop(0, "#080e14");
+        bgGrad.addColorStop(0.28, "#0c141c");
+        bgGrad.addColorStop(1, "#0b131a");
+      }
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
       // Park & water zones
       const parkShift = flow * 0.5;
-      drawQuad(-0.95, 0.28 - parkShift, -0.32, 0.28 - parkShift, -0.28, 0.62 - parkShift, -0.95, 0.62 - parkShift, "#0f2219");
-      drawQuad(0.32, 0.04, 0.98, 0.04, 0.98, 0.34, 0.36, 0.34, "#0f2119");
-      drawQuad(-0.95, 0.68 - parkShift * 0.5, -0.44, 0.68 - parkShift * 0.5, -0.4, 1.05 - parkShift * 0.5, -0.95, 1.05 - parkShift * 0.5, "#0c1d30", "rgba(56, 189, 248, 0.16)");
+      drawQuad(-0.95, 0.28 - parkShift, -0.32, 0.28 - parkShift, -0.28, 0.62 - parkShift, -0.95, 0.62 - parkShift, isLight ? "#ccebd4" : "#0f2219");
+      drawQuad(0.32, 0.04, 0.98, 0.04, 0.98, 0.34, 0.36, 0.34, isLight ? "#d1eed9" : "#0f2119");
+      drawQuad(-0.95, 0.68 - parkShift * 0.5, -0.44, 0.68 - parkShift * 0.5, -0.4, 1.05 - parkShift * 0.5, -0.95, 1.05 - parkShift * 0.5, isLight ? "#bae6fd" : "#0c1d30", isLight ? "rgba(14, 165, 233, 0.25)" : "rgba(56, 189, 248, 0.16)");
 
       // Scrolling city parcel blocks & cross streets
       const step = 0.3;
@@ -718,8 +739,9 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         const cx = spineX(Math.max(0, wy));
 
         if (wy > -0.15 && wy < 1.05) {
-          drawQuad(cx - 0.85, wy + 0.03, cx - 0.14, wy + 0.03, cx - 0.14, wy + 0.24, cx - 0.85, wy + 0.24, "#101922");
-          drawQuad(cx + 0.14, wy + 0.03, cx + 0.88, wy + 0.03, cx + 0.88, wy + 0.24, cx + 0.14, wy + 0.24, "#101922");
+          const blkColor = isLight ? "#e1e7e4" : "#101922";
+          drawQuad(cx - 0.85, wy + 0.03, cx - 0.14, wy + 0.03, cx - 0.14, wy + 0.24, cx - 0.85, wy + 0.24, blkColor);
+          drawQuad(cx + 0.14, wy + 0.03, cx + 0.88, wy + 0.03, cx + 0.88, wy + 0.24, cx + 0.14, wy + 0.24, blkColor);
         }
 
         const lOut = project(cx - 1.15, wy);
@@ -727,14 +749,14 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.beginPath();
         ctx.moveTo(lOut.x, lOut.y);
         ctx.lineTo(rOut.x, rOut.y);
-        ctx.strokeStyle = "#070b10";
+        ctx.strokeStyle = isLight ? "#cbd5e1" : "#070b10";
         ctx.lineWidth = Math.max(4, 11 * lOut.scale);
         ctx.stroke();
 
         ctx.beginPath();
         ctx.moveTo(lOut.x, lOut.y);
         ctx.lineTo(rOut.x, rOut.y);
-        ctx.strokeStyle = "#1c2834";
+        ctx.strokeStyle = isLight ? "#ffffff" : "#1c2834";
         ctx.lineWidth = Math.max(2.5, 8 * lOut.scale);
         ctx.stroke();
       }
@@ -748,12 +770,12 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
           if (s === 0) ctx.moveTo(p.x, p.y);
           else ctx.lineTo(p.x, p.y);
         }
-        ctx.strokeStyle = "#1a2531";
+        ctx.strokeStyle = isLight ? "#ffffff" : "#1a2531";
         ctx.lineWidth = 4.5;
         ctx.stroke();
       }
 
-      // 2.5D Dark Buildings
+      // 2.5D Buildings
       for (let i = 4; i >= 0; i--) {
         const wy = i * step - flow;
         if (wy < -0.05 || wy > 1.05) continue;
@@ -790,9 +812,9 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         }
         ctx.restore();
       };
-      drawSpineStroke(40, "#080e14");
-      drawSpineStroke(33, "#233240");
-      drawSpineStroke(1.4, "rgba(226, 232, 240, 0.22)", [8, 12]);
+      drawSpineStroke(40, isLight ? "#cbd5e1" : "#080e14");
+      drawSpineStroke(33, isLight ? "#ffffff" : "#233240");
+      drawSpineStroke(1.4, isLight ? "rgba(148, 163, 184, 0.45)" : "rgba(226, 232, 240, 0.22)", [8, 12]);
 
       // Lit storefront indicators
       for (let s = 2; s < spinePts.length - 4; s += 3) {
@@ -805,26 +827,42 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         if (!preferRoad && shiftedWy > 0.3 && shiftedWy < 0.72) continue;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, Math.max(1.2, 2.4 * pt.scale), 0, Math.PI * 2);
-        ctx.fillStyle = preferRoad ? "rgba(197, 243, 106, 0.72)" : "rgba(245, 158, 11, 0.55)";
+        ctx.fillStyle = isLight
+          ? (preferRoad ? "rgba(22, 163, 74, 0.85)" : "rgba(217, 119, 6, 0.78)")
+          : (preferRoad ? "rgba(197, 243, 106, 0.72)" : "rgba(245, 158, 11, 0.55)");
         ctx.fill();
       }
 
-      // Active Google Maps Route Ribbon (color adapts per mode like Video 1 & Video 2)
+      // Active Route Ribbon
       const routePts = spinePts.filter((p) => p.wy >= 0.14 && p.wy <= 1.08);
       const getSegmentStyle = (wy) => {
         if (variant === "activity") {
-          if (wy > 0.68) return { halo: "rgba(239, 68, 68, 0.28)", casing: "#360b0d", core: "#ef4444" };
-          if (wy > 0.42) return { halo: "rgba(245, 158, 11, 0.28)", casing: "#2f1b05", core: "#f59e0b" };
-          return { halo: "rgba(74, 222, 128, 0.25)", casing: "#062e19", core: "#34d399" };
+          if (wy > 0.68) return isLight
+            ? { halo: "rgba(225, 29, 72, 0.18)", casing: "#ffffff", core: "#e11d48" }
+            : { halo: "rgba(239, 68, 68, 0.28)", casing: "#360b0d", core: "#ef4444" };
+          if (wy > 0.42) return isLight
+            ? { halo: "rgba(217, 119, 6, 0.18)", casing: "#ffffff", core: "#d97706" }
+            : { halo: "rgba(245, 158, 11, 0.28)", casing: "#2f1b05", core: "#f59e0b" };
+          return isLight
+            ? { halo: "rgba(22, 163, 74, 0.2)", casing: "#ffffff", core: "#16a34a" }
+            : { halo: "rgba(74, 222, 128, 0.25)", casing: "#062e19", core: "#34d399" };
         }
         if (variant === "community") {
-          if (wy > 0.56) return { halo: "rgba(245, 158, 11, 0.28)", casing: "#2f1b05", core: "#f59e0b" };
-          return { halo: "rgba(74, 222, 128, 0.25)", casing: "#062e19", core: "#34d399" };
+          if (wy > 0.56) return isLight
+            ? { halo: "rgba(217, 119, 6, 0.18)", casing: "#ffffff", core: "#d97706" }
+            : { halo: "rgba(245, 158, 11, 0.28)", casing: "#2f1b05", core: "#f59e0b" };
+          return isLight
+            ? { halo: "rgba(22, 163, 74, 0.2)", casing: "#ffffff", core: "#16a34a" }
+            : { halo: "rgba(74, 222, 128, 0.25)", casing: "#062e19", core: "#34d399" };
         }
         if (preferRoad) {
-          return { halo: "rgba(74, 222, 128, 0.24)", casing: "#062e19", core: "#34d399" };
+          return isLight
+            ? { halo: "rgba(22, 163, 74, 0.2)", casing: "#ffffff", core: "#16a34a" }
+            : { halo: "rgba(74, 222, 128, 0.24)", casing: "#062e19", core: "#34d399" };
         }
-        return { halo: "rgba(245, 158, 11, 0.24)", casing: "#2f1b05", core: "#f59e0b" };
+        return isLight
+          ? { halo: "rgba(217, 119, 6, 0.18)", casing: "#ffffff", core: "#d97706" }
+          : { halo: "rgba(245, 158, 11, 0.24)", casing: "#2f1b05", core: "#f59e0b" };
       };
 
       for (const [baseW, key] of [[22, "halo"], [13, "casing"], [8.5, "core"]]) {
@@ -845,7 +883,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.restore();
       }
 
-      // Animated white Google Maps directional chevrons gliding upward along the route
+      // Animated white directional chevrons gliding upward along the route
       const chevronOffset = (timeSec * 0.45) % 0.15;
       for (let wy = 0.22 + chevronOffset; wy < 0.94; wy += 0.15) {
         const p = project(spineX(wy), wy);
@@ -859,7 +897,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.moveTo(-sz * 0.55, -sz * 0.75);
         ctx.lineTo(sz * 0.65, 0);
         ctx.lineTo(-sz * 0.55, sz * 0.75);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
         ctx.lineWidth = Math.max(1.1, 1.7 * p.scale);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -867,7 +905,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.restore();
       }
 
-      // Upcoming right-turn arrow painted on 12th Main junction
+      // Upcoming right-turn arrow painted on junction
       const turnPt = project(spineX(0.62), 0.62);
       ctx.save();
       ctx.translate(turnPt.x, turnPt.y);
@@ -876,43 +914,40 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.lineTo(-2, -3);
       ctx.quadraticCurveTo(-2, -7, 3, -7);
       ctx.lineTo(8, -7);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+      ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.45)" : "rgba(255, 255, 255, 0.72)";
       ctx.lineWidth = 1.7;
       ctx.stroke();
       ctx.beginPath();
       ctx.moveTo(6, -10);
       ctx.lineTo(10, -7);
       ctx.lineTo(6, -4);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.55)" : "rgba(255, 255, 255, 0.82)";
       ctx.fill();
       ctx.restore();
 
       // Mode-specific 3D on-map telemetry beacons
       if (variant === "activity") {
-        // Video 2: Acoustic Activity (Red), Wet Surface (Amber), Poor Visibility (Blue)
         const acousticPt = project(spineX(0.75) + 0.04, 0.75);
         const wetPt = project(spineX(0.49) - 0.17, 0.49);
         const visPt = project(spineX(0.32) + 0.24, 0.32);
 
-        drawRadarBeacon(acousticPt, "239, 68, 68", ")))", timeSec, 0.0, activeSensor === "acoustic");
-        drawRadarBeacon(wetPt, "245, 158, 11", "!", timeSec, 0.34, activeSensor === "wet");
-        drawRadarBeacon(visPt, "56, 189, 248", "◉", timeSec, 0.68, activeSensor === "visibility");
+        drawRadarBeacon(acousticPt, "225, 29, 72", ")))", timeSec, 0.0, activeSensor === "acoustic");
+        drawRadarBeacon(wetPt, "217, 119, 6", "!", timeSec, 0.34, activeSensor === "wet");
+        drawRadarBeacon(visPt, "2, 132, 199", "◉", timeSec, 0.68, activeSensor === "visibility");
       } else if (variant === "community") {
-        // Video 1 (05): Road block & streetlight outage amber radar beacons on 12th Main
         const blockPt = project(spineX(0.7) + 0.02, 0.7);
         const lightPt = project(spineX(0.48) - 0.14, 0.48);
-        drawRadarBeacon(blockPt, "245, 158, 11", "!", timeSec, 0.0, true);
-        drawRadarBeacon(lightPt, "251, 191, 36", "⚡", timeSec, 0.45, false);
+        drawRadarBeacon(blockPt, "217, 119, 6", "!", timeSec, 0.0, true);
+        drawRadarBeacon(lightPt, "245, 158, 11", "⚡", timeSec, 0.45, false);
       } else {
-        // Metro badge + Street labels on Nav / Co-Ride
         const metroPt = project(spineX(0.46) - 0.24, 0.46);
         ctx.save();
         ctx.beginPath();
         ctx.arc(metroPt.x, metroPt.y, 7, 0, Math.PI * 2);
         ctx.fillStyle = "#1d4ed8";
         ctx.fill();
-        ctx.strokeStyle = "#93c5fd";
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.fillStyle = "#ffffff";
         ctx.font = "700 8px system-ui, sans-serif";
@@ -921,13 +956,16 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.fillText("M", metroPt.x, metroPt.y + 0.5);
         ctx.restore();
 
+        const pillOpts = isLight
+          ? { bg: "rgba(255, 255, 255, 0.94)", border: "rgba(15, 23, 42, 0.16)", color: "#0f172a" }
+          : {};
         const mainLbl = project(spineX(0.68) + 0.16, 0.68);
-        drawMapPill(ctx, "12th Main", mainLbl.x + 14, mainLbl.y - 6, { fontSize: 7.8 });
+        drawMapPill(ctx, "12th Main", mainLbl.x + 14, mainLbl.y - 6, { ...pillOpts, fontSize: 7.8 });
         const cmhLbl = project(spineX(0.28) - 0.31, 0.28);
-        drawMapPill(ctx, "CMH Rd", cmhLbl.x, cmhLbl.y, { fontSize: 7.5 });
+        drawMapPill(ctx, "CMH Rd", cmhLbl.x, cmhLbl.y, { ...pillOpts, fontSize: 7.5 });
       }
 
-      // Real Google Maps Navigation Puck with Forward Headlight Cone
+      // Navigation Puck with Forward Cone
       const puckWy = 0.17;
       const puck = project(spineX(puckWy), puckWy);
       const puckAhead = project(spineX(puckWy + 0.06), puckWy + 0.06);
@@ -938,8 +976,13 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.rotate(heading);
 
       const coneGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, 58);
-      coneGrad.addColorStop(0, preferRoad ? "rgba(197, 243, 106, 0.44)" : "rgba(251, 191, 36, 0.42)");
-      coneGrad.addColorStop(1, "rgba(197, 243, 106, 0)");
+      if (isLight) {
+        coneGrad.addColorStop(0, preferRoad ? "rgba(22, 163, 74, 0.34)" : "rgba(217, 119, 6, 0.32)");
+        coneGrad.addColorStop(1, "rgba(22, 163, 74, 0)");
+      } else {
+        coneGrad.addColorStop(0, preferRoad ? "rgba(197, 243, 106, 0.44)" : "rgba(251, 191, 36, 0.42)");
+        coneGrad.addColorStop(1, "rgba(197, 243, 106, 0)");
+      }
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.arc(0, 0, 58, -0.44, 0.44);
@@ -950,20 +993,22 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.1);
       ctx.beginPath();
       ctx.arc(0, 0, 14 + pulse * 5, 0, Math.PI * 2);
-      ctx.fillStyle = preferRoad ? "rgba(197, 243, 106, 0.18)" : "rgba(245, 158, 11, 0.18)";
+      ctx.fillStyle = isLight
+        ? (preferRoad ? "rgba(22, 163, 74, 0.16)" : "rgba(217, 119, 6, 0.16)")
+        : (preferRoad ? "rgba(197, 243, 106, 0.18)" : "rgba(245, 158, 11, 0.18)");
       ctx.fill();
 
       ctx.beginPath();
       ctx.arc(0, 0, 11, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
-      ctx.shadowColor = "rgba(0,0,0,0.65)";
+      ctx.shadowColor = isLight ? "rgba(15,23,42,0.28)" : "rgba(0,0,0,0.65)";
       ctx.shadowBlur = 8;
       ctx.fill();
       ctx.shadowBlur = 0;
 
       ctx.beginPath();
       ctx.arc(0, 0, 8.6, 0, Math.PI * 2);
-      ctx.fillStyle = "#0e1d15";
+      ctx.fillStyle = isLight ? "#16a34a" : "#0e1d15";
       ctx.fill();
 
       ctx.beginPath();
@@ -972,7 +1017,7 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       ctx.lineTo(-2.1, 0);
       ctx.lineTo(-4.2, 4.4);
       ctx.closePath();
-      ctx.fillStyle = preferRoad ? "#c5f36a" : "#fbbf24";
+      ctx.fillStyle = isLight ? "#ffffff" : (preferRoad ? "#c5f36a" : "#fbbf24");
       ctx.fill();
       ctx.restore();
 
@@ -981,13 +1026,15 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       if (variant === "nav") {
         const scoreX = width * 0.82;
         const scoreY = height * 0.49;
-        const arcCol = preferRoad ? "#c5f36a" : "#f59e0b";
+        const arcCol = isLight
+          ? (preferRoad ? "#16a34a" : "#d97706")
+          : (preferRoad ? "#c5f36a" : "#f59e0b");
         ctx.save();
         ctx.beginPath();
         ctx.arc(scoreX, scoreY, 17, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(10, 16, 15, 0.92)";
+        ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.94)" : "rgba(10, 16, 15, 0.92)";
         ctx.fill();
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+        ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.14)";
         ctx.lineWidth = 2.6;
         ctx.stroke();
 
@@ -998,30 +1045,30 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
         ctx.lineCap = "round";
         ctx.stroke();
 
-        ctx.fillStyle = "#f4f6f1";
+        ctx.fillStyle = isLight ? "#0f172a" : "#f4f6f1";
         ctx.font = "700 10.5px Geist Mono, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(String(scoreVal), scoreX, scoreY + 0.5);
 
-        ctx.fillStyle = "rgba(203, 213, 225, 0.72)";
+        ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.78)" : "rgba(203, 213, 225, 0.72)";
         ctx.font = "600 7.2px system-ui, sans-serif";
         ctx.fillText("Passing-Time Score", scoreX - 4, scoreY - 24);
         ctx.restore();
       }
 
-      // Bottom Google Maps watermarks (Bengaluru + score readout)
+      // Bottom watermarks
       if (variant !== "coride") {
         ctx.save();
-        ctx.fillStyle = "rgba(203, 213, 225, 0.65)";
+        ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.72)" : "rgba(203, 213, 225, 0.65)";
         ctx.font = "600 9px system-ui, sans-serif";
-        ctx.fillText("Bengaluru", 12, height - 10);
+        ctx.fillText("Live Corridor", 12, height - 10);
 
         ctx.textAlign = "right";
-        ctx.fillStyle = "rgba(186, 198, 206, 0.6)";
+        ctx.fillStyle = isLight ? "rgba(51, 65, 85, 0.78)" : "rgba(186, 198, 206, 0.6)";
         ctx.font = "500 7.2px system-ui, sans-serif";
         ctx.fillText("Passing-Time Score", width - 12, height - 21);
-        ctx.fillStyle = "#f4f6f1";
+        ctx.fillStyle = isLight ? "#0f172a" : "#f4f6f1";
         ctx.font = "700 11.5px Geist Mono, monospace";
         ctx.fillText(String(scoreVal), width - 12, height - 9);
         ctx.restore();
@@ -1029,8 +1076,8 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
 
       // Top atmospheric depth fog
       const topFog = ctx.createLinearGradient(0, 0, 0, height * 0.22);
-      topFog.addColorStop(0, "rgba(10, 16, 22, 0.86)");
-      topFog.addColorStop(1, "rgba(10, 16, 22, 0)");
+      topFog.addColorStop(0, isLight ? "rgba(228, 235, 231, 0.88)" : "rgba(10, 16, 22, 0.86)");
+      topFog.addColorStop(1, isLight ? "rgba(228, 235, 231, 0)" : "rgba(10, 16, 22, 0)");
       ctx.fillStyle = topFog;
       ctx.fillRect(0, 0, width, height * 0.22);
     };
@@ -1052,12 +1099,13 @@ function NavMapCanvas({ preferRoad = true, variant = "nav", activeSensor = "acou
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
     };
-  }, [preferRoad, variant, activeSensor]);
+  }, [preferRoad, variant, activeSensor, theme]);
 
   return <canvas ref={canvasRef} className="lf-nav-canvas" aria-hidden="true" />;
 }
 
-function PhoneScreenContent({ id }) {
+function PhoneScreenContent({ id, theme = "light" }) {
+  const isLight = theme === "light";
   const [preferRoad, setPreferRoad] = useState(true);
   const [navDist, setNavDist] = useState(140);
   const [sosTested, setSosTested] = useState(false);
@@ -1093,7 +1141,7 @@ function PhoneScreenContent({ id }) {
         </div>
 
         <div className="lf-map-canvas">
-          <NavMapCanvas preferRoad={preferRoad} />
+          <NavMapCanvas preferRoad={preferRoad} theme={theme} />
 
           <button
             type="button"
@@ -1125,12 +1173,12 @@ function PhoneScreenContent({ id }) {
         <div className="lf-shield-head">
           <span className="lf-shield-title">
             <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-              <path d="M10 2 L17 4.8 V9.6 C17 14 14 17 10 18.5 C6 17 3 14 3 9.6 V4.8 Z" fill="rgba(197,243,106,0.22)" stroke="#c5f36a" strokeWidth="1.6" />
+              <path d="M10 2 L17 4.8 V9.6 C17 14 14 17 10 18.5 C6 17 3 14 3 9.6 V4.8 Z" fill={isLight ? "rgba(22,163,74,0.16)" : "rgba(197,243,106,0.22)"} stroke={isLight ? "#16a34a" : "#c5f36a"} strokeWidth="1.6" />
             </svg>
             <span>SafeTrack <strong>Guardian Shield</strong></span>
           </span>
           <span className="lf-bell-btn" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="#9ea49d" strokeWidth="1.6">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="M10 3a4.5 4.5 0 0 0-4.5 4.5v3L4 13h12l-1.5-2.5v-3A4.5 4.5 0 0 0 10 3z" />
               <path d="M8.5 15.5a1.5 1.5 0 0 0 3 0" />
             </svg>
@@ -1172,7 +1220,7 @@ function PhoneScreenContent({ id }) {
               </span>
             </span>
             <span className="lf-wavy-mic" aria-hidden="true">
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="#c5f36a" strokeWidth="1.5">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke={isLight ? "#16a34a" : "#c5f36a"} strokeWidth="1.5">
                 <rect x="6" y="2" width="4" height="7" rx="2" />
                 <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2" />
               </svg>
@@ -1180,9 +1228,9 @@ function PhoneScreenContent({ id }) {
           </div>
           <div className="lf-wavy-prompt">"Find an open pharmacy along lit streets"</div>
           <div className="lf-wavy-ribbon">
-            <WavyVoiceCanvas active={!sosTested} />
+            <WavyVoiceCanvas active={!sosTested} theme={theme} />
           </div>
-          <div className="lf-wavy-caption">Apollo 24h Pharmacy · 190m on lit CMH Rd</div>
+          <div className="lf-wavy-caption">24h Pharmacy · 190m on lit main street</div>
         </div>
       </div>
     );
@@ -1288,7 +1336,7 @@ function PhoneScreenContent({ id }) {
         </div>
 
         <div className="lf-map-canvas">
-          <NavMapCanvas preferRoad={true} variant="activity" activeSensor={activeHazard} />
+          <NavMapCanvas preferRoad={true} variant="activity" activeSensor={activeHazard} theme={theme} />
 
           <button
             type="button"
@@ -1367,7 +1415,7 @@ function PhoneScreenContent({ id }) {
         </div>
 
         <div className="lf-map-canvas">
-          <NavMapCanvas preferRoad={true} variant="community" />
+          <NavMapCanvas preferRoad={true} variant="community" theme={theme} />
 
           <div className="lf-float-advisory lf-float-advisory--top">
             <div className="lf-adv-head">
@@ -1430,7 +1478,7 @@ function PhoneScreenContent({ id }) {
       </div>
 
       <div className="lf-map-canvas">
-        <NavMapCanvas preferRoad={true} variant="coride" />
+        <NavMapCanvas preferRoad={true} variant="coride" theme={theme} />
 
         <div className="lf-ocr-overlay">
           <div className="lf-ocr-overlay-head">
@@ -1491,7 +1539,8 @@ function PhoneScreenContent({ id }) {
   );
 }
 
-export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
+export function DemoLanding({ user, theme = "light", onOpenDialog, onCommunityGoogleSignIn }) {
+  const isLight = theme === "light";
   const [heroStage, setHeroStage] = useState({ modelIdx: 0, subIdx: 0 });
   const [heroManualNonce, setHeroManualNonce] = useState(0);
   const [heroFocusCorridor, setHeroFocusCorridor] = useState("active");
@@ -1816,8 +1865,8 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
           showHeader={false}
           disableBezelBlur={true}
           tiltAngle={20}
-          theme="dark"
-          trustedByText="Live passing-time street intelligence across Bengaluru corridors"
+          theme={theme}
+          trustedByText="Live passing-time street intelligence across active urban corridors"
         >
           <div className="hh-bezel-shell">
             {/* Top Prominent Model Headline & Live Readout */}
@@ -1828,7 +1877,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                   <em>{activeHeroModel.titleEm}</em>
                 </strong>
                 <span className="hh-bezel-head__meta">
-                  Bengaluru · {heroStop.label} · {heroStop.note}
+                  Passing-Time · {heroStop.label} · {heroStop.note}
                 </span>
               </div>
               <span className="hh-bezel-head__hint">Drag 3D view for 360° street POV</span>
@@ -1843,6 +1892,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                   focusCorridor={heroFocusCorridor}
                   resetOrbitTick={heroOrbitResetTick}
                   onOrbitChange={setHeroOrbited}
+                  theme={theme}
                 />
 
                 <div className={`hh-callout hh-callout--top${heroStop.tagDanger ? " is-closed" : ""}`}>
@@ -2032,11 +2082,11 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                           <div className="lf-phone__screen-stack">
                             {prevPhoneIdx !== phoneIdx && (
                               <div className="lf-phone__screen lf-phone__screen--prev" key={`prev-${PHONE_SCENES[prevPhoneIdx].id}`} aria-hidden="true">
-                                <PhoneScreenContent id={PHONE_SCENES[prevPhoneIdx].id} />
+                                <PhoneScreenContent id={PHONE_SCENES[prevPhoneIdx].id} theme={theme} />
                               </div>
                             )}
                             <div className="lf-phone__screen lf-phone__screen--active" key={`scr-${phoneScene.id}`}>
-                              <PhoneScreenContent id={phoneScene.id} />
+                              <PhoneScreenContent id={phoneScene.id} theme={theme} />
                             </div>
                           </div>
                         </div>
@@ -2199,18 +2249,18 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
                                 <svg viewBox="0 0 158 52" className="ci-sparkline" aria-hidden="true">
                                   <defs>
                                     <linearGradient id="ci-spark-stroke" x1="0" y1="0" x2="1" y2="0">
-                                      <stop offset="0%" stopColor="#4ade80" />
-                                      <stop offset="100%" stopColor="#c5f36a" />
+                                      <stop offset="0%" stopColor={isLight ? "#16a34a" : "#4ade80"} />
+                                      <stop offset="100%" stopColor={isLight ? "#059669" : "#c5f36a"} />
                                     </linearGradient>
                                     <linearGradient id="ci-spark-fill" x1="0" y1="0" x2="0" y2="1">
-                                      <stop offset="0%" stopColor="rgba(197, 243, 106, 0.32)" />
-                                      <stop offset="100%" stopColor="rgba(197, 243, 106, 0)" />
+                                      <stop offset="0%" stopColor={isLight ? "rgba(22, 163, 74, 0.25)" : "rgba(197, 243, 106, 0.32)"} />
+                                      <stop offset="100%" stopColor="rgba(22, 163, 74, 0)" />
                                     </linearGradient>
                                   </defs>
                                   <path d={sparkPoints.areaD} fill="url(#ci-spark-fill)" />
                                   <path d={sparkPoints.d} fill="none" stroke="url(#ci-spark-stroke)" strokeWidth="2.4" strokeLinecap="round" />
-                                  <circle cx={sparkPoints.activeX[0]} cy={sparkPoints.activeX[1]} r="5" fill="rgba(197, 243, 106, 0.28)" />
-                                  <circle cx={sparkPoints.activeX[0]} cy={sparkPoints.activeX[1]} r="2.8" fill="#c5f36a" />
+                                  <circle cx={sparkPoints.activeX[0]} cy={sparkPoints.activeX[1]} r="5" fill={isLight ? "rgba(22, 163, 74, 0.22)" : "rgba(197, 243, 106, 0.28)"} />
+                                  <circle cx={sparkPoints.activeX[0]} cy={sparkPoints.activeX[1]} r="2.8" fill={isLight ? "#16a34a" : "#c5f36a"} />
                                 </svg>
                               </div>
                             </div>
@@ -2326,7 +2376,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
               <LiquidAccordion
                 items={FAQ_ITEMS}
                 defaultOpen={0}
-                tone="dark"
+                tone={theme}
                 style={{ maxWidth: 800 }}
               />
             </div>
@@ -2346,7 +2396,7 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
           <div className="wl-footer-cta-head">
             <h2>Plan your next evening trip with street-level clarity.</h2>
             <p className="closing__sub">
-              Compare real routes, live business hours, preferred roads, and CCTV coverage across Bengaluru.
+              Compare real routes, live business hours, preferred roads, and CCTV coverage before every journey.
             </p>
             <div className="btn-row">
               <a className="btn btn--primary" href="/explore">Compare routes now</a>
@@ -2369,21 +2419,32 @@ export function DemoLanding({ user, onOpenDialog, onCommunityGoogleSignIn }) {
               brand="WAYORA"
               brandIcon={WAYORA_FOOTER_MARK}
               brandHref="#top"
-              theme="dark"
-              accent="#c5f36a"
-              glass={{
-                blur: 20,
-                opacity: 0.24,
-                saturation: 1.28,
-                edge: 0.72,
-                distortion: 34,
-                tint: "#16201b",
-              }}
+              theme={theme}
+              accent={isLight ? "#16a34a" : "#c5f36a"}
+              glass={
+                isLight
+                  ? {
+                      blur: 22,
+                      opacity: 0.72,
+                      saturation: 1.25,
+                      edge: 0.75,
+                      distortion: 28,
+                      tint: "#ffffff",
+                    }
+                  : {
+                      blur: 20,
+                      opacity: 0.24,
+                      saturation: 1.28,
+                      edge: 0.72,
+                      distortion: 34,
+                      tint: "#16201b",
+                    }
+              }
               refractionImage={footerBackdropImg}
               refractionTargetRef={footerSceneRef}
-              refractionOverlay="rgba(8, 12, 11, 0.56)"
+              refractionOverlay={isLight ? "rgba(244, 247, 245, 0.78)" : "rgba(8, 12, 11, 0.56)"}
               title="Know more than the way."
-              description="Street-level passing-time scoring, acoustic sensing, and offline SafeTrack protection built for Bengaluru commuters."
+              description="Street-level passing-time scoring, acoustic sensing, and offline SafeTrack protection built for everyday commuters."
               groups={FOOTER_LINK_GROUPS}
               copyright="© 2026 WAYORA"
               subscriptionNote="Saved locally for WAYORA release notes and coverage updates."
