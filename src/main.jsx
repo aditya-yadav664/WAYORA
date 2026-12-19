@@ -1358,12 +1358,14 @@ function App() {
           <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
             <AnimatedDemoLanding
               user={user}
+              theme={theme}
               onOpenDialog={(name) => show(name)}
             />
           </React.Suspense>
         ) : (
           <DemoLanding
             user={user}
+            theme={theme}
             onOpenDialog={(name) => show(name)}
             onCommunityGoogleSignIn={() => signWithGoogle("/community")}
           />
