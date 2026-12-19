@@ -4,15 +4,15 @@ export const THEME_STORAGE_KEY = "wayora_theme_v1";
 export const THEME_CHANGE_EVENT = "wayora-theme-changed";
 
 export function normalizeTheme(value) {
-  return value === "dark" ? "dark" : "light";
+  return value === "light" ? "light" : "dark";
 }
 
 export function loadThemePreference() {
-  if (typeof window === "undefined") return "light";
+  if (typeof window === "undefined") return "dark";
   try {
     return normalizeTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    return "light";
+    return "dark";
   }
 }
 

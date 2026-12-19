@@ -8,7 +8,7 @@
     />
     <meta name="site-kind" content="software" />
     <meta name="page-type" content="software" />
-    <meta name="theme-color" content="#f4f7f5" />
+    <meta name="theme-color" content="#0b1011" />
     <meta property="og:title" content="WAYORA — Evening route app for commuters" />
     <meta property="og:description" content="Compare routes by open shop hours, passing-time street activity, flood screening, and Guardian SafeTrack." />
     <meta property="og:type" content="website" />
@@ -77,10 +77,10 @@
     </style>
     <script>
       (function () {
-        var theme = "light";
+        var theme = "dark";
         try {
-          if (window.localStorage && window.localStorage.getItem("wayora_theme_v1") === "dark") {
-            theme = "dark";
+          if (window.localStorage && window.localStorage.getItem("wayora_theme_v1") === "light") {
+            theme = "light";
           }
         } catch (e) {}
         var root = document.documentElement;
@@ -169,7 +169,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>WAYORA — Evening route awareness for commuters</title>
   </head>
-  <body style="margin: 0; background: var(--p-bg, #f4f7f5)">
+  <body style="margin: 0; background: var(--p-bg, #0b1011)">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
