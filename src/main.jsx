@@ -8,8 +8,10 @@ import {
   Home,
   LogOut,
   Menu,
+  Moon,
   Sparkles,
   ShieldCheck,
+  Sun,
   Users,
   X,
 } from "lucide-react";
@@ -25,6 +27,9 @@ const SafetyGuard = React.lazy(() =>
 );
 const LiveTrackView = React.lazy(() =>
   import("./LiveTrackView").then((m) => ({ default: m.LiveTrackView })),
+);
+const GeminiVoiceAssistant = React.lazy(() =>
+  import("./explore/GeminiVoiceAssistant").then((m) => ({ default: m.GeminiVoiceAssistant })),
 );
 import { DemoLanding } from "./DemoLanding";
 const AnimatedDemoLanding = React.lazy(() =>
@@ -48,10 +53,12 @@ import { WavyDropMascot } from "./components/WavyDropMascot";
 import {
   cacheGoogleProviderToken,
   DRIVE_AUTH_PENDING_KEY,
+  getOrCreateWayoraDriveFolder,
   verifyGoogleDriveTokenScope,
 } from "./explore/googleDriveSos";
 import { LiquidNavbar, NimbusIcons } from "./components/ui/liquid-glass-navbar.tsx";
 import { supabase } from "./supabase";
+import { useWayoraTheme } from "./theme";
 import "./styles.css";
 import "./mobile-ui.css";
 class RouteErrorBoundary extends React.Component {
@@ -166,6 +173,8 @@ function App() {
       };
     });
   const [homeNavIdx, setHomeNavIdx] = useState(0);
+  const [theme, setTheme] = useWayoraTheme();
+  const [homeScrolled, setHomeScrolled] = useState(false);
   const homeNavLockUntilRef = useRef(0);
   const dialog = useRef(null);
   const profileWrapRef = useRef(null);
@@ -383,9 +392,14 @@ function App() {
           }
           const ok = await verifyGoogleDriveTokenScope(s.provider_token);
           if (ok) {
+            try {
+              await getOrCreateWayoraDriveFolder(s.provider_token, { shareWithLink: true });
+            } catch {
+              /* folder will be ensured on first upload */
+            }
             const curr = loadFeatureSettings(s.user?.id || "");
             saveFeatureSettings({ ...curr, enableGoogleDriveSosRecording: true }, s.user?.id || "");
-            setRemoteToast("Google Drive connected for SOS recordings.");
+            setRemoteToast("Google Drive connected & WAYORA SOS folder linked.");
           }
         }
       }
@@ -541,6 +555,7 @@ function App() {
         user.email?.split("@")[0] ||
         "Wayora Commuter";
       const pushPos = (pos) => {
+        if (!pos?.coords) return;
         lastPos = pos;
         broadcaster?.push({
           travelerName,
@@ -552,26 +567,26 @@ function App() {
           accuracyM: pos.coords.accuracy,
         });
       };
-      navigator.geolocation.getCurrentPosition(
-        pushPos,
-        () => {},
-        { enableHighAccuracy: false, maximumAge: 30000, timeout: 7000 },
-      );
-      watchId = navigator.geolocation.watchPosition(
-        pushPos,
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
-      );
-      // Periodic 3-minute GPS refresh/heartbeat so stationary users stay live
-      heartbeatId = setInterval(() => {
+      // Use low-power network/fused positioning for ambient SafeTrack presence.
+      // High-accuracy hardware GNSS is reserved exclusively for active navigation or SOS.
+      const nativeNavActive = Boolean(window.WayoraNative?.isNavigationTrackingActive?.());
+      if (!nativeNavActive) {
         navigator.geolocation.getCurrentPosition(
           pushPos,
-          () => {
-            if (lastPos) pushPos(lastPos);
-          },
-          { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 },
+          () => {},
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 7000 },
         );
-      }, 3 * 60 * 1000);
+        heartbeatId = setInterval(() => {
+          if (document.hidden || window.WayoraNative?.isNavigationTrackingActive?.()) return;
+          navigator.geolocation.getCurrentPosition(
+            pushPos,
+            () => {
+              if (lastPos) pushPos(lastPos);
+            },
+            { enableHighAccuracy: false, maximumAge: 90000, timeout: 9000 },
+          );
+        }, 3 * 60 * 1000);
+      }
     };
 
     syncStream();
@@ -926,10 +941,15 @@ function App() {
   }, [isExplore, isTrack, isCommunity, isSafety, isHome, isTrafficDemo, open]);
 
   useEffect(() => {
-    if (!isHome || typeof window === "undefined") return undefined;
+    if (!isHome || typeof window === "undefined") {
+      setHomeScrolled(false);
+      return undefined;
+    }
     let raf = 0;
     const syncHomeNav = () => {
       raf = 0;
+      const scrolledNow = window.scrollY > 48;
+      setHomeScrolled((cur) => (cur === scrolledNow ? cur : scrolledNow));
       if (Date.now() < homeNavLockUntilRef.current) return;
       const mid = window.innerHeight * 0.42;
       const formulaTrack = document.querySelector(".ci-scroll-track");
@@ -955,27 +975,175 @@ function App() {
 
   const activeNavItems = isHome ? HOME_NAV_ITEMS : ROUTE_NAV_ITEMS;
   const activeNavIdx = isHome ? homeNavIdx : isCommunity ? 3 : isSafety ? 4 : -1;
+  const useFloatingChrome = isExplore || isCommunity || isSafety || (isHome && homeScrolled);
   const logoHref = isHome ? "#top" : isNativeApp ? "/explore" : "/#top";
+
+  const navLogoLink = (extraClass = "") => (
+    <a
+      className={`nav__logo wl-header-logo${extraClass}`}
+      href={logoHref}
+      aria-label="WAYORA home"
+      onClick={() => {
+        if (isHome) setHomeNavIdx(0);
+        menu(false);
+      }}
+    >
+      <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
+        <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
+      </svg>
+      WAYORA
+    </a>
+  );
+
+  const navActionsContent = (pillClass = "") => (
+    <div className="nav__actions wl-header-actions">
+      <button
+        type="button"
+        className={`wl-theme-toggle${pillClass}`}
+        aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+        title={theme === "light" ? "Dark mode" : "Light mode"}
+        onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+      >
+        {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+      </button>
+      {user ? (
+        <div className="top-profile-wrap" ref={profileWrapRef}>
+          <button
+            type="button"
+            className={`top-profile-pill${pillClass}`}
+            aria-expanded={profileOpen}
+            aria-label="Account profile and settings"
+            onClick={() => setProfileOpen((v) => !v)}
+          >
+            {profileAvatar ? (
+              <img src={profileAvatar} alt={profileDisplayName} className="top-avatar" />
+            ) : (
+              <span className="top-avatar-fallback">{profileDisplayName[0]?.toUpperCase()}</span>
+            )}
+            <span className="top-pill-meta">
+              <strong>{profileDisplayName}</strong>
+              <small>{profile.commuterTag}</small>
+            </span>
+            <ChevronDown size={14} />
+          </button>
+          {profileOpen && (
+            <div className="top-profile-popover">
+              <div className="top-pop-head">
+                <div>
+                  <strong>{profileDisplayName}</strong>
+                  <small>{profile.email || user.email}</small>
+                </div>
+                <span className="top-verified-pill">
+                  <CheckCircle2 size={12} />{" "}
+                  {user.app_metadata?.provider === "google" ? "Google" : "Email"}
+                </span>
+              </div>
+              <div className="profile-readonly-summary">
+                <span>{profile.gender || "Prefer not to say"}</span>
+                <span>{profile.commuterTag || "Daily Commuter"}</span>
+              </div>
+              <button
+                type="button"
+                className="profile-edit-action"
+                onClick={() => openProfileEditor({ tab: "profile" })}
+              >
+                {profileSaved ? "Saved ✓" : "Edit profile"}
+              </button>
+              <button
+                type="button"
+                className="profile-edit-action"
+                style={{ marginTop: 6 }}
+                onClick={() => openProfileEditor({ tab: "monitoring" })}
+              >
+                Settings &amp; Permissions
+              </button>
+              <div className="profile-safety-control">
+                <span>SafeTrack</span>
+                <button
+                  type="button"
+                  className={`profile-safety-toggle${safetyEnabled ? " is-on" : ""}`}
+                  aria-pressed={safetyEnabled}
+                  onClick={toggleSafeTrack}
+                >
+                  {safetyEnabled ? "On" : "Off"}
+                </button>
+              </div>
+              <div className="profile-theme-control" role="group" aria-label="Appearance mode">
+                <span>Appearance</span>
+                <div className="profile-theme-segmented">
+                  <button
+                    type="button"
+                    className={`profile-theme-opt${theme === "light" ? " is-active" : ""}`}
+                    aria-pressed={theme === "light"}
+                    onClick={() => setTheme("light")}
+                  >
+                    <Sun size={12} /> Light
+                  </button>
+                  <button
+                    type="button"
+                    className={`profile-theme-opt${theme === "dark" ? " is-active" : ""}`}
+                    aria-pressed={theme === "dark"}
+                    onClick={() => setTheme("dark")}
+                  >
+                    <Moon size={12} /> Dark
+                  </button>
+                </div>
+              </div>
+              <div className="top-pop-footer">
+                <span className="profile-safety-caption">
+                  {safetyEnabled ? "Guardian alerts enabled" : "Guardian alerts paused"}
+                </span>
+                <button
+                  type="button"
+                  className="top-signout-btn"
+                  onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
+                >
+                  <LogOut size={13} /> Sign out
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`wl-signin-btn${pillClass}`}
+          onClick={() => show("Log in")}
+        >
+          Sign in
+        </button>
+      )}
+      {!isExplore && (
+        <a
+          className={`btn btn--primary wl-home-cta${pillClass}`}
+          href="/explore"
+        >
+          Route map
+        </a>
+      )}
+      {useFloatingChrome && (
+        <button
+          type="button"
+          className="wl-mobile-toggle wl-explore-glass-pill"
+          aria-expanded={open}
+          aria-label={open ? "Close navigation menu" : "Open navigation menu"}
+          onClick={() => menu((v) => !v)}
+        >
+          {open ? <X size={18} /> : <Menu size={18} />}
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <>
-      <header className={`nav wl-home-header wl-unified-header${isExplore ? " hdr-explore" : ""}${open ? " is-open" : ""}`}>
-        <div className="wrap nav__bar wl-home-bar">
-          {isHome && <a className="skip-link" href="#top">Skip to content</a>}
-          <a
-            className="nav__logo wl-header-logo"
-            href={logoHref}
-            aria-label="WAYORA home"
-            onClick={() => {
-              if (isHome) setHomeNavIdx(0);
-              menu(false);
-            }}
-          >
-            <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
-              <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
-            </svg>
-            WAYORA
-          </a>
+      {useFloatingChrome ? (
+        <div
+          className={`explore-floating-chrome${isHome ? " is-home-scrolled" : ""}${open ? " is-open" : ""}`}
+          role="navigation"
+          aria-label={isExplore ? "Route map primary navigation" : "WAYORA floating navigation"}
+        >
+          {navLogoLink(" wl-explore-glass-pill")}
           <div className="wl-home-nav-center">
             <LiquidNavbar
               items={activeNavItems}
@@ -989,112 +1157,39 @@ function App() {
               }}
             />
           </div>
-          <div className="nav__actions wl-header-actions">
-            {user ? (
-              <div className="top-profile-wrap" ref={profileWrapRef}>
-                <button
-                  type="button"
-                  className="top-profile-pill"
-                  aria-expanded={profileOpen}
-                  aria-label="Account profile and settings"
-                  onClick={() => setProfileOpen((v) => !v)}
-                >
-                  {profileAvatar ? (
-                    <img src={profileAvatar} alt={profileDisplayName} className="top-avatar" />
-                  ) : (
-                    <span className="top-avatar-fallback">{profileDisplayName[0]?.toUpperCase()}</span>
-                  )}
-                  <span className="top-pill-meta">
-                    <strong>{profileDisplayName}</strong>
-                    <small>{profile.commuterTag}</small>
-                  </span>
-                  <ChevronDown size={14} />
-                </button>
-                {profileOpen && (
-                  <div className="top-profile-popover">
-                    <div className="top-pop-head">
-                      <div>
-                        <strong>{profileDisplayName}</strong>
-                        <small>{profile.email || user.email}</small>
-                      </div>
-                      <span className="top-verified-pill">
-                        <CheckCircle2 size={12} />{" "}
-                        {user.app_metadata?.provider === "google" ? "Google" : "Email"}
-                      </span>
-                    </div>
-                    <div className="profile-readonly-summary">
-                      <span>{profile.gender || "Prefer not to say"}</span>
-                      <span>{profile.commuterTag || "Daily Commuter"}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="profile-edit-action"
-                      onClick={() => openProfileEditor({ tab: "profile" })}
-                    >
-                      {profileSaved ? "Saved ✓" : "Edit profile"}
-                    </button>
-                    <button
-                      type="button"
-                      className="profile-edit-action"
-                      style={{ marginTop: 6 }}
-                      onClick={() => openProfileEditor({ tab: "monitoring" })}
-                    >
-                      Settings &amp; Permissions
-                    </button>
-                    <div className="profile-safety-control">
-                      <span>SafeTrack</span>
-                      <button
-                        type="button"
-                        className={`profile-safety-toggle${safetyEnabled ? " is-on" : ""}`}
-                        aria-pressed={safetyEnabled}
-                        onClick={toggleSafeTrack}
-                      >
-                        {safetyEnabled ? "On" : "Off"}
-                      </button>
-                    </div>
-                    <div className="top-pop-footer">
-                      <span className="profile-safety-caption">
-                        {safetyEnabled ? "Guardian alerts enabled" : "Guardian alerts paused"}
-                      </span>
-                      <button
-                        type="button"
-                        className="top-signout-btn"
-                        onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
-                      >
-                        <LogOut size={13} /> Sign out
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="wl-signin-btn"
-                onClick={() => show("Log in")}
-              >
-                Sign in
-              </button>
-            )}
-            <a
-              className={`btn btn--primary wl-home-cta${isExplore ? " is-current" : ""}`}
-              href="/explore"
-              aria-current={isExplore ? "page" : undefined}
-            >
-              Route map
-            </a>
-          </div>
-          <button
-            type="button"
-            className="wl-mobile-toggle"
-            aria-expanded={open}
-            aria-label={open ? "Close navigation menu" : "Open navigation menu"}
-            onClick={() => menu((v) => !v)}
-          >
-            {open ? <X size={18} /> : <Menu size={18} />}
-          </button>
+          {navActionsContent(" wl-explore-glass-pill")}
         </div>
-      </header>
+      ) : (
+        <header className={`nav wl-home-header wl-unified-header${open ? " is-open" : ""}`}>
+          <div className="wrap nav__bar wl-home-bar">
+            {isHome && <a className="skip-link" href="#top">Skip to content</a>}
+            {navLogoLink()}
+            <div className="wl-home-nav-center">
+              <LiquidNavbar
+                items={activeNavItems}
+                active={activeNavIdx}
+                tone="dark"
+                onChange={(idx) => {
+                  if (isHome) {
+                    homeNavLockUntilRef.current = Date.now() + 900;
+                    setHomeNavIdx(idx);
+                  }
+                }}
+              />
+            </div>
+            {navActionsContent()}
+            <button
+              type="button"
+              className="wl-mobile-toggle"
+              aria-expanded={open}
+              aria-label={open ? "Close navigation menu" : "Open navigation menu"}
+              onClick={() => menu((v) => !v)}
+            >
+              {open ? <X size={18} /> : <Menu size={18} />}
+            </button>
+          </div>
+        </header>
+      )}
       {open && (
         <>
           <div className="mobile-drawer-backdrop" onClick={() => menu(false)} aria-hidden="true" />
@@ -1198,6 +1293,27 @@ function App() {
                 </button>
               )}
             </div>
+            <div className="mobile-drawer-section">
+              <small>Appearance</small>
+              <div className="mobile-drawer-theme-row" role="group" aria-label="Appearance mode">
+                <button
+                  type="button"
+                  className={`mobile-drawer-theme-btn${theme === "light" ? " is-active" : ""}`}
+                  aria-pressed={theme === "light"}
+                  onClick={() => setTheme("light")}
+                >
+                  <Sun size={14} /> Light
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-drawer-theme-btn${theme === "dark" ? " is-active" : ""}`}
+                  aria-pressed={theme === "dark"}
+                  onClick={() => setTheme("dark")}
+                >
+                  <Moon size={14} /> Dark
+                </button>
+              </div>
+            </div>
           </aside>
         </>
       )}
@@ -1253,17 +1369,37 @@ function App() {
           />
         )}
       </RouteErrorBoundary>
+      {(isCommunity || isSafety) && (
+        <React.Suspense fallback={null}>
+          <GeminiVoiceAssistant
+            isMobile={typeof window !== "undefined" && window.innerWidth < 768}
+            bottomOffset={78}
+            wakeEnabled={true}
+            getContext={() => ({
+              activePage: isCommunity ? "community" : "safetrack",
+              user: user?.email || null,
+            })}
+            onToolCall={async (name, args = {}) => {
+              if (name === "open_navigation_screen" || name === "plan_route") {
+                if (typeof window !== "undefined") window.location.assign("/explore");
+                return { navigatingTo: "/explore" };
+              }
+              return { page: isCommunity ? "community" : "safetrack", args };
+            }}
+          />
+        </React.Suspense>
+      )}
       {remoteToast && (
         <div
           role="status"
           style={{
             position: "fixed",
-            bottom: 20,
+            bottom: 84,
             left: "50%",
             transform: "translateX(-50%)",
             zIndex: 9999,
-            background: "rgba(13, 21, 27, 0.9)",
-            backdropFilter: "blur(14px)",
+            background: "rgba(13, 21, 27, 0.92)",
+            backdropFilter: "blur(10px)",
             border: "1px solid rgba(197, 251, 75, 0.45)",
             color: "#e6edf3",
             padding: "10px 16px",
@@ -1273,13 +1409,21 @@ function App() {
             pointerEvents: "none",
           }}
         >
-          <strong style={{ color: "#c5fb4b" }}>Remote Demo Trigger:</strong>{" "}
-          {remoteToast.label}
+          {typeof remoteToast === "string" ? (
+            remoteToast
+          ) : (
+            <>
+              <strong style={{ color: "#c5fb4b" }}>Remote Demo Trigger:</strong>{" "}
+              {remoteToast.label}
+            </>
+          )}
         </div>
       )}
       <SettingsModal
         open={Boolean(profileEditorOpen && profileDraft)}
         initialTab={profileSettingsTab}
+        theme={theme}
+        onChangeTheme={setTheme}
         onClose={() => {
           setProfileEditorOpen(false);
           setEnableSafeTrackAfterSave(false);

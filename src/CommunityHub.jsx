@@ -4,6 +4,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 import { mapStyle } from "./explore/style";
+import { loadThemePreference, THEME_CHANGE_EVENT, useWayoraTheme } from "./theme";
 import { reverse, resolveSearchItem, search as searchPlaces } from "./explore/api";
 import {
   COMMUNITY_CATEGORIES,
@@ -18,7 +19,6 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
-  Compass,
   LocateFixed,
   MapPin,
   MessageSquare,
@@ -285,12 +285,589 @@ function fuzzStreetCoords([lng, lat]) {
   ];
 }
 
+const COMMUNITY_LOOP_SEC = 8.4;
+
+const COMMUNITY_STAGE_META = {
+  quiet: {
+    status: "Quiet Stretch",
+    pillText: "Low Footfall · ~120 m Cell",
+    stripTitle: "1 Nearby Beacon · Side Lane Quiet",
+    stripMetric: "1/3 pulse",
+    modeLabel: "QUIET STRETCH SIGNAL",
+    headline: "Spotted low activity before turning in",
+    note: "Side streets clear out early at night — nearby commuters flag dim blocks ahead.",
+    tone: "quiet",
+    bars: 1,
+  },
+  joining: {
+    status: "Activity Rising",
+    pillText: "Open Shops · Beacons Joining",
+    stripTitle: "5 Commuter Beacons · Evening Shops Open",
+    stripMetric: "2/3 pulse",
+    modeLabel: "LIVE PRESENCE MERGING",
+    headline: "Stepping onto an active lit corridor",
+    note: "~120 m fuzzed signals light up as nearby walkers, shops, and transit stops connect.",
+    tone: "joining",
+    bars: 2,
+  },
+  active: {
+    status: "Active Crowd",
+    pillText: "Main Avenue · Storefronts Open",
+    stripTitle: "12+ Live Beacons · Steady Footfall",
+    stripMetric: "3/3 pulse",
+    modeLabel: "VERIFIED CROWD PULSE",
+    headline: "High street presence verified live",
+    note: "Occupied sidewalks, open storefronts, and active transit stops confirmed by the circle.",
+    tone: "active",
+    bars: 3,
+  },
+};
+
+function lerpVal(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpRgb(c1, c2, t) {
+  const r = Math.round(lerpVal(c1[0], c2[0], t));
+  const g = Math.round(lerpVal(c1[1], c2[1], t));
+  const b = Math.round(lerpVal(c1[2], c2[2], t));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function drawCommunityMapPill(ctx, text, x, y, tone = "neutral", isLight = false) {
+  ctx.save();
+  ctx.font = "600 8.5px system-ui, -apple-system, sans-serif";
+  const w = ctx.measureText(text).width + 13;
+  const h = 17;
+  if (isLight) {
+    ctx.fillStyle =
+      tone === "active"
+        ? "rgba(240, 253, 244, 0.96)"
+        : tone === "quiet"
+          ? "rgba(255, 251, 235, 0.96)"
+          : "rgba(255, 255, 255, 0.95)";
+  } else {
+    ctx.fillStyle =
+      tone === "active"
+        ? "rgba(14, 28, 20, 0.9)"
+        : tone === "quiet"
+          ? "rgba(32, 22, 10, 0.9)"
+          : "rgba(10, 18, 22, 0.88)";
+  }
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - h / 2, w, h, 8.5);
+  ctx.fill();
+  if (isLight) {
+    ctx.strokeStyle =
+      tone === "active"
+        ? "rgba(22, 163, 74, 0.42)"
+        : tone === "quiet"
+          ? "rgba(217, 119, 6, 0.45)"
+          : "rgba(15, 29, 22, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle =
+      tone === "active" ? "#15803d" : tone === "quiet" ? "#b45309" : "#1e293b";
+  } else {
+    ctx.strokeStyle =
+      tone === "active"
+        ? "rgba(197, 243, 106, 0.45)"
+        : tone === "quiet"
+          ? "rgba(245, 158, 11, 0.46)"
+          : "rgba(255, 255, 255, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle =
+      tone === "active" ? "#ecfccb" : tone === "quiet" ? "#fde68a" : "#dce6e1";
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
+}
+
+function CommunityFootfallCanvas({ onPhaseChange }) {
+  const canvasRef = useRef(null);
+  const phaseChangeRef = useRef(onPhaseChange);
+  phaseChangeRef.current = onPhaseChange;
+  const themeRef = useRef(loadThemePreference());
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let width = 360;
+    let height = 220;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let lastStage = "";
+    themeRef.current = loadThemePreference();
+
+    const resize = () => {
+      const rect = canvas.parentElement?.getBoundingClientRect();
+      width = Math.max(260, Math.round(rect?.width || 360));
+      height = Math.max(180, Math.round(rect?.height || 220));
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    };
+    resize();
+
+    const step = 0.28;
+    const totalScroll = step * 3;
+    const easeInOut = (x) =>
+      x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+
+    const beaconSeeds = [
+      { side: -0.26, baseWy: 0.22, speed: 0.22, threshold: 0.05 },
+      { side: 0.28, baseWy: 0.48, speed: 0.22, threshold: 0.32 },
+      { side: -0.29, baseWy: 0.64, speed: 0.22, threshold: 0.45 },
+      { side: 0.25, baseWy: 0.82, speed: 0.22, threshold: 0.58 },
+      { side: -0.24, baseWy: 0.96, speed: 0.22, threshold: 0.72 },
+    ];
+
+    const renderFrame = (timeSec) => {
+      const cycleT = timeSec % COMMUNITY_LOOP_SEC;
+      const streetScroll = (cycleT / COMMUNITY_LOOP_SEC) * totalScroll;
+      const flow = streetScroll % step;
+
+      // Smoothly rises from quiet side lane (0.12) -> commuters joining (0.55) -> active main avenue (1.0)
+      let vitality = 0.12;
+      if (cycleT < 2.2) {
+        vitality = 0.12;
+      } else if (cycleT < 4.8) {
+        vitality = 0.12 + 0.88 * easeInOut((cycleT - 2.2) / 2.6);
+      } else if (cycleT < 7.1) {
+        vitality = 1.0;
+      } else {
+        vitality = 1.0 - 0.88 * easeInOut((cycleT - 7.1) / (COMMUNITY_LOOP_SEC - 7.1));
+      }
+
+      const stage = vitality < 0.38 ? "quiet" : vitality < 0.78 ? "joining" : "active";
+      if (stage !== lastStage) {
+        lastStage = stage;
+        phaseChangeRef.current?.(stage);
+      }
+
+      const isLight = themeRef.current === "light";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = isLight ? "#eef3f0" : "#0b1116";
+      ctx.fillRect(0, 0, width, height);
+
+      const vpX = width * 0.5;
+      const vpY = height * -0.14;
+      const bottomY = height * 1.05;
+      const spineX = (wy) => 0.048 * Math.sin(wy * 3.0 - 0.45) + (wy - 0.2) * 0.032;
+
+      const project = (wx, wy) => {
+        const persp = 0.24 + 0.76 * (1 - wy * 0.78);
+        return {
+          x: vpX + wx * (width * 0.44) * persp,
+          y: bottomY - wy * (bottomY - vpY) * 0.88,
+          scale: persp,
+        };
+      };
+
+      const drawQuad = (wx1, wy1, wx2, wy2, wx3, wy3, wx4, wy4, fill) => {
+        const p1 = project(wx1, wy1);
+        const p2 = project(wx2, wy2);
+        const p3 = project(wx3, wy3);
+        const p4 = project(wx4, wy4);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y);
+        ctx.lineTo(p4.x, p4.y);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+      };
+
+      const drawBuilding = (wx, wy, wW, wD, roofH, litStrength) => {
+        const fl = project(wx, wy);
+        const fr = project(wx + wW, wy);
+        const br = project(wx + wW, wy + wD);
+        const bl = project(wx, wy + wD);
+        const rise = roofH * fl.scale;
+        const rfl = { x: fl.x, y: fl.y - rise };
+        const rfr = { x: fr.x, y: fr.y - rise };
+        const rbr = { x: br.x, y: br.y - rise * 0.92 };
+        const rbl = { x: bl.x, y: bl.y - rise * 0.92 };
+
+        ctx.beginPath();
+        ctx.moveTo(fl.x, fl.y);
+        ctx.lineTo(fr.x, fr.y);
+        ctx.lineTo(rfr.x, rfr.y);
+        ctx.lineTo(rfl.x, rfl.y);
+        ctx.closePath();
+        ctx.fillStyle = isLight ? "#cad6d0" : "#121c25";
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(rfl.x, rfl.y);
+        ctx.lineTo(rfr.x, rfr.y);
+        ctx.lineTo(rbr.x, rbr.y);
+        ctx.lineTo(rbl.x, rbl.y);
+        ctx.closePath();
+        ctx.fillStyle = isLight
+          ? lerpRgb([229, 236, 233], [236, 253, 245], litStrength)
+          : lerpRgb([19, 29, 39], [31, 49, 55], litStrength);
+        ctx.fill();
+        ctx.strokeStyle = isLight
+          ? `rgba(22, 163, 74, ${(0.12 + litStrength * 0.24).toFixed(2)})`
+          : `rgba(197, 243, 106, ${(0.06 + litStrength * 0.22).toFixed(2)})`;
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      };
+
+      // Cross streets & neighborhood blocks
+      for (let i = -1; i <= 5; i++) {
+        const wy = i * step - flow;
+        const cx = spineX(Math.max(0, wy));
+        if (wy > -0.15 && wy < 1.05) {
+          drawQuad(
+            cx - 0.88,
+            wy + 0.03,
+            cx - 0.14,
+            wy + 0.03,
+            cx - 0.14,
+            wy + 0.24,
+            cx - 0.88,
+            wy + 0.24,
+            isLight ? "#e1eae5" : "#0f1821",
+          );
+          drawQuad(
+            cx + 0.14,
+            wy + 0.03,
+            cx + 0.88,
+            wy + 0.03,
+            cx + 0.88,
+            wy + 0.24,
+            cx + 0.14,
+            wy + 0.24,
+            isLight ? "#e1eae5" : "#0f1821",
+          );
+        }
+        const lOut = project(cx - 1.15, wy);
+        const rOut = project(cx + 1.15, wy + 0.015);
+        ctx.beginPath();
+        ctx.moveTo(lOut.x, lOut.y);
+        ctx.lineTo(rOut.x, rOut.y);
+        ctx.strokeStyle = isLight ? "#ffffff" : "#192430";
+        ctx.lineWidth = Math.max(2.5, 8.5 * lOut.scale);
+        ctx.stroke();
+      }
+
+      // Parallel side lanes
+      for (const offset of [-0.48, 0.52]) {
+        ctx.beginPath();
+        for (let s = 0; s <= 20; s++) {
+          const wy = (s / 20) * 1.14;
+          const p = project(spineX(wy) + offset, wy);
+          if (s === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = isLight ? "#ffffff" : "#17222d";
+        ctx.lineWidth = 4.2;
+        ctx.stroke();
+      }
+
+      // 2.5D Buildings brighten smoothly as evening activity increases
+      for (let i = 4; i >= 0; i--) {
+        const wy = i * step - flow;
+        if (wy < -0.05 || wy > 1.05) continue;
+        const cx = spineX(Math.max(0, wy));
+        drawBuilding(cx - 0.44, wy + 0.055, 0.21, 0.14, 16, vitality);
+        drawBuilding(cx - 0.74, wy + 0.06, 0.22, 0.13, 12, vitality * 0.45);
+        drawBuilding(cx + 0.2, wy + 0.055, 0.22, 0.14, 17, vitality);
+        drawBuilding(cx + 0.52, wy + 0.065, 0.22, 0.13, 13, vitality * 0.45);
+      }
+
+      // Main Corridor Avenue
+      const spinePts = [];
+      for (let s = 0; s <= 32; s++) {
+        const wy = (s / 32) * 1.14;
+        spinePts.push({ wy, ...project(spineX(wy), wy) });
+      }
+      const drawSpine = (baseW, color, dash) => {
+        ctx.save();
+        if (dash) {
+          ctx.setLineDash(dash);
+          ctx.lineDashOffset = (streetScroll * 165) % 24;
+        }
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        for (let s = 0; s < spinePts.length - 1; s++) {
+          const a = spinePts[s];
+          const b = spinePts[s + 1];
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(2, baseW * a.scale);
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+      drawSpine(38, isLight ? "#cbd5e1" : "#070c11", null);
+      drawSpine(31, isLight ? "#ffffff" : "#202f3d", null);
+      drawSpine(
+        1.4,
+        isLight ? "rgba(100, 116, 139, 0.28)" : "rgba(226, 232, 240, 0.22)",
+        [8, 12],
+      );
+
+      // Glowing open-storefront beads ignite dynamically as vitality climbs
+      for (let s = 1; s < spinePts.length - 2; s += 2) {
+        const wy = spinePts[s].wy;
+        const shiftedWy = (wy - flow * 0.9 + 1.2) % 1.05;
+        if (shiftedWy < 0.05 || shiftedWy > 0.95) continue;
+        const appear = Math.max(0, Math.min(1, (vitality - (s % 4) * 0.14) * 1.5));
+        if (appear <= 0.05) continue;
+        const cx = spineX(shiftedWy);
+        const side = s % 2 === 0 ? -0.145 : 0.145;
+        const pt = project(cx + side, shiftedWy);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1.2, 2.6 * pt.scale), 0, Math.PI * 2);
+        ctx.fillStyle = isLight
+          ? `rgba(22, 163, 74, ${(0.35 + 0.55 * appear).toFixed(2)})`
+          : `rgba(197, 243, 106, ${(0.25 + 0.65 * appear).toFixed(2)})`;
+        ctx.fill();
+      }
+
+      // Route ribbon shifts cleanly from Amber Quiet Stretch -> Emerald Active Corridor
+      const routePts = spinePts.filter((p) => p.wy >= 0.12 && p.wy <= 1.05);
+      const ribbonCore = isLight
+        ? lerpRgb([217, 119, 6], [22, 163, 74], vitality)
+        : lerpRgb([245, 158, 11], [52, 211, 153], vitality);
+      const ribbonCasing = isLight
+        ? "rgb(255, 255, 255)"
+        : lerpRgb([47, 27, 5], [6, 46, 25], vitality);
+      const ribbonHalo = isLight
+        ? vitality > 0.55
+          ? `rgba(22, 163, 74, ${(0.14 + vitality * 0.1).toFixed(2)})`
+          : "rgba(217, 119, 6, 0.18)"
+        : vitality > 0.55
+          ? `rgba(74, 222, 128, ${(0.18 + vitality * 0.12).toFixed(2)})`
+          : "rgba(245, 158, 11, 0.22)";
+
+      for (const [baseW, color] of [
+        [20, ribbonHalo],
+        [11, ribbonCasing],
+        [7, ribbonCore],
+      ]) {
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        for (let s = 0; s < routePts.length - 1; s++) {
+          const a = routePts[s];
+          const b = routePts[s + 1];
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(2, baseW * a.scale);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Directional navigation chevrons
+      const chevronOffset = (timeSec * 0.42) % 0.16;
+      for (let wy = 0.2 + chevronOffset; wy < 0.94; wy += 0.16) {
+        const p = project(spineX(wy), wy);
+        const pNext = project(spineX(wy + 0.03), wy + 0.03);
+        const ang = Math.atan2(pNext.y - p.y, pNext.x - p.x);
+        const sz = Math.max(2, 4 * p.scale);
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(-sz * 0.55, -sz * 0.72);
+        ctx.lineTo(sz * 0.65, 0);
+        ctx.lineTo(-sz * 0.55, sz * 0.72);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        ctx.lineWidth = Math.max(1.1, 1.6 * p.scale);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // ~120 m Privacy-Fuzzed Community Beacons along the corridor
+      beaconSeeds.forEach((b, idx) => {
+        const vis = Math.max(0, Math.min(1, (vitality - b.threshold + 0.22) * 2.2));
+        if (vis <= 0.04) return;
+        const wy = ((b.baseWy - flow * 1.15 + 1.12) % 0.96) + 0.08;
+        const bx = spineX(wy) + b.side;
+        const pt = project(bx, wy);
+        const pulse = (timeSec * 0.55 + idx * 0.21) % 1;
+        const isPrimary = idx % 2 === 0;
+        const col = isLight
+          ? isPrimary
+            ? "22, 163, 74"
+            : "2, 132, 199"
+          : isPrimary
+            ? "197, 243, 106"
+            : "56, 189, 248";
+
+        // Expanding ~120 m privacy ring
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, (10 + pulse * 19) * pt.scale * Math.max(0.75, vis), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${col}, ${(0.16 * (1 - pulse) * vis).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${col}, ${(0.52 * (1 - pulse * 0.6) * vis).toFixed(3)})`;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        // Commuter beacon core dot
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(2.8, 4.2 * pt.scale), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${col}, ${vis.toFixed(2)})`;
+        ctx.fill();
+        ctx.strokeStyle = isLight ? "#ffffff" : "#091012";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      // Generic conceptual map pills (zero hardcoded city names)
+      const mainLbl = project(spineX(0.7) - 0.36, 0.7);
+      drawCommunityMapPill(
+        ctx,
+        vitality > 0.62 ? "Open Shops" : "Quiet Block",
+        mainLbl.x,
+        mainLbl.y,
+        vitality > 0.62 ? "active" : "quiet",
+        isLight,
+      );
+      const sideLbl = project(spineX(0.42) + 0.4, 0.42);
+      drawCommunityMapPill(
+        ctx,
+        vitality > 0.45 ? "~120m Beacons" : "~120m Grid",
+        sideLbl.x,
+        sideLbl.y,
+        "neutral",
+        isLight,
+      );
+
+      // Live Commuter Navigation Puck
+      const puckWy = 0.22;
+      const puck = project(spineX(puckWy), puckWy);
+      const puckNext = project(spineX(puckWy + 0.08), puckWy + 0.08);
+      const heading = Math.atan2(puckNext.y - puck.y, puckNext.x - puck.x);
+
+      ctx.save();
+      ctx.translate(puck.x, puck.y);
+      ctx.rotate(heading);
+
+      const coneGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, 52);
+      coneGrad.addColorStop(
+        0,
+        isLight
+          ? vitality > 0.5
+            ? "rgba(22, 163, 74, 0.36)"
+            : "rgba(217, 119, 6, 0.36)"
+          : vitality > 0.5
+            ? "rgba(197, 243, 106, 0.44)"
+            : "rgba(245, 158, 11, 0.4)",
+      );
+      coneGrad.addColorStop(1, "rgba(22, 163, 74, 0)");
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 52, -0.44, 0.44);
+      ctx.closePath();
+      ctx.fillStyle = coneGrad;
+      ctx.fill();
+
+      const pPulse = 0.5 + 0.5 * Math.sin(timeSec * 3.1);
+      ctx.beginPath();
+      ctx.arc(0, 0, 13 + pPulse * 5, 0, Math.PI * 2);
+      ctx.fillStyle = isLight
+        ? vitality > 0.5
+          ? "rgba(22, 163, 74, 0.18)"
+          : "rgba(217, 119, 6, 0.18)"
+        : vitality > 0.5
+          ? "rgba(197, 243, 106, 0.2)"
+          : "rgba(245, 158, 11, 0.2)";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 10.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.shadowColor = isLight ? "rgba(15, 29, 22, 0.28)" : "rgba(0,0,0,0.65)";
+      ctx.shadowBlur = 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 8, 0, Math.PI * 2);
+      ctx.fillStyle = isLight ? "#14532d" : "#0e1d15";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(5.2, 0);
+      ctx.lineTo(-3.8, -4.1);
+      ctx.lineTo(-1.8, 0);
+      ctx.lineTo(-3.8, 4.1);
+      ctx.closePath();
+      ctx.fillStyle = isLight
+        ? vitality > 0.5
+          ? "#4ade80"
+          : "#fbbf24"
+        : vitality > 0.5
+          ? "#c5f36a"
+          : "#fbbf24";
+      ctx.fill();
+      ctx.restore();
+
+      const topFog = ctx.createLinearGradient(0, 0, 0, height * 0.24);
+      topFog.addColorStop(0, isLight ? "rgba(238, 243, 240, 0.9)" : "rgba(11, 17, 22, 0.86)");
+      topFog.addColorStop(1, isLight ? "rgba(238, 243, 240, 0)" : "rgba(11, 17, 22, 0)");
+      ctx.fillStyle = topFog;
+      ctx.fillRect(0, 0, width, height * 0.24);
+    };
+
+    const onThemeChange = () => {
+      themeRef.current = loadThemePreference();
+      if (reduced) renderFrame(5.8);
+    };
+    window.addEventListener("resize", resize);
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    if (reduced) {
+      renderFrame(5.8);
+      return () => {
+        window.removeEventListener("resize", resize);
+        window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
+      };
+    }
+
+    let raf = 0;
+    const start = performance.now();
+    const loop = (now) => {
+      renderFrame((now - start) / 1000);
+      raf = window.requestAnimationFrame(loop);
+    };
+    raf = window.requestAnimationFrame(loop);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    };
+  }, []);
+
+  return <canvas ref={canvasRef} className="ch-corridor-canvas" aria-hidden="true" />;
+}
+
 export function CommunityHub({
   user,
   sharedProfile,
   onSharedProfileChange,
   onSignIn,
+  onDemoSignIn,
 }) {
+  const [theme] = useWayoraTheme();
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
@@ -357,7 +934,7 @@ export function CommunityHub({
   // Box 2: Street Pulse & Intensity Report Box (custom/map/GPS, NO time limit)
   const [reportPulseShared, setReportPulseShared] = useState(false);
   const [shareCoords, setShareCoords] = useState([77.6384, 12.9784]);
-  const [shareArea, setShareArea] = useState("Indiranagar");
+  const [shareArea, setShareArea] = useState("");
   const [shareNote, setShareNote] = useState("Active evening street presence");
   const [shareIntensity, setShareIntensity] = useState(3);
   const [shareAnon, setShareAnon] = useState(false);
@@ -396,13 +973,12 @@ export function CommunityHub({
   const [searchQuery, setSearchQuery] = useState("");
   const [areaFilter, setAreaFilter] = useState("All");
   const [catFilter, setCatFilter] = useState("All");
-  const [newPostArea, setNewPostArea] = useState(
-    initialLiveGps?.areaName || "Indiranagar",
-  );
+  const [newPostArea, setNewPostArea] = useState(initialLiveGps?.areaName || "");
   const [newPostCat, setNewPostCat] = useState("Auto");
   const [newPostText, setNewPostText] = useState("");
   const [replyDrafts, setReplyDrafts] = useState({});
   const [likedIds, setLikedIds] = useState({});
+  const [previewStage, setPreviewStage] = useState("quiet");
 
   const displayName =
     profile.fullName?.trim() ||
@@ -552,7 +1128,7 @@ export function CommunityHub({
     let resizeObs;
     (async () => {
       try {
-        const style = await mapStyle(c.signal);
+        const style = await mapStyle(c.signal, theme);
         if (c.signal.aborted) return;
         m = new maplibregl.Map({
           container: mapEl.current,
@@ -599,7 +1175,7 @@ export function CommunityHub({
             paint: {
               "circle-radius": ["*", ["get", "intensity"], 16],
               "circle-color": ["get", "color"],
-              "circle-opacity": 0.24,
+              "circle-opacity": theme === "light" ? 0.2 : 0.24,
             },
           });
           m.addLayer({
@@ -610,7 +1186,7 @@ export function CommunityHub({
               "circle-radius": 7,
               "circle-color": ["get", "color"],
               "circle-stroke-width": 2,
-              "circle-stroke-color": "#0b1113",
+              "circle-stroke-color": theme === "light" ? "#ffffff" : "#0b1113",
             },
           });
           m.on("click", "intensity-dot", (ev) => {
@@ -635,10 +1211,11 @@ export function CommunityHub({
       setMapReady(false);
       m?.remove();
     };
-  }, [user]);
+  }, [user, theme]);
 
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
+    const isLightTheme = theme === "light";
     const active = presenceList.filter((p) => p.expiresAt > Date.now());
     const features = active.map((p) => ({
       type: "Feature",
@@ -650,13 +1227,23 @@ export function CommunityHub({
         note: p.note,
         intensity: p.intensity || 2,
         color:
-          p.intensity >= 3 ? "#c5f36a" : p.intensity === 2 ? "#38bdf8" : "#f59e0b",
+          p.intensity >= 3
+            ? isLightTheme
+              ? "#16a34a"
+              : "#c5f36a"
+            : p.intensity === 2
+              ? isLightTheme
+                ? "#0284c7"
+                : "#38bdf8"
+              : isLightTheme
+                ? "#d97706"
+                : "#f59e0b",
       },
     }));
     mapRef.current
       .getSource("human-intensity")
       ?.setData({ type: "FeatureCollection", features });
-  }, [mapReady, presenceList]);
+  }, [mapReady, presenceList, theme]);
 
   function readCurrentGpsPosition(onSuccess, onFailure) {
     if (!navigator.geolocation) {
@@ -820,7 +1407,7 @@ export function CommunityHub({
       setPresenceList((curr) => curr.filter((p) => p.id !== "me-report"));
       return;
     }
-    const cleanArea = shareArea.trim() || "Bengaluru Street";
+    const cleanArea = shareArea.trim() || "Local Corridor";
     const fuzzed = fuzzStreetCoords(shareCoords);
     const shortName = shareAnon
       ? "Commuter"
@@ -849,7 +1436,7 @@ export function CommunityHub({
     setCooldownError("");
     const text = (overrideBody ?? newPostText).trim();
     const requestedCat = overrideCat ?? newPostCat;
-    const areaName = (overrideArea ?? newPostArea).trim() || "Bengaluru";
+    const areaName = (overrideArea ?? newPostArea).trim() || "Local Corridor";
     if (!user || !text) return false;
 
     const initialTag = classifyCommunityPost(
@@ -1024,6 +1611,18 @@ export function CommunityHub({
       .slice(0, 4);
   }, [presenceList, posts]);
 
+  const previewMeta = COMMUNITY_STAGE_META[previewStage] || COMMUNITY_STAGE_META.active;
+
+  function focusAreaOnMapAndFeed(areaName) {
+    setAreaFilter((curr) => (curr === areaName ? "All" : areaName));
+    const match = presenceList.find(
+      (p) => p.areaName?.toLowerCase() === areaName.toLowerCase() && Array.isArray(p.coords),
+    );
+    if (match) {
+      mapRef.current?.flyTo({ center: match.coords, zoom: 14 });
+    }
+  }
+
   return (
     <main className="ch-shell">
       {/* HEADER BAR */}
@@ -1031,117 +1630,222 @@ export function CommunityHub({
         <div className="wrap ch-header-inner">
           <div className="ch-brand-title">
             <small className="kicker">WAYORA COMMUNITY CIRCLE</small>
-            <h1>Community Street Live Pulse &amp; Reports</h1>
+            <h1>Street Pulse &amp; Live Field Notes</h1>
           </div>
 
-          <div className="ch-header-actions">
-            {user && (
-              <>
-                <button
-                  type="button"
-                  className="ch-action-launch"
-                  onClick={() => setCommunityPopup("live")}
-                >
-                  <LocateFixed size={15} />
-                  Live location
-                </button>
-                <button
-                  type="button"
-                  className="ch-action-launch pulse"
-                  onClick={() => setCommunityPopup("pulse")}
-                >
-                  <Radio size={15} />
-                  Street pulse
-                </button>
-              </>
-            )}
-            <a className="ch-explore-link" href="/explore">
-              <Compass size={15} /> Safe Route Explorer
-            </a>
-            {!user && (
-              <button type="button" className="primary compact" onClick={onSignIn}>
-                Sign in with Google <ArrowRight size={14} />
+          {user && (
+            <div className="ch-header-actions">
+              <div className="ch-header-telemetry" aria-label="Network activity summary">
+                <span>
+                  <strong>{presenceList.filter((p) => p.expiresAt > Date.now()).length}</strong>{" "}
+                  live beacons
+                </span>
+                <span>
+                  <strong>{posts.length}</strong> corridor notes
+                </span>
+                <span>~120 m privacy grid</span>
+              </div>
+              <button
+                type="button"
+                className="ch-action-launch"
+                onClick={() => setCommunityPopup("live")}
+              >
+                <LocateFixed size={15} />
+                Live location
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                className="ch-action-launch pulse"
+                onClick={() => setCommunityPopup("pulse")}
+              >
+                <Radio size={15} />
+                Street pulse
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* IMPRESSIVE ENTRANCE WHEN NOT SIGNED IN */}
+      {/* ATMOSPHERIC INTERACTIVE ENTRANCE WHEN NOT SIGNED IN */}
       {!user ? (
         <section className="wrap ch-entrance">
           <div className="ch-entrance-hero">
             <div className="ch-entrance-copy">
               <span className="ch-eyebrow">
-                <Sparkles size={14} /> BENGALURU NIGHT SAFETY NETWORK
+                <Sparkles size={13} /> COMMUNITY NIGHT NETWORK · LIVE STREET INTELLIGENCE
               </span>
-              <h2>Walk, ride, and commute with real human presence around you.</h2>
+              <h2>See real human footfall before you step out.</h2>
               <p>
-                Join verified Bengaluru commuters sharing live ~120 m street footfall,
-                permanent street-safety advisories, metro/bus updates, and safe-arrival
-                check-ins.
+                Verified commuters broadcast ~120 m privacy-fuzzed street presence, open storefront
+                observations, transit updates, and companion walk check-ins across evening streets.
               </p>
 
               <div className="ch-entrance-cta">
                 <button type="button" className="primary ch-google-hero-btn" onClick={onSignIn}>
                   Continue with Google — Enter Community <ArrowRight size={17} />
                 </button>
+                {onDemoSignIn && (
+                  <button type="button" className="wl-demo-secondary-btn" onClick={onDemoSignIn}>
+                    <Sparkles size={14} /> Instant Demo Login (Preview Signed-In Workspace)
+                  </button>
+                )}
                 <small>
-                  <ShieldCheck size={14} /> 1-click Google Sign-In · No tedious forms · 120 m
-                  fuzzed location privacy
+                  <ShieldCheck size={14} /> 1-click Google Sign-In · Permanent street reports ·
+                  ~120 m privacy grid
                 </small>
               </div>
 
               <div className="ch-entrance-metrics">
                 <div>
-                  <strong>{presenceList.length}</strong>
-                  <span>Active street check-ins</span>
+                  <strong>Live</strong>
+                  <span>Street beacons</span>
                 </div>
                 <div>
-                  <strong>{posts.length}</strong>
-                  <span>Permanent safety reports</span>
+                  <strong>AI-tagged</strong>
+                  <span>Corridor notes</span>
                 </div>
                 <div>
                   <strong>~120 m</strong>
-                  <span>Fuzzed privacy grid</span>
+                  <span>Privacy grid cell</span>
                 </div>
               </div>
             </div>
 
             <div className="ch-entrance-preview">
-              <div className="ch-preview-grid">
-                <div className="ch-feature-tile">
-                  <Radio size={18} />
-                  <strong>Live Human-Intensity Map</strong>
-                  <p>See which corridors actually have people walking and shops open right now.</p>
+              <div className="ch-radar-panel">
+                <div className="ch-radar-top">
+                  <span className="ch-radar-title-live">
+                    <i className={`ch-live-dot is-${previewMeta.tone}`} aria-hidden="true" />
+                    CORRIDOR FOOTFALL RADAR · LIVE PREVIEW
+                  </span>
+                  <span className={`is-${previewMeta.tone}`}>{previewMeta.status}</span>
                 </div>
-                <div className="ch-feature-tile">
-                  <MessageSquare size={18} />
-                  <strong>Permanent Street Threads</strong>
-                  <p>Community reports stay saved permanently — no disappearing advisories.</p>
-                </div>
-                <div className="ch-feature-tile">
-                  <Users size={18} />
-                  <strong>Companion &amp; Escort Pings</strong>
-                  <p>Find nearby commuters heading toward the same Metro or BMTC hub.</p>
-                </div>
-                <div className="ch-feature-tile">
-                  <CheckCircle2 size={18} />
-                  <strong>Safe-Arrival Check-Ins</strong>
-                  <p>Share one-tap arrival confirmations and verified corridor updates.</p>
+
+                <div className="ch-radar-stage">
+                  <div className="ch-phone-map-stage">
+                    <CommunityFootfallCanvas onPhaseChange={setPreviewStage} />
+                    <div className="ch-stage-overlay-top">
+                      <span className={`ch-stage-pill is-${previewMeta.tone}`}>
+                        <i className={`ch-live-dot is-${previewMeta.tone}`} aria-hidden="true" />
+                        {previewMeta.pillText}
+                      </span>
+                    </div>
+                    <div className={`ch-stage-strip is-${previewMeta.tone}`}>
+                      <strong>{previewMeta.stripTitle}</strong>
+                      <span>{previewMeta.stripMetric}</span>
+                    </div>
+                  </div>
+
+                  <div className={`ch-radar-readout is-${previewMeta.tone}`}>
+                    <div>
+                      <small>{previewMeta.modeLabel}</small>
+                      <strong>{previewMeta.headline}</strong>
+                      <p>{previewMeta.note}</p>
+                    </div>
+                    <div className="ch-radar-meter">
+                      <span>Intensity {previewMeta.bars}/3</span>
+                      <div className="ch-intensity-bars" aria-hidden="true">
+                        {[1, 2, 3].map((stepIdx) => (
+                          <i
+                            key={stepIdx}
+                            className={
+                              stepIdx <= previewMeta.bars
+                                ? previewMeta.tone === "quiet"
+                                  ? "quiet"
+                                  : "filled"
+                                : ""
+                            }
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
               <div className="ch-preview-feed">
-                <small>RECENT VERIFIED UPDATES</small>
-                {SEED_POSTS.slice(0, 2).map((p) => (
-                  <div key={p.id} className="ch-preview-post">
-                    <div>
-                      <strong>{p.areaName}</strong> · <span>{p.category}</span>
+                <small>
+                  <i className={`ch-live-dot is-${previewMeta.tone}`} aria-hidden="true" />
+                  LIVE COMMUNITY FIELD STREAM
+                </small>
+                {previewStage === "quiet" ? (
+                  <>
+                    <div className="ch-preview-post is-quiet ch-fade-slide" key="feed-quiet">
+                      <div className="ch-preview-post-meta">
+                        <strong>Commuter Note · Side Lane</strong>
+                        <span>Quiet / Dark Stretch</span>
+                      </div>
+                      <p>
+                        Inner lane clears out after dusk — stick to the lit main avenue one block
+                        over where late cafes stay open.
+                      </p>
                     </div>
-                    <p>{p.body}</p>
-                  </div>
-                ))}
+                    <div className="ch-preview-post" key="feed-grid">
+                      <div className="ch-preview-post-meta">
+                        <strong>Privacy-First Presence · ~120 m</strong>
+                        <span>Fuzzed grid active</span>
+                      </div>
+                      <p>
+                        Live GPS snaps automatically to a ~120 m street square so nearby commuters see
+                        crowd activity without exact addresses.
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="ch-preview-post is-active ch-fade-slide" key="feed-active">
+                      <div className="ch-preview-post-meta">
+                        <strong>Commuter Note · Main Avenue</strong>
+                        <span>Active Crowd</span>
+                      </div>
+                      <p>
+                        Pharmacies, restaurants, and transit stops are brightly lit with steady
+                        evening pedestrian movement along the corridor.
+                      </p>
+                    </div>
+                    <div className="ch-preview-post" key="feed-transit">
+                      <div className="ch-preview-post-meta">
+                        <strong>Safe Check-In · Transit Stop</strong>
+                        <span>Companion walk open</span>
+                      </div>
+                      <p>
+                        Verified riders sharing evening arrivals and open storefronts near the
+                        station exit.
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="ch-pillars-strip">
+            <div className="ch-pillar-item">
+              <Radio size={17} />
+              <div>
+                <strong>Live Intensity Map</strong>
+                <span>~120 m fuzzed presence &amp; open storefront signals</span>
+              </div>
+            </div>
+            <div className="ch-pillar-item">
+              <MessageSquare size={17} />
+              <div>
+                <strong>Permanent Corridor Threads</strong>
+                <span>AI-classified crowd, lighting &amp; transit reports</span>
+              </div>
+            </div>
+            <div className="ch-pillar-item">
+              <Users size={17} />
+              <div>
+                <strong>Companion &amp; Safe-Arrival Pings</strong>
+                <span>One-tap transit &amp; walk companion coordination</span>
+              </div>
+            </div>
+            <div className="ch-pillar-item">
+              <CheckCircle2 size={17} />
+              <div>
+                <strong>Anti-Spam 2h Cooldown</strong>
+                <span>Accurate time-boxed street condition reports</span>
               </div>
             </div>
           </div>
@@ -1156,8 +1860,8 @@ export function CommunityHub({
               onClick={() => setCommunityPopup("")}
             />
           )}
-          {/* BIG MAIN BOX: LIVE GPS STREET ACTIVITY (GPS-ONLY ON USER APPROVAL + 30-MIN INTERVALS) */}
-          <div className="ch-card ch-live-activity-hero">
+          {/* LIVE GPS STREET ACTIVITY DOCK (GPS-ONLY ON APPROVAL, 30-MIN INTERVALS) */}
+          <div className={`ch-card ch-live-activity-hero ${liveGpsActive ? "is-broadcasting" : ""}`}>
             <button
               type="button"
               className="ch-live-modal-close"
@@ -1169,27 +1873,27 @@ export function CommunityHub({
             <div className="ch-card-head">
               <div className="ch-hero-title-group">
                 <span>
-                  <LocateFixed size={18} /> Live Location Street Activity
+                  <LocateFixed size={17} /> Live Device Beacon
                 </span>
                 <small className="ch-hero-sub">
-                  Broadcasts your real device GPS (~120 m fuzzed cell, never custom) so
-                  nearby commuters see live street presence.
+                  Broadcasts real device GPS snapped to a ~120 m street cell so nearby commuters see
+                  live evening presence.
                 </small>
               </div>
               <span className={`ch-live-badge ${liveGpsActive ? "on" : ""}`}>
                 {liveGpsActive ? (
                   <>
-                    <Clock size={12} /> Live · {liveTimeText}
+                    <Clock size={12} /> Broadcasting · {liveTimeText}
                   </>
                 ) : (
-                  "GPS-only"
+                  "Standby · ~120 m cell"
                 )}
               </span>
             </div>
 
             <div className="ch-live-hero-grid ch-live-hero-grid-2">
               <label>
-                Share duration (30-min intervals)
+                Broadcast window
                 <select
                   value={liveGpsDurationMin}
                   disabled={liveGpsActive}
@@ -1204,7 +1908,7 @@ export function CommunityHub({
               </label>
 
               <label>
-                Detected live street (traffic telemetry)
+                Detected live corridor
                 <input
                   type="text"
                   readOnly
@@ -1212,7 +1916,7 @@ export function CommunityHub({
                   value={
                     liveGpsActive && liveGpsArea
                       ? liveGpsArea
-                      : "Detected automatically from live GPS on approval"
+                      : "Auto-detected from device GPS when approved"
                   }
                 />
               </label>
@@ -1225,7 +1929,7 @@ export function CommunityHub({
                   checked={liveGpsAnon}
                   onChange={(e) => setLiveGpsAnon(e.target.checked)}
                 />
-                Share anonymously
+                Broadcast anonymously
               </label>
 
               <button
@@ -1238,7 +1942,7 @@ export function CommunityHub({
                 {liveGpsLoading
                   ? "Verifying device GPS…"
                   : liveGpsActive
-                    ? `Stop Live Location (${liveTimeText})`
+                    ? `Stop Live Beacon (${liveTimeText})`
                     : `Approve & Share Live Location (${DURATION_OPTIONS.find((d) => d.mins === liveGpsDurationMin)?.label || `${liveGpsDurationMin}m`})`}
               </button>
             </div>
@@ -1246,15 +1950,15 @@ export function CommunityHub({
             {liveGpsError && <small className="ch-warn">{liveGpsError}</small>}
             {liveGpsExpiredNotice && (
               <div className="ch-expired-notice">
-                Your selected live GPS sharing window ended automatically. Approve again
-                above whenever you want to resume sharing live street activity.
+                Your live GPS sharing window ended automatically. Approve again whenever you want
+                to resume broadcasting live street presence.
               </div>
             )}
 
             {liveGpsActive && liveGpsArea && (
               <div className="ch-presence-post-box">
                 <div className="ch-presence-post-head">
-                  <strong>Post about your live GPS activity at {liveGpsArea}</strong>
+                  <strong>Publish live note from {liveGpsArea}</strong>
                   <span className="ch-timer-pill">GPS Verified · {liveTimeText}</span>
                 </div>
                 <textarea
@@ -1279,7 +1983,7 @@ export function CommunityHub({
                       )
                     }
                   >
-                    Use presence summary
+                    Auto-fill corridor note
                   </button>
                   <button
                     type="button"
@@ -1300,7 +2004,7 @@ export function CommunityHub({
                     }}
                   >
                     <Send size={13} />{" "}
-                    {presencePostSent ? "Posted to feed ✓" : "Publish to feed"}
+                    {presencePostSent ? "Published ✓" : "Publish to feed"}
                   </button>
                 </div>
               </div>
@@ -1308,7 +2012,7 @@ export function CommunityHub({
           </div>
 
           <div className="ch-main-grid">
-          {/* LEFT: UNLIMITED REPORT-SHARING STREET PULSE & INTENSITY + MAP */}
+          {/* LEFT: STREET INTENSITY RADAR & REPORT */}
           <div className="ch-left-col">
             <div className="ch-card ch-live-hero">
               <button
@@ -1320,17 +2024,55 @@ export function CommunityHub({
                 ×
               </button>
               <div className="ch-card-head">
-                <span>
-                  <Radio size={17} /> Live Street Pulse &amp; Intensity
-                </span>
+                <div className="ch-hero-title-group">
+                  <span>
+                    <Radio size={17} /> Live Street Pulse &amp; Intensity Map
+                  </span>
+                  <small className="ch-hero-sub">
+                    Click hotspots below to filter threads or pick any Bengaluru street on the map.
+                  </small>
+                </div>
                 <span className={`ch-live-badge ${reportPulseShared ? "on" : ""}`}>
-                  {reportPulseShared ? "● Reported" : "Street Pulse"}
+                  {reportPulseShared ? "Shared" : "Live Map"}
                 </span>
               </div>
-              <p className="ch-muted">
-                Share street intensity observations for any place. Crowd &amp;
-                dark-stretch posts carry a 2-hour cooldown per spot.
-              </p>
+
+              <div className="ch-map-frame">
+                <div ref={mapEl} className="ch-map-canvas" />
+                <div className="ch-map-legend">
+                  <span>
+                    <i style={{ background: theme === "light" ? "#16a34a" : "#c5f36a" }} /> High crowd
+                  </span>
+                  <span>
+                    <i style={{ background: theme === "light" ? "#0284c7" : "#38bdf8" }} /> Steady
+                  </span>
+                  <span>
+                    <i style={{ background: theme === "light" ? "#d97706" : "#f59e0b" }} /> Quiet
+                  </span>
+                </div>
+              </div>
+
+              <div className="ch-density-strip">
+                {areaDensity.length > 0 ? (
+                  areaDensity.map(([area, score]) => (
+                    <button
+                      type="button"
+                      key={area}
+                      className={`ch-density-chip ${areaFilter === area ? "is-selected" : ""}`}
+                      onClick={() => focusAreaOnMapAndFeed(area)}
+                    >
+                      <strong>{area}</strong>
+                      <small>Pulse {score}</small>
+                    </button>
+                  ))
+                ) : (
+                  <div className="ch-density-empty">
+                    Reported street hotspots will surface here in real time.
+                  </div>
+                )}
+              </div>
+
+              <div className="ch-pulse-divider" />
 
               <div className="ch-share-controls">
                 <label>
@@ -1352,7 +2094,7 @@ export function CommunityHub({
                   />
                 </label>
                 <label>
-                  Voluntary street intensity
+                  Street intensity level
                   <select
                     value={shareIntensity}
                     onChange={(e) => setShareIntensity(Number(e.target.value))}
@@ -1388,7 +2130,7 @@ export function CommunityHub({
                   aria-pressed={pickingOnMap}
                   onClick={() => setPickingOnMap((v) => !v)}
                 >
-                  <MapPin size={14} /> {pickingOnMap ? "Click map…" : "Pick on map"}
+                  <MapPin size={14} /> {pickingOnMap ? "Tap map now…" : "Pick on map"}
                 </button>
                 <label className="ch-anon-check">
                   <input
@@ -1409,38 +2151,8 @@ export function CommunityHub({
               >
                 {reportPulseShared
                   ? "Remove street intensity report"
-                  : "Share street intensity report"}
+                  : "Pin street intensity to map"}
               </button>
-
-              <div className="ch-map-frame">
-                <div ref={mapEl} className="ch-map-canvas" />
-                <div className="ch-map-legend">
-                  <span>
-                    <i style={{ background: "#c5f36a" }} /> High crowd
-                  </span>
-                  <span>
-                    <i style={{ background: "#38bdf8" }} /> Steady
-                  </span>
-                  <span>
-                    <i style={{ background: "#f59e0b" }} /> Quiet
-                  </span>
-                </div>
-              </div>
-
-              <div className="ch-density-strip">
-                {areaDensity.length > 0 ? (
-                  areaDensity.map(([area, score]) => (
-                    <div key={area}>
-                      <strong>{area}</strong>
-                      <small>Intensity {score}</small>
-                    </div>
-                  ))
-                ) : (
-                  <div style={{ gridColumn: "1 / -1", justifyContent: "center", color: "#93a8a2" }}>
-                    No live reports yet — reported areas will appear here.
-                  </div>
-                )}
-              </div>
             </div>
           </div>
 
@@ -1451,32 +2163,31 @@ export function CommunityHub({
                 <span>
                   <MessageSquare size={17} /> Post Street Update
                 </span>
-              </div>
-
-              <div className="ch-quick-pings">
-                <button
-                  type="button"
-                  onClick={() =>
-                    submitPost(
-                      null,
-                      `Reached ${newPostArea} safely — main street shops & streetlights are active.`,
-                      "Safe Check-in",
-                    )
-                  }
-                >
-                  <CheckCircle2 size={13} /> Safe-Arrival Ping
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewPostCat("Companion / Escort");
-                    setNewPostText(
-                      `Walking near ${newPostArea} toward the main bus/metro stop — happy to walk alongside nearby commuters.`,
-                    );
-                  }}
-                >
-                  <Users size={13} /> Companion Ping
-                </button>
+                <div className="ch-quick-pings">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      submitPost(
+                        null,
+                        `Reached ${newPostArea.trim() || "this route"} safely — main street shops & streetlights are active.`,
+                        "Safe Check-in",
+                      )
+                    }
+                  >
+                    <CheckCircle2 size={13} /> Safe-Arrival Ping
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewPostCat("Companion / Escort");
+                      setNewPostText(
+                        `Walking near ${newPostArea.trim() || "this route"} toward the main transit stop — happy to walk alongside nearby commuters.`,
+                      );
+                    }}
+                  >
+                    <Users size={13} /> Companion Ping
+                  </button>
+                </div>
               </div>
 
               <div className="ch-post-meta">
@@ -1498,15 +2209,20 @@ export function CommunityHub({
               </div>
 
               <textarea
-                rows={3}
+                rows={2}
                 value={newPostText}
                 onChange={(e) => setNewPostText(e.target.value)}
                 placeholder="Share route advisories, open shops, metro/bus frequency, or quiet stretches…"
               />
 
-              <button type="submit" className="primary" disabled={!newPostText.trim()}>
-                <Send size={14} /> Publish update
-              </button>
+              <div className="ch-composer-footer">
+                <small className="ch-composer-hint">
+                  Crowd &amp; dark-stretch updates enforce a 2h spot cooldown.
+                </small>
+                <button type="submit" className="primary compact" disabled={!newPostText.trim()}>
+                  <Send size={14} /> Publish update
+                </button>
+              </div>
               {cooldownError && (
                 <div className="ch-expired-notice">{cooldownError}</div>
               )}
@@ -1527,7 +2243,7 @@ export function CommunityHub({
                 value={areaFilter}
                 onChange={(e) => setAreaFilter(e.target.value)}
               >
-                <option value="All">All live locations ({posts.length})</option>
+                <option value="All">All locations ({posts.length})</option>
                 {postLocations.map(({ area, count }) => (
                   <option key={area} value={area}>
                     {area} ({count})
@@ -1543,7 +2259,7 @@ export function CommunityHub({
                   aria-pressed={areaFilter === "All"}
                   onClick={() => setAreaFilter("All")}
                 >
-                  All locations ({posts.length})
+                  All ({posts.length})
                 </button>
                 {postLocations.map(({ area, count }) => (
                   <button
@@ -1552,7 +2268,7 @@ export function CommunityHub({
                     aria-pressed={areaFilter === area}
                     onClick={() => setAreaFilter((curr) => (curr === area ? "All" : area))}
                   >
-                    {area} ({count})
+                    {area} · {count}
                   </button>
                 ))}
               </div>
@@ -1580,20 +2296,28 @@ export function CommunityHub({
                 filteredPosts.map((p) => {
                   const isMine =
                     p.userId === user.id || p.authorName === displayName;
+                  const initials = String(p.authorName || "W")
+                    .split(" ")
+                    .map((s) => s[0])
+                    .join("")
+                    .slice(0, 2)
+                    .toUpperCase();
+                  const timeStr = DateTime.fromMillis(p.createdAt)
+                    .setZone("Asia/Kolkata")
+                    .toFormat("d LLL, h:mm a");
                   return (
                     <article className="ch-post-card" key={p.id}>
                       <div className="ch-post-head">
-                        <div>
-                          <strong>{p.authorName}</strong>
-                          {p.authorGender && (
-                            <span className="ch-gender-tag">{p.authorGender}</span>
-                          )}
-                          <small>
-                            {p.areaName} ·{" "}
-                            {DateTime.fromMillis(p.createdAt)
-                              .setZone("Asia/Kolkata")
-                              .toFormat("d LLL, h:mm a")}
-                          </small>
+                        <div className="ch-post-author-row">
+                          <span className="ch-author-monogram" aria-hidden="true">
+                            {initials}
+                          </span>
+                          <div>
+                            <strong>{p.authorName}</strong>
+                            <small>
+                              {[p.authorGender, p.areaName, timeStr].filter(Boolean).join(" · ")}
+                            </small>
+                          </div>
                         </div>
                         <span
                           className="ch-cat-badge"
@@ -1609,7 +2333,7 @@ export function CommunityHub({
                           className={likedIds[p.id] ? "liked" : ""}
                           onClick={() => toggleHelpful(p.id)}
                         >
-                          <ThumbsUp size={13} /> Helpful ({p.helpfulCount})
+                          <ThumbsUp size={13} /> Helpful · {p.helpfulCount}
                         </button>
                         {isMine && (
                           <button
@@ -1618,7 +2342,7 @@ export function CommunityHub({
                             onClick={() => deletePost(p)}
                             title="Delete your post"
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={13} /> Remove
                           </button>
                         )}
                       </div>
@@ -1627,7 +2351,7 @@ export function CommunityHub({
                         <div className="ch-replies">
                           {p.replies.map((rep, idx) => (
                             <div key={idx}>
-                              <strong>{rep.author}:</strong> {rep.text}
+                              <strong>{rep.author}</strong> · {rep.text}
                             </div>
                           ))}
                         </div>
@@ -1636,7 +2360,7 @@ export function CommunityHub({
                       <div className="ch-reply-box">
                         <input
                           type="text"
-                          placeholder="Reply to thread…"
+                          placeholder="Add a street reply…"
                           value={replyDrafts[p.id] || ""}
                           onChange={(e) =>
                             setReplyDrafts((curr) => ({ ...curr, [p.id]: e.target.value }))

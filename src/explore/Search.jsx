@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { MapPin, X } from "lucide-react";
+import { CheckCircle2, MapPin, X } from "lucide-react";
 import { resolveSearchItem, search } from "./api";
 
 function formatDistTag(m) {
@@ -15,6 +15,7 @@ export default function Search({
   popular = [],
   onChoosePopular,
   hideLabel = false,
+  variant = "standard",
   placeholder = "Street, landmark or address",
 }) {
   const id = useId(),
@@ -73,14 +74,27 @@ export default function Search({
   }
   return (
     <div
-      className="place-input"
+      className={`place-input ${variant === "track" ? "track-variant" : ""}`}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) toggle(false);
       }}
     >
-      <label htmlFor={id} className={hideLabel ? "sr-only" : undefined}>
-        {label}
-        {value.coords && <small> · Selected</small>}
+      <label
+        htmlFor={id}
+        className={hideLabel ? "sr-only" : variant === "track" ? "track-field-label" : undefined}
+      >
+        <span>{label}</span>
+        {value.coords && (
+          <small className="selected-pin-badge">
+            {variant === "track" ? (
+              <>
+                <CheckCircle2 size={11} aria-hidden="true" /> Pinned
+              </>
+            ) : (
+              " · Selected"
+            )}
+          </small>
+        )}
       </label>
       <div className="addressbox">
         <input

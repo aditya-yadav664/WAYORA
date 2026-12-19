@@ -1732,3 +1732,46 @@ test("Phase 6: Co-Ride short-lived invite hash, QR matrix & strict peer destinat
   assert.equal(matrix[0].length, matrix.length);
   assert.equal(matrix[0][0], true);
 });
+
+test("Android battery status bridge, battery saver threshold, and Guardian Drive folder link propagation", async () => {
+  const { readDeviceBatteryStatus, shouldUseBatterySaver } = await import("../src/explore/batteryStatus.js");
+  const { buildLiveTrackUrl } = await import("../src/explore/liveTracking.js");
+
+  const origWindow = globalThis.window;
+  globalThis.window = {
+    location: { origin: "https://wayora.ai.studio" },
+    WayoraNative: {
+      getBatteryStatus: () => JSON.stringify({ level: 18, charging: false, powerSaveMode: false }),
+    },
+  };
+  try {
+    const lowStatus = await readDeviceBatteryStatus();
+    assert.equal(lowStatus.level, 18);
+    assert.equal(lowStatus.charging, false);
+    assert.equal(lowStatus.isLow, true);
+    assert.equal(lowStatus.source, "android");
+    assert.equal(shouldUseBatterySaver(lowStatus), true);
+
+    assert.equal(shouldUseBatterySaver({ level: 18, charging: true, powerSaveMode: false }), false);
+    assert.equal(shouldUseBatterySaver({ level: 75, charging: false, powerSaveMode: true }), true);
+
+    const guardianUrl = buildLiveTrackUrl({
+      sessionId: "ws-drive-test",
+      travelerName: "Ananya",
+      driveFolderLink: "https://drive.google.com/drive/folders/abc123",
+    });
+    const parsed = new URL(guardianUrl);
+    assert.equal(parsed.searchParams.get("drive"), "https://drive.google.com/drive/folders/abc123");
+
+    const { WAYORA_TOOL_DECLARATIONS, GeminiLiveSession } = await import("../src/explore/geminiLive.js");
+    const toolNames = WAYORA_TOOL_DECLARATIONS.map((t) => t.name);
+    assert.ok(toolNames.includes("get_acoustic_intelligence"));
+    assert.ok(toolNames.includes("get_sos_drive_recordings"));
+
+    const deadSession = new GeminiLiveSession({ apiKey: "test-key" });
+    assert.equal(deadSession.sendText("hello"), false);
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  }
+});

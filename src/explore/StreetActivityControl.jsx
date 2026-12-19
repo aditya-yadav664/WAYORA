@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Activity } from "lucide-react";
+import { Activity, Clock, MapPin, Radio, Users, X } from "lucide-react";
 import { supabase } from "../supabase";
 import { activePulse } from "./streetActivity";
 export const pulseLabels = [
@@ -93,6 +93,20 @@ export function usePulse(enabled, sections) {
   }, [data.rows]);
   return data;
 }
+
+const TYPICAL_STOPS = [
+  { key: "quiet", label: "Quiet", sub: "No open shops" },
+  { key: "low", label: "Low", sub: "Sparse places" },
+  { key: "moderate", label: "Moderate", sub: "Steady activity" },
+  { key: "high", label: "High", sub: "Busy stretch" },
+];
+
+const LIVE_STOPS = [
+  { key: "few", label: "Few", value: "1", desc: "Quiet / few people" },
+  { key: "some", label: "Some", value: "2", desc: "Moderate footfall" },
+  { key: "busy", label: "Busy", value: "3", desc: "Crowded / active" },
+];
+
 export function StreetActivity({
   mode,
   setMode,
@@ -155,34 +169,57 @@ export function StreetActivity({
       work(false);
     }
   }
+
+  const shortMode =
+    mode === "off" ? "Off" : mode === "live" ? "Live Pulse" : "Typical";
+
   return (
-    <section ref={rootRef} className="street-activity" data-open={panel}>
+    <section ref={rootRef} className="street-activity" data-open={panel} data-mode={mode}>
       <button
         type="button"
         className="street-toggle"
         aria-expanded={panel}
         onClick={() => setPanel((v) => !v)}
       >
-        <Activity size={15} />
+        <Activity size={14} aria-hidden="true" />
         <span>Street Activity</span>
-        <small>
-          {mode === "off"
-            ? "Off"
-            : mode === "live"
-              ? "Live Pulse"
-              : "Typical Activity"}
-        </small>
+        <small className="street-toggle-state">{shortMode}</small>
       </button>
+
       {panel && (
-        <div className="street-controls">
-          <div role="group" aria-label="Street activity mode">
+        <div
+          className="street-controls"
+          role="dialog"
+          aria-label="Street activity overlay settings"
+        >
+          <div className="map-popover-head">
+            <div>
+              <strong>Street Activity</strong>
+              <small>Corridor crowd &amp; business intensity overlay</small>
+            </div>
+            <button
+              type="button"
+              className="map-popover-close"
+              aria-label="Close street activity panel"
+              onClick={() => setPanel(false)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          <div
+            className="map-seg-tabs"
+            role="group"
+            aria-label="Street activity mode"
+          >
             {[
               ["off", "Off"],
               ["live", "Live Pulse"],
-              ["typical", "Typical Activity"],
+              ["typical", "Typical"],
             ].map(([key, label]) => (
               <button
                 key={key}
+                type="button"
                 aria-pressed={mode === key}
                 onClick={() => setMode(key)}
               >
@@ -190,92 +227,200 @@ export function StreetActivity({
               </button>
             ))}
           </div>
-          {mode !== "off" &&
-            (!hasRoute ? (
-              <p>Plan a route to see its street activity.</p>
-            ) : mode === "typical" ? (
-              <>
-                <strong>Typical Nearby Business Activity</strong>
-                <p>
+
+          {mode === "off" && (
+            <div className="street-panel-body">
+              <p className="street-panel-desc">
+                Shade planned routes by expected shop openings or recent
+                community footfall reports.
+              </p>
+              <div className="street-quick-picks">
+                <button type="button" onClick={() => setMode("typical")}>
+                  <Clock size={13} aria-hidden="true" />
+                  <div>
+                    <strong>Typical Activity</strong>
+                    <span>Opening hours at passing time</span>
+                  </div>
+                </button>
+                <button type="button" onClick={() => setMode("live")}>
+                  <Radio size={13} aria-hidden="true" />
+                  <div>
+                    <strong>Live Street Pulse</strong>
+                    <span>Recent 30m community footfall</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mode === "typical" && (
+            <div className="street-panel-body">
+              {!hasRoute ? (
+                <div className="street-empty-notice">
+                  <MapPin size={14} aria-hidden="true" />
+                  <span>
+                    Plan a route to shade each stretch by nearby opening hours in
+                    IST.
+                  </span>
+                </div>
+              ) : (
+                <p className="street-panel-desc">
                   Google Maps + OpenStreetMap · evaluated at your estimated
                   passing time in IST.
                 </p>
-                <p style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "12px" }}>
-                  <span style={{ color: "#39e75f" }}>● High</span>
-                  <span style={{ color: "#38bdf8" }}>● Moderate</span>
-                  <span style={{ color: "#f59e0b" }}>● Low</span>
-                  <span style={{ color: "#ef4444" }}>● Quiet</span>
-                </p>
-              </>
-            ) : (
-              <>
-                <strong>Community Street Pulse</strong>
-                <p>
-                  {pulse.state === "unavailable"
-                    ? "Community aggregates are unavailable."
-                    : pulse.state === "loading"
-                      ? "Loading recent reports…"
-                      : last
-                        ? "Last update " + new Date(last).toLocaleTimeString()
-                        : "Not enough recent reports"}
-                </p>
-                <p>
-                  Teal to cyan shows low, moderate and high reported activity.
-                  Freshness window up to 30 minutes. Reports are voluntary and
-                  published as aggregates.
-                </p>
-                <button
-                  className="secondary"
-                  onClick={() => {
-                    if (!user) {
-                      login();
-                      return;
-                    }
-                    agree(true);
-                  }}
-                >
-                  Share activity on this street
-                </button>
-                {consent && (
-                  <>
-                    <p>
-                      {section
-                        ? "Section selected near " +
-                          Math.round(section.start * 100) +
-                          "% of the route."
-                        : ""}
-                    </p>
-                    <p>
-                      Select a route section on the map. Sharing sends its
-                      approximate section and your activity choice. Your GPS
-                      position stays on this device for this action.
-                    </p>
-                    <label>
-                      What did you observe?
-                      <select
-                        value={value}
-                        onChange={(e) => setValue(e.target.value)}
-                      >
-                        <option value="1">Few people around</option>
-                        <option value="2">Some activity</option>
-                        <option value="3">Lots of activity</option>
-                      </select>
-                    </label>
+              )}
+
+              <div className="street-scale-block">
+                <div className="street-scale-label">
+                  <span>Activity Intensity Scale</span>
+                  <small>Quiet → Busy</small>
+                </div>
+                <div className="street-ramp-grid typical">
+                  {TYPICAL_STOPS.map((stop) => (
+                    <div key={stop.key} className="street-ramp-step">
+                      <span className={`street-ramp-bar ${stop.key}`} />
+                      <strong>{stop.label}</strong>
+                      <small>{stop.sub}</small>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === "live" && (
+            <div className="street-panel-body">
+              {!hasRoute ? (
+                <div className="street-empty-notice">
+                  <Users size={14} aria-hidden="true" />
+                  <span>
+                    Plan a route to view live 30-minute street pulse or share an
+                    observation.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="street-meta-strip">
+                    <div>
+                      <small>Window</small>
+                      <strong>30m rolling aggregate</strong>
+                    </div>
+                    <div>
+                      <small>Status</small>
+                      <strong>
+                        {pulse.state === "unavailable"
+                          ? "Unavailable"
+                          : pulse.state === "loading"
+                            ? "Updating…"
+                            : last
+                              ? new Date(last).toLocaleTimeString([], {
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })
+                              : "Quiet / awaiting"}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="street-scale-block">
+                    <div className="street-scale-label">
+                      <span>Community Pulse Scale</span>
+                      <small>Voluntary &amp; anonymous</small>
+                    </div>
+                    <div className="street-ramp-grid live">
+                      {LIVE_STOPS.map((stop) => (
+                        <div key={stop.key} className="street-ramp-step">
+                          <span className={`street-ramp-bar ${stop.key}`} />
+                          <strong>{stop.label}</strong>
+                          <small>{stop.desc}</small>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {!consent ? (
                     <button
-                      disabled={!section || busy}
-                      className="primary"
-                      onClick={submit}
+                      type="button"
+                      className="street-share-cta"
+                      onClick={() => {
+                        if (!user) {
+                          login();
+                          return;
+                        }
+                        agree(true);
+                      }}
                     >
-                      Confirm and share
+                      <Users size={14} aria-hidden="true" />
+                      <span>Share activity on this street</span>
                     </button>
-                    <button onClick={() => agree(false)}>Cancel</button>
-                  </>
-                )}
-                <p role="status">{message}</p>
-              </>
-            ))}
+                  ) : (
+                    <div className="street-contribute-box">
+                      <div className="street-contribute-head">
+                        <strong>Share Street Observation</strong>
+                        <span>
+                          {section
+                            ? `Near ${Math.round(section.start * 100)}% of route`
+                            : "Tap any route stretch on map"}
+                        </span>
+                      </div>
+
+                      <div
+                        className="street-level-picker"
+                        role="radiogroup"
+                        aria-label="What did you observe?"
+                      >
+                        {LIVE_STOPS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={value === opt.value}
+                            className={value === opt.value ? "selected" : ""}
+                            onClick={() => setValue(opt.value)}
+                          >
+                            <strong>{opt.label}</strong>
+                            <span>{opt.desc}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <p className="street-privacy-note">
+                        Shares only the approximate corridor section. Your GPS
+                        coordinates remain on device.
+                      </p>
+
+                      <div className="street-contribute-actions">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={!section || busy}
+                          onClick={submit}
+                        >
+                          {busy ? "Sharing…" : "Confirm & Share"}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => agree(false)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {message && (
+                    <p role="status" className="street-status-msg">
+                      {message}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
   );
 }
+

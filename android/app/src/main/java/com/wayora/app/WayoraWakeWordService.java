@@ -76,11 +76,11 @@ public class WayoraWakeWordService extends Service {
     private static final String PREF_GEMINI_KEY = "wake_gemini_key";
 
     private static final int SAMPLE_RATE = 16000;
-    private static final int FRAME_SAMPLES = 1600; // 100 ms standby block (~60% fewer CPU wakeups)
-    private static final int PRE_ROLL_FRAMES = 4; // 400 ms pre-roll
-    private static final int MAX_CAPTURE_FRAMES = 23; // ~2.3 s max spoken clip
-    private static final int MIN_VOICED_FRAMES = 2; // >= 200 ms speech
-    private static final int SILENCE_END_FRAMES = 4; // ~400 ms trailing pause
+    private static final int FRAME_SAMPLES = 3200; // 200 ms standby block (halves CPU wakeups vs 100 ms)
+    private static final int PRE_ROLL_FRAMES = 3; // 600 ms pre-roll
+    private static final int MAX_CAPTURE_FRAMES = 12; // ~2.4 s max spoken clip
+    private static final int MIN_VOICED_FRAMES = 1; // >= 200 ms speech
+    private static final int SILENCE_END_FRAMES = 2; // ~400 ms trailing pause
 
     private static final String[] WAKE_PHRASES = new String[] {
             "hey wavyora", "hey wayoraa", "hey wayora", "hey wavyy", "hey wavy",

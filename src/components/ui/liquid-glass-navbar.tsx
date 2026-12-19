@@ -194,6 +194,10 @@ function makeState() {
 }
 
 function initGL(canvas: HTMLCanvasElement) {
+  // Skip creating a second WebGL context on mobile / Android WebView (MapLibre already uses WebGL)
+  if (typeof window !== "undefined" && (window.innerWidth < 1024 || (window as { WayoraNative?: unknown }).WayoraNative)) {
+    return null
+  }
   const gl = canvas.getContext("webgl", { premultipliedAlpha: true, alpha: true, antialias: false }) as WebGLRenderingContext | null
   if (!gl) return null
   const sh = (type: number, src: string) => {
@@ -224,6 +228,8 @@ function initGL(canvas: HTMLCanvasElement) {
 
 function supportsRefraction() {
   if (typeof window === "undefined" || typeof CSS === "undefined") return false
+  // Disable expensive SVG feDisplacementMap refraction on mobile / Android WebView to prevent GPU heat & lag
+  if (window.innerWidth < 1024 || (window as { WayoraNative?: unknown }).WayoraNative) return false
   const ua = navigator.userAgent
   return /Chrome\/|Chromium\/|Edg\//.test(ua) && !/Firefox\//.test(ua) && !!(CSS as { supports?: (a: string, b: string) => boolean }).supports?.("backdrop-filter", "url(#a)")
 }

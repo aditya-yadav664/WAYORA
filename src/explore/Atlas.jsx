@@ -15,10 +15,26 @@ import { fetchGoogleTransitDepartures } from "./googleTraffic";
 import { fetchOpenMeteoSegmentWeather } from "./environmentalHazards";
 import { mergeCatalogPlaces } from "./supabaseCatalog";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { CloudRain, CloudSun, Layers, LocateFixed, Wind, X } from "lucide-react";
+import {
+  Camera,
+  CloudRain,
+  CloudSun,
+  Crosshair,
+  Layers,
+  LocateFixed,
+  MapPin,
+  Maximize2,
+  Navigation,
+  Route,
+  ShieldAlert,
+  Volume2,
+  Wind,
+  X,
+} from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { mapStyle } from "./style";
+import { useWayoraTheme } from "../theme";
 
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
@@ -29,8 +45,8 @@ function fit(map, r, isMobile = false, bottomPadding = 180) {
   for (const p of r.line.coordinates) b.extend(p);
   map.fitBounds(b, {
     padding: isMobile
-      ? { top: 84, right: 30, bottom: Math.max(70, bottomPadding), left: 30 }
-      : { top: 72, right: 68, bottom: 72, left: 410 },
+      ? { top: 148, right: 30, bottom: Math.max(70, bottomPadding), left: 30 }
+      : { top: 112, right: 68, bottom: 72, left: 410 },
     maxZoom: 16,
     duration: 350,
   });
@@ -89,6 +105,7 @@ export default function Atlas({
   onToggleIntelPanel,
   showAcousticPanel = false,
   onToggleAcousticPanel,
+  onSos,
 }) {
   const el = useRef(null),
     mapRef = useRef(null),
@@ -104,11 +121,32 @@ export default function Atlas({
   const poiScope = controlledPoiScope ?? internalPoiScope;
   const setPoiScope = onChangePoiScope ?? setInternalPoiScope;
   const [mapPlaces, setMapPlaces] = useState([]);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [layersTab, setLayersTab] = useState("layers");
+  const layersRef = useRef(null);
   const [weatherCardOpen, setWeatherCardOpen] = useState(false);
   const [mapWeather, setMapWeather] = useState(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState("");
   const pulse = usePulse(activityMode === "live", sections);
+
+  useEffect(() => {
+    if (!layersOpen) return;
+    const onDocDown = (e) => {
+      if (layersRef.current && !layersRef.current.contains(e.target)) {
+        setLayersOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setLayersOpen(false);
+    };
+    document.addEventListener("pointerdown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [layersOpen]);
   latest.current = {
     onPlace,
     choose,
@@ -129,6 +167,8 @@ export default function Atlas({
   };
   const popup = useRef(null),
     livePopup = useRef(null);
+  const [theme] = useWayoraTheme();
+  const isLightTheme = theme === "light";
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0),
@@ -141,13 +181,19 @@ export default function Atlas({
     fail("");
     (async () => {
       try {
-        const style = await mapStyle(abort.signal);
+        const style = await mapStyle(abort.signal, theme);
         if (abort.signal.aborted) return;
         map = new maplibregl.Map({
           container: el.current,
           style,
           center: [77.595, 12.974],
           zoom: 13,
+          pixelRatio: Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2),
+          fadeDuration: 120,
+          maxTileCacheSize: isMobile ? 48 : 96,
+          refreshExpiredTiles: false,
+          collectResourceTiming: false,
+          preserveDrawingBuffer: false,
           maxBounds: [
             [67.5, 6.0],
             [98.0, 37.5],
@@ -308,10 +354,10 @@ export default function Atlas({
             },
           });
           for (const [id, source, color, width, opacity] of [
-            ["alternate", "other", "#ed938a", 5, 0.8],
-            ["nav-completed-line", "nav-completed", "#64748b", 6, 0.55],
-            ["casing", "chosen", "#20352a", 11, 0.95],
-            ["active", "chosen", "#c5f36a", 5, 1],
+            ["alternate", "other", isLightTheme ? "#e11d48" : "#ed938a", 4.5, isLightTheme ? 0.72 : 0.8],
+            ["nav-completed-line", "nav-completed", isLightTheme ? "#94a3b8" : "#64748b", 6, 0.55],
+            ["casing", "chosen", isLightTheme ? "#ffffff" : "#20352a", 11, 0.96],
+            ["active", "chosen", isLightTheme ? "#16a34a" : "#c5f36a", 5.5, 1],
           ])
             map.addLayer({
               id,
@@ -1173,7 +1219,7 @@ export default function Atlas({
           let viewTimer;
           map.on("moveend", () => {
             clearTimeout(viewTimer);
-            viewTimer = setTimeout(syncView, 140);
+            viewTimer = setTimeout(syncView, isMobile ? 320 : 180);
           });
         });
       } catch (e) {
@@ -1189,7 +1235,7 @@ export default function Atlas({
       map?.remove();
       mapRef.current = null;
     };
-  }, [attempt]);
+  }, [attempt, theme]);
   useEffect(() => {
     if (ready)
       mapRef.current?.getSource("community")?.setData(
@@ -1233,6 +1279,7 @@ export default function Atlas({
     };
   }, [ready, routeWeather, mapWeather]);
   const toggleWeatherCard = async () => {
+    setLayersOpen(false);
     if (weatherCardOpen) {
       setWeatherCardOpen(false);
       return;
@@ -1832,7 +1879,7 @@ export default function Atlas({
     loadViewport();
     const onMove = () => {
       clearTimeout(timer);
-      timer = setTimeout(loadViewport, 400);
+      timer = setTimeout(loadViewport, isMobile ? 650 : 400);
     };
     m.on("moveend", onMove);
     return () => {
@@ -2017,7 +2064,7 @@ export default function Atlas({
           </span>
         </div>
       )}
-      {!navActive && !isMobile && (
+      {!navActive && (
         <div className="atlas-topbar">
           <div className="atlas-topbar-group right">
             <StreetActivity
@@ -2030,195 +2077,470 @@ export default function Atlas({
               login={login}
             />
 
-            <details className="map-filters">
-              <summary>
-                <Layers size={13} aria-hidden="true" />
-                <span>Map layers &amp; legend</span>
-              </summary>
-              <div className="map-filters-menu">
-                <div className="map-menu-section">
-                  <span className="map-menu-heading">Pin visibility</span>
-                  <div
-                    className="poi-scope-bar compact"
-                    role="group"
-                    aria-label="Map elements visibility"
-                  >
-                    {[
-                      ["all", "All on map"],
-                      ["route", `Route · ${corridorWidth} m`],
-                      ["none", "Hide all"],
-                    ].map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={poiScope === value}
-                        onClick={() => setPoiScope(value)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <div ref={layersRef} className="map-filters" data-open={layersOpen}>
+              <button
+                type="button"
+                className="map-filters-trigger"
+                aria-expanded={layersOpen}
+                onClick={() => {
+                  setWeatherCardOpen(false);
+                  setLayersOpen((v) => !v);
+                }}
+              >
+                <Layers size={14} aria-hidden="true" />
+                <span>Layers &amp; Legend</span>
+                {(filters.length < placeGroups.length ||
+                  showIntelPanel ||
+                  showTraffic ||
+                  intelligenceOverlay?.acousticActive) && (
+                  <small className="map-filters-badge">
+                    {filters.length}/{placeGroups.length}
+                  </small>
+                )}
+              </button>
 
-                <div className="map-menu-section">
-                  <span className="map-menu-heading">Live overlays &amp; tools</span>
-                  <div className="map-menu-tool-grid">
-                    {onToggleIntelPanel && (
-                      <button
-                        type="button"
-                        className={`map-menu-tool-btn ${showIntelPanel ? "active" : ""}`}
-                        aria-pressed={showIntelPanel}
-                        onClick={onToggleIntelPanel}
-                      >
-                        Intel layers
-                      </button>
-                    )}
-                    {onToggleAcousticPanel && (
-                      <button
-                        type="button"
-                        className={`map-menu-tool-btn ${showAcousticPanel || intelligenceOverlay?.acousticActive ? "active" : ""}`}
-                        aria-pressed={Boolean(showAcousticPanel || intelligenceOverlay?.acousticActive)}
-                        onClick={onToggleAcousticPanel}
-                      >
-                        Acoustic{intelligenceOverlay?.acousticActive ? " · On" : ""}
-                      </button>
-                    )}
-                    {onToggleTraffic && (
-                      <button
-                        type="button"
-                        className={`map-menu-tool-btn ${showTraffic ? "active" : ""} ${trafficError ? "warn" : ""}`}
-                        aria-pressed={showTraffic}
-                        disabled={!r}
-                        onClick={onToggleTraffic}
-                      >
-                        {trafficLoading
-                          ? "Traffic…"
-                          : showTraffic && trafficError
-                            ? /100\/day|quota/i.test(trafficError)
-                              ? "Traffic Quota"
-                              : "Unavailable"
-                            : showTraffic && trafficData
-                              ? `Traffic +${trafficData.delayMin}m`
-                              : "Live traffic"}
-                      </button>
-                    )}
-                    {onOpenCctv && (
-                      <button
-                        type="button"
-                        className="map-menu-tool-btn"
-                        disabled={!ready || !r}
-                        onClick={onOpenCctv}
-                      >
-                        CCTV spots
-                      </button>
-                    )}
+              {layersOpen && (
+                <div
+                  className="map-filters-menu"
+                  role="dialog"
+                  aria-label="Map layers, tools and legend"
+                >
+                  <div className="map-popover-head">
+                    <div>
+                      <strong>Map Layers &amp; Legend</strong>
+                      <small>Places, activity, actions &amp; route key</small>
+                    </div>
                     <button
                       type="button"
-                      className="map-menu-tool-btn"
-                      disabled={!ready || !r}
-                      onClick={() => fit(mapRef.current, r)}
+                      className="map-popover-close"
+                      aria-label="Close map layers menu"
+                      onClick={() => setLayersOpen(false)}
                     >
-                      Fit route
+                      <X size={14} />
                     </button>
-                    <button
-                      type="button"
-                      className="map-menu-tool-btn"
-                      disabled={!ready || !origin}
-                      onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
-                    >
-                      Center start
-                    </button>
-                    <button
-                      type="button"
-                      className="map-menu-tool-btn"
-                      disabled={!ready}
-                      onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
-                    >
-                      Use map centre
-                    </button>
-                    {onTogglePickVia && (
-                      <button
-                        type="button"
-                        className={`map-menu-tool-btn ${pickingVia ? "active" : ""}`}
-                        disabled={!ready || !r}
-                        aria-pressed={pickingVia}
-                        onClick={onTogglePickVia}
-                      >
-                        {pickingVia ? "Cancel road pick" : "Prefer road"}
-                      </button>
-                    )}
-                    {customVias.length > 0 && onClearVias && (
-                      <button
-                        type="button"
-                        className="map-menu-tool-btn"
-                        disabled={!ready}
-                        onClick={onClearVias}
-                      >
-                        Clear via ({customVias.length})
-                      </button>
-                    )}
                   </div>
-                </div>
 
-                <div className="map-menu-section">
-                  <div className="map-menu-row-head">
-                    <span className="map-menu-heading">Place categories</span>
+                  <div className="map-seg-tabs cols-4" role="tablist" aria-label="Layers menu sections">
                     <button
                       type="button"
-                      className="map-menu-link-btn"
-                      onClick={() => filter(placeGroups.map((g) => g[0]))}
+                      role="tab"
+                      aria-selected={layersTab === "layers"}
+                      onClick={() => setLayersTab("layers")}
                     >
-                      All places · {legendPlaces.length}
+                      Layers
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={layersTab === "activity"}
+                      onClick={() => setLayersTab("activity")}
+                    >
+                      Activity
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={layersTab === "actions"}
+                      onClick={() => setLayersTab("actions")}
+                    >
+                      Actions
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={layersTab === "legend"}
+                      onClick={() => setLayersTab("legend")}
+                    >
+                      Legend
                     </button>
                   </div>
-                  <div className="map-menu-cat-grid">
-                    {placeGroups.map(([id, label, color, icon]) => (
-                      <label key={id}>
-                        <input
-                          type="checkbox"
-                          checked={filters.includes(id)}
-                          onChange={() =>
-                            filter(
-                              filters.includes(id)
-                                ? filters.filter((k) => k !== id)
-                                : [...filters, id],
-                            )
-                          }
-                        />
-                        <span style={{ color }}>{icon}</span>
-                        <span className="cat-name">{label}</span>
-                        <small>{legendPlaces.filter((p) => p.displayGroup === id).length}</small>
-                      </label>
-                    ))}
-                  </div>
-                  <label className="map-menu-community-check">
-                    <input
-                      type="checkbox"
-                      checked={community.visible}
-                      onChange={(e) => community.toggle(e.target.checked)}
-                    />
-                    <span>Community reports · {community.reports.length}</span>
-                  </label>
-                </div>
 
-                <div className="map-legend-inline" aria-label="Route legend">
-                  {r?.transitSegments?.length > 0 ? (
-                    <>
-                      <span><i className="dotted" /> Walk</span>
-                      <span><i style={{ background: "#c5f36a" }} /> Bus</span>
-                      {r.transitSegments.some((s) => s.kind === "metro") && (
-                        <span><i style={{ background: "#c084fc" }} /> Metro</span>
-                      )}
-                    </>
-                  ) : (
-                    <span><i style={{ background: "#c5f36a" }} /> Chosen route</span>
+                  {layersTab === "layers" && (
+                    <div className="map-menu-tab-body">
+                      <div className="map-menu-section">
+                        <div className="map-menu-row-head">
+                          <span className="map-menu-heading">Place visibility</span>
+                          <small className="map-menu-count">{legendPlaces.length} visible</small>
+                        </div>
+                        <div
+                          className="poi-scope-bar compact"
+                          role="group"
+                          aria-label="Map elements visibility"
+                        >
+                          {[
+                            ["all", "All on map"],
+                            ["route", `Route · ${corridorWidth} m`],
+                            ["none", "Hide all"],
+                          ].map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              aria-pressed={poiScope === value}
+                              onClick={() => setPoiScope(value)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="map-menu-section">
+                        <div className="map-menu-row-head">
+                          <span className="map-menu-heading">Place categories</span>
+                          <div className="map-menu-bulk-actions">
+                            <button
+                              type="button"
+                              className="map-menu-link-btn"
+                              onClick={() => filter(placeGroups.map((g) => g[0]))}
+                            >
+                              All
+                            </button>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              className="map-menu-link-btn"
+                              onClick={() => filter([])}
+                            >
+                              None
+                            </button>
+                          </div>
+                        </div>
+                        <div className="map-menu-cat-grid">
+                          {placeGroups.map(([id, label, color, icon]) => {
+                            const count = legendPlaces.filter((p) => p.displayGroup === id).length;
+                            const checked = filters.includes(id);
+                            return (
+                              <label
+                                key={id}
+                                className={`map-cat-row ${checked ? "checked" : ""}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    filter(
+                                      checked
+                                        ? filters.filter((k) => k !== id)
+                                        : [...filters, id],
+                                    )
+                                  }
+                                />
+                                <span
+                                  className="map-cat-swatch"
+                                  style={{ backgroundColor: color }}
+                                  aria-hidden="true"
+                                />
+                                <span className="map-cat-glyph" aria-hidden="true">{icon}</span>
+                                <span className="cat-name">{label}</span>
+                                <small>{count}</small>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="map-menu-section compact-last">
+                        <label className={`map-cat-row community-full ${community.visible ? "checked" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={community.visible}
+                            onChange={(e) => community.toggle(e.target.checked)}
+                          />
+                          <ShieldAlert size={13} aria-hidden="true" className="map-community-ico" />
+                          <span className="cat-name">Community street reports</span>
+                          <small>{community.reports.length}</small>
+                        </label>
+                      </div>
+                    </div>
                   )}
-                  {alternatives && routes.length > 1 && (
-                    <span><i style={{ background: "#ed938a" }} /> Alt route</span>
+
+                  {layersTab === "activity" && (
+                    <div className="map-menu-tab-body">
+                      <div className="map-menu-section">
+                        <span className="map-menu-heading">Street Activity Shading</span>
+                        <div
+                          className="poi-scope-bar compact"
+                          role="group"
+                          aria-label="Street activity overlay mode"
+                        >
+                          {[
+                            ["off", "Off"],
+                            ["live", "Live Pulse"],
+                            ["typical", "Typical"],
+                          ].map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              aria-pressed={activityMode === value}
+                              onClick={() => setActivityMode(value)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="map-menu-section compact-last">
+                        <span className="map-menu-heading">Live Intelligence Signals</span>
+                        <div className="map-overlay-list">
+                          {onToggleIntelPanel && (
+                            <button
+                              type="button"
+                              className={`map-overlay-row ${showIntelPanel ? "active" : ""}`}
+                              aria-pressed={showIntelPanel}
+                              onClick={onToggleIntelPanel}
+                            >
+                              <ShieldAlert size={14} aria-hidden="true" />
+                              <div>
+                                <strong>Hazard &amp; Flood Intel</strong>
+                                <span>Hazards, flood screening &amp; anomalies</span>
+                              </div>
+                              <small>{showIntelPanel ? "Open" : "Off"}</small>
+                            </button>
+                          )}
+                          {onToggleAcousticPanel && (
+                            <button
+                              type="button"
+                              className={`map-overlay-row ${showAcousticPanel || intelligenceOverlay?.acousticActive ? "active" : ""}`}
+                              aria-pressed={Boolean(showAcousticPanel || intelligenceOverlay?.acousticActive)}
+                              onClick={onToggleAcousticPanel}
+                            >
+                              <Volume2 size={14} aria-hidden="true" />
+                              <div>
+                                <strong>Acoustic Soundscape</strong>
+                                <span>Traffic noise &amp; calm corridor profile</span>
+                              </div>
+                              <small>{intelligenceOverlay?.acousticActive ? "Active" : showAcousticPanel ? "Open" : "Off"}</small>
+                            </button>
+                          )}
+                          {onToggleTraffic && (
+                            <button
+                              type="button"
+                              className={`map-overlay-row ${showTraffic ? "active" : ""} ${trafficError ? "warn" : ""}`}
+                              aria-pressed={showTraffic}
+                              disabled={!r}
+                              onClick={onToggleTraffic}
+                            >
+                              <Navigation size={14} aria-hidden="true" />
+                              <div>
+                                <strong>Live Route Traffic</strong>
+                                <span>{!r ? "Plan a route first" : "Real-time congestion coloring"}</span>
+                              </div>
+                              <small>
+                                {trafficLoading
+                                  ? "Loading…"
+                                  : showTraffic && trafficError
+                                    ? /100\/day|quota/i.test(trafficError)
+                                      ? "Quota"
+                                      : "N/A"
+                                    : showTraffic && trafficData
+                                      ? `+${trafficData.delayMin}m`
+                                      : showTraffic
+                                        ? "On"
+                                        : "Off"}
+                              </small>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {layersTab === "actions" && (
+                    <div className="map-menu-tab-body">
+                      <div className="map-menu-section compact-last">
+                        <span className="map-menu-heading">Map &amp; Route Actions</span>
+                        <div className="map-actions-column">
+                          <button
+                            type="button"
+                            className="map-action-row"
+                            disabled={!ready || !r}
+                            onClick={() => {
+                              fit(mapRef.current, r);
+                              setLayersOpen(false);
+                            }}
+                          >
+                            <Maximize2 size={14} aria-hidden="true" />
+                            <div>
+                              <strong>Fit Route to Map</strong>
+                              <span>{!r ? "Plan a route first" : "Frame full corridor bounds"}</span>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="map-action-row"
+                            disabled={!ready || !origin}
+                            onClick={() => {
+                              mapRef.current.flyTo({ center: origin, zoom: 15 });
+                              setLayersOpen(false);
+                            }}
+                          >
+                            <Crosshair size={14} aria-hidden="true" />
+                            <div>
+                              <strong>Center on Start</strong>
+                              <span>{!origin ? "No origin set yet" : "Recenter camera at origin"}</span>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="map-action-row"
+                            disabled={!ready}
+                            onClick={() => {
+                              changeOrigin(mapRef.current.getCenter().toArray());
+                              setLayersOpen(false);
+                            }}
+                          >
+                            <MapPin size={14} aria-hidden="true" />
+                            <div>
+                              <strong>Use Map Centre as Start</strong>
+                              <span>Anchor trip origin to current crosshair</span>
+                            </div>
+                          </button>
+
+                          {onTogglePickVia && (
+                            <button
+                              type="button"
+                              className={`map-action-row ${pickingVia ? "active" : ""}`}
+                              disabled={!ready || !r}
+                              aria-pressed={pickingVia}
+                              onClick={() => {
+                                onTogglePickVia();
+                                setLayersOpen(false);
+                              }}
+                            >
+                              <Route size={14} aria-hidden="true" />
+                              <div>
+                                <strong>{pickingVia ? "Cancel Road Pick" : "Prefer Road Waypoint"}</strong>
+                                <span>{!r ? "Plan a route first" : "Pin a street or junction to route via"}</span>
+                              </div>
+                              {pickingVia && <small>Picking</small>}
+                            </button>
+                          )}
+
+                          {onOpenCctv && (
+                            <button
+                              type="button"
+                              className="map-action-row"
+                              disabled={!ready || !r}
+                              onClick={() => {
+                                onOpenCctv();
+                                setLayersOpen(false);
+                              }}
+                            >
+                              <Camera size={14} aria-hidden="true" />
+                              <div>
+                                <strong>Inspect CCTV Spots</strong>
+                                <span>{!r ? "Plan a route first" : "View corridor camera coverage"}</span>
+                              </div>
+                            </button>
+                          )}
+
+                          {customVias.length > 0 && onClearVias && (
+                            <button
+                              type="button"
+                              className="map-action-row"
+                              disabled={!ready}
+                              onClick={onClearVias}
+                            >
+                              <X size={14} aria-hidden="true" />
+                              <div>
+                                <strong>Clear Preferred Vias</strong>
+                                <span>Remove custom via stops</span>
+                              </div>
+                              <small>{customVias.length}</small>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {layersTab === "legend" && (
+                    <div className="map-menu-tab-body map-legend-panel">
+                      <div className="map-menu-section">
+                        <span className="map-menu-heading">Routes &amp; Transit</span>
+                        <div className="map-legend-grid">
+                          <div className="map-legend-item">
+                            <span
+                              className="legend-line"
+                              style={{ background: isLightTheme ? "#16a34a" : "#c5f36a" }}
+                            />
+                            <span>Selected / Bus route</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span
+                              className="legend-line"
+                              style={{ background: isLightTheme ? "#e11d48" : "#ed938a" }}
+                            />
+                            <span>Alternative route</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span className="legend-line dotted" />
+                            <span>Walk transfer leg</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span
+                              className="legend-line"
+                              style={{ background: "#a855f7" }}
+                            />
+                            <span>Namma Metro corridor</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="map-menu-section">
+                        <span className="map-menu-heading">Street Activity Shading</span>
+                        <div className="map-legend-ramps">
+                          <div>
+                            <small>Typical business hours (IST)</small>
+                            <div className="legend-gradient-bar typical" />
+                            <div className="legend-gradient-labels">
+                              <span>Quiet</span>
+                              <span>Low</span>
+                              <span>Moderate</span>
+                              <span>High</span>
+                            </div>
+                          </div>
+                          <div>
+                            <small>Live street pulse (30m)</small>
+                            <div className="legend-gradient-bar live" />
+                            <div className="legend-gradient-labels">
+                              <span>Few people</span>
+                              <span>Some</span>
+                              <span>Busy</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="map-menu-section compact-last">
+                        <span className="map-menu-heading">Safety &amp; Hazard Signals</span>
+                        <div className="map-legend-grid">
+                          <div className="map-legend-item">
+                            <span className="legend-dot" style={{ background: "#f59e0b" }} />
+                            <span>Community report</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span className="legend-dot" style={{ background: "#0284c7" }} />
+                            <span>Flood zone screen</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span className="legend-dot" style={{ background: "#fb923c" }} />
+                            <span>Road anomaly</span>
+                          </div>
+                          <div className="map-legend-item">
+                            <span className="legend-dot" style={{ background: "#38bdf8" }} />
+                            <span>CCTV corridor node</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-            </details>
+              )}
+            </div>
 
             <button
               type="button"
@@ -2239,6 +2561,17 @@ export default function Atlas({
                   ? `${visibleWeather.temperatureC}°C`
                   : "Weather"}
             </button>
+
+            {onSos && (
+              <button
+                type="button"
+                className="map-sos-btn"
+                onClick={onSos}
+                title="Trigger SOS & live Guardian feed"
+              >
+                SOS
+              </button>
+            )}
           </div>
         </div>
       )}

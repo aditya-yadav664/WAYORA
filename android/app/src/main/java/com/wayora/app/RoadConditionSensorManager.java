@@ -59,9 +59,9 @@ public final class RoadConditionSensorManager implements SensorEventListener {
         enabled = true;
         sustainedRoughCount = 0;
         filteredMag = GRAVITY;
-        sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI);
+        sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_NORMAL);
         if (gyroSensor != null) {
-            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_UI);
+            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_NORMAL);
         }
         Log.i(TAG, "Two-wheeler road-condition sensor monitoring started.");
         return true;

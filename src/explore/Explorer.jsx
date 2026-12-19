@@ -12,6 +12,7 @@ import {
   Camera,
   CarFront,
   ChevronRight,
+  CloudSun,
   CornerUpRight,
   Footprints,
   GitBranch,
@@ -24,7 +25,9 @@ import {
   MessageSquarePlus,
   Navigation,
   Search as SearchIcon,
+  ShieldAlert,
   ShieldCheck,
+  Volume2,
   X,
 } from "lucide-react";
 import along from "@turf/along";
@@ -86,6 +89,14 @@ import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
 } from "./liveTracking";
+import { readDeviceBatteryStatus, shouldUseBatterySaver } from "./batteryStatus";
+import {
+  getCachedGoogleProviderToken,
+  getLinkedWayoraDriveFolder,
+  getOrCreateWayoraDriveFolder,
+  isGoogleDriveMarkedGranted,
+  listWayoraDriveFolderFiles,
+} from "./googleDriveSos";
 import {
   HAZARD_TYPES,
   SEVERITY_RANK,
@@ -274,6 +285,7 @@ export default function Explorer({ user, login }) {
   const { isMobile } = useViewport();
   const [mobileSheet, setMobileSheet] = useState(null); // null | "planner" | "routes" | "layers" | "place" | "report"
   const [mobileSnap, setMobileSnap] = useState("half"); // "peek" | "half" | "full"
+  const [mobileLayersTab, setMobileLayersTab] = useState("layers"); // "layers" | "activity" | "actions" | "legend"
   const [mobilePrevSheet, setMobilePrevSheet] = useState(null);
   const [mobileVoiceOpen, setMobileVoiceOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState("summary");
@@ -368,6 +380,44 @@ export default function Explorer({ user, login }) {
   // SafeTrack Vault + Vehicle Verification State (Phases 2 & 3)
   const [networkOnline, setNetworkOnline] = useState(() => isNativeOnline());
   const [vaultQueueCount, setVaultQueueCount] = useState(() => getOfflineQueueCount());
+  const [deviceBattery, setDeviceBattery] = useState({
+    level: null,
+    charging: false,
+    powerSaveMode: false,
+    isLow: false,
+    isCritical: false,
+    source: "unknown",
+  });
+
+  useEffect(() => {
+    let mounted = true;
+    const pollBattery = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const status = await readDeviceBatteryStatus();
+      if (!mounted) return;
+      setDeviceBattery(status);
+      if (shouldUseBatterySaver(status)) {
+        setAcousticSensing((prev) =>
+          prev.batteryConscious ? prev : { ...prev, batteryConscious: true },
+        );
+      }
+      if (status.isCritical) {
+        setFeaturePrefs((prev) => {
+          if (prev.sosVideoQuality === "battery") return prev;
+          const next = { ...prev, sosVideoQuality: "battery" };
+          saveFeatureSettings(next, user?.id || "");
+          return next;
+        });
+        window.WayoraNative?.pauseWakeWordService?.();
+      }
+    };
+    pollBattery();
+    const timer = window.setInterval(pollBattery, 45000);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+    };
+  }, [user?.id]);
   const [vehicleVerifyOpen, setVehicleVerifyOpen] = useState(false);
   const [verifiedVehicle, setVerifiedVehicle] = useState(null);
   const [coRideOpen, setCoRideOpen] = useState(false);
@@ -436,6 +486,9 @@ export default function Explorer({ user, login }) {
     [simActive, setSimActive] = useState(false),
     [simPlaying, setSimPlaying] = useState(false),
     [simDistanceKm, setSimDistanceKm] = useState(0);
+  const quickDestRef = useRef(null);
+  const latestPosRef = useRef(null);
+  latestPosRef.current = position;
   useEffect(() => {
     const openGemini = () => {
       setMobileSheet(null);
@@ -457,16 +510,39 @@ export default function Explorer({ user, login }) {
             : null;
         let label = String(data.name || "Shared Google Maps Location").trim();
         if (!coords && label) {
-          const hits = await geocodePlace(label, undefined, false, position?.coords).catch(() => []);
+          const hits = await geocodePlace(label, undefined, false, latestPosRef.current?.coords).catch(() => []);
           if (hits?.[0]?.coords) {
             coords = hits[0].coords;
             label = hits[0].label || label;
           }
         }
+        let originCoords =
+          Number.isFinite(Number(data.originLng)) && Number.isFinite(Number(data.originLat))
+            ? [Number(data.originLng), Number(data.originLat)]
+            : null;
+        let originLabel = String(data.originName || "").trim();
+        if (!originCoords && originLabel) {
+          const oHits = await geocodePlace(originLabel, undefined, false, latestPosRef.current?.coords).catch(() => []);
+          if (oHits?.[0]?.coords) {
+            originCoords = oHits[0].coords;
+            originLabel = oHits[0].label || originLabel;
+          }
+        }
+        if (originCoords) {
+          setFrom({ label: originLabel || "Shared origin", coords: originCoords });
+        }
         if (coords) {
           setStarterOpen(false);
-          note(`Loaded from Google Maps: ${label}`);
-          void selectDestinationFromSearch({ label, coords });
+          note(
+            originCoords
+              ? `Imported Google Maps route: ${originLabel || "Start"} → ${label}`
+              : `Loaded from Google Maps: ${label}`,
+          );
+          if (typeof quickDestRef.current === "function") {
+            void quickDestRef.current({ label, coords });
+          } else {
+            setTo({ label, coords });
+          }
         }
       } catch {
         /* ignore malformed shared intent */
@@ -478,6 +554,7 @@ export default function Explorer({ user, login }) {
       delete window.WAYORA_OPEN_SHARED_PLACE;
     };
   }, []);
+  quickDestRef.current = handleQuickDestinationChange;
   const controller = useRef(null),
     locateId = useRef(0),
     locateWatchRef = useRef(null),
@@ -642,7 +719,11 @@ export default function Explorer({ user, login }) {
 
     pull();
     if (showTraffic) {
-      timer = setInterval(pull, 90000);
+      timer = setInterval(() => {
+        if (typeof document === "undefined" || document.visibilityState === "visible") {
+          pull();
+        }
+      }, 120000);
     }
     return () => {
       alive = false;
@@ -1340,7 +1421,7 @@ export default function Explorer({ user, login }) {
     locateTimerRef.current = setTimeout(() => {
       finishBurst();
       if (id === locateId.current && bestFix) setGeo("");
-    }, 9000);
+    }, 5500);
   }
   useEffect(() => {
     locate(false);
@@ -2168,6 +2249,9 @@ export default function Explorer({ user, login }) {
         thresholdMeters: 500,
         connectionState: networkOnline ? "online" : "offline",
         pendingQueueCount: vaultQueueCount,
+        batteryPct: deviceBattery.level,
+        isCharging: deviceBattery.charging,
+        driveFolderLink: getLinkedWayoraDriveFolder()?.webViewLink || "",
       });
     }
     return () => {
@@ -2215,6 +2299,9 @@ export default function Explorer({ user, login }) {
         accuracyM: activeNavSample?.accuracy,
         connectionState: networkOnline ? "online" : "offline",
         pendingQueueCount: vaultQueueCount,
+        batteryPct: deviceBattery.level,
+        isCharging: deviceBattery.charging,
+        driveFolderLink: getLinkedWayoraDriveFolder()?.webViewLink || "",
         vehicleInfo: verifiedVehicle
           ? {
               plate: verifiedVehicle.confirmed_registration,
@@ -2402,6 +2489,16 @@ export default function Explorer({ user, login }) {
       selectedRouteId: selected || null,
       communityReportsCount: community.reports?.length || 0,
       routeCamerasCount: routeCameras?.length || 0,
+      acoustic: {
+        timeWindow: acousticWindow,
+        layerEnabled: Boolean(intelLayers.acoustic),
+        observationsCount: acousticObservations.length,
+        sensingRunning: Boolean(acousticSensing.running),
+        lastObservation: acousticSensing.lastObservation || null,
+        routeSummary: r?.acousticIntelligence?.summary || null,
+      },
+      battery: deviceBattery,
+      driveSosFolder: getLinkedWayoraDriveFolder(),
       selectedRouteSummary: r
         ? {
             id: r.id,
@@ -3123,11 +3220,117 @@ export default function Explorer({ user, login }) {
         })),
         roadAnomaliesCount: roadAnomalies.length,
         recentAcoustic: acousticSensing?.lastObservation || null,
+        acousticTimeWindow: acousticWindow,
+        acousticObservationsCount: acousticObservations.length,
+        routeAcousticSummary: r?.acousticIntelligence || null,
+        deviceBattery,
         networkOnline,
         offlineVaultQueueCount: vaultQueueCount,
         verifiedVehicle: verifiedVehicle?.confirmed_registration || null,
         vehicleMonitor: vehicleMonitorState || null,
       };
+    }
+    if (name === "get_acoustic_intelligence") {
+      const targetWindow = args.timeWindow || acousticWindow;
+      if (args.timeWindow && args.timeWindow !== acousticWindow) {
+        setAcousticWindow(args.timeWindow);
+      }
+      if (args.startSensing === true) {
+        window.WayoraNative?.startAcousticSensing?.(Boolean(acousticSensing.batteryConscious));
+      } else if (args.startSensing === false) {
+        window.WayoraNative?.stopAcousticSensing?.();
+      }
+      let obsList = acousticObservations;
+      if (!obsList.length || (args.timeWindow && args.timeWindow !== acousticWindow)) {
+        try {
+          const fetched = await fetchAcousticObservations(targetWindow);
+          if (Array.isArray(fetched?.rows)) obsList = fetched.rows;
+        } catch {
+          /* use cached observations */
+        }
+      }
+      let nativeStatus = null;
+      try {
+        if (window.WayoraNative?.getAcousticStatus) {
+          nativeStatus = JSON.parse(window.WayoraNative.getAcousticStatus());
+        }
+      } catch {
+        nativeStatus = null;
+      }
+      const center = navGps?.coords || position?.coords || from?.coords || null;
+      const formattedObs = obsList
+        .map((o) => {
+          const coords = Array.isArray(o.coords)
+            ? o.coords
+            : Number.isFinite(Number(o.lng)) && Number.isFinite(Number(o.lat))
+              ? [Number(o.lng), Number(o.lat)]
+              : null;
+          const distM =
+            center && coords ? Math.round(haversineMetres(center, coords)) : null;
+          return {
+            segmentName: o.segment_name || o.street_name || o.segment_id || "Street segment",
+            band: o.activity_band || "moderate",
+            soundCategory: ACOUSTIC_CATEGORIES[o.sound_category] || o.sound_category || "mixed",
+            confidence: o.confidence ?? null,
+            sampleCount: o.sample_count ?? 1,
+            timeWindow: o.time_window || targetWindow,
+            distanceM: distM,
+          };
+        })
+        .sort((a, b) => (a.distanceM ?? 999999) - (b.distanceM ?? 999999))
+        .slice(0, 12);
+      return {
+        timeWindow: targetWindow,
+        layerEnabled: Boolean(intelLayers.acoustic),
+        sensingState: {
+          running: Boolean(acousticSensing.running),
+          paused: Boolean(acousticSensing.paused),
+          batteryConscious: Boolean(acousticSensing.batteryConscious),
+          statusLabel: acousticSensing.statusLabel || "Idle",
+          lastObservation: acousticSensing.lastObservation || null,
+        },
+        nativeClassifierStatus: nativeStatus,
+        routeAcousticSummary: r?.acousticIntelligence || null,
+        observationsCount: obsList.length,
+        nearbyObservations: formattedObs,
+      };
+    }
+    if (name === "get_sos_drive_recordings") {
+      const linkedFolder = getLinkedWayoraDriveFolder();
+      const connected = isGoogleDriveMarkedGranted();
+      const token = getCachedGoogleProviderToken();
+      if (!connected || !token) {
+        return {
+          connected: false,
+          folder: linkedFolder,
+          files: [],
+          note: "Google Drive SOS folder is not currently connected or the Drive session expired. User can enable or reconnect it in Settings -> SafeTrack & SOS.",
+        };
+      }
+      try {
+        const folder = await getOrCreateWayoraDriveFolder(token, { shareWithLink: true });
+        const files = await listWayoraDriveFolderFiles(token, folder.id);
+        return {
+          connected: true,
+          folder,
+          fileCount: files.length,
+          files: files.map((f) => ({
+            id: f.id,
+            name: f.name,
+            mimeType: f.mimeType,
+            sizeBytes: Number(f.size) || 0,
+            createdTime: f.createdTime || null,
+            webViewLink: f.webViewLink || "",
+          })),
+        };
+      } catch (err) {
+        return {
+          connected: true,
+          folder: linkedFolder,
+          files: [],
+          error: err?.message || "Could not list WAYORA SOS Recordings folder.",
+        };
+      }
     }
     if (name === "respond_to_safety_warning") {
       const act = String(args.action || "");
@@ -3308,15 +3511,20 @@ export default function Explorer({ user, login }) {
   useEffect(() => {
     if (!liveNowSync) return;
     const syncClock = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       const nowStr = DateTime.now().setZone(zone).toFormat("yyyy-MM-dd'T'HH:mm");
       setDate((prev) => (prev === nowStr ? prev : nowStr));
     };
     syncClock();
-    const t = setInterval(syncClock, 10000);
+    const t = setInterval(syncClock, 60000);
     return () => clearInterval(t);
   }, [liveNowSync]);
 
-  // Refresh Open-Meteo route weather when user adjusts departure date/time
+  // Refresh Open-Meteo route weather only when route changes or departure time moves by 10+ minutes
+  const weatherTimeBucket = useMemo(() => {
+    const ms = DateTime.fromISO(date, { zone }).toMillis();
+    return Number.isFinite(ms) ? Math.floor(ms / 600000) : 0;
+  }, [date]);
   useEffect(() => {
     if (!r?.line?.coordinates?.length) return;
     const targetStartMs = DateTime.fromISO(date, { zone }).toMillis();
@@ -3342,12 +3550,12 @@ export default function Explorer({ user, login }) {
           );
         })
         .catch(() => {});
-    }, 280);
+    }, 350);
     return () => {
       clearTimeout(timer);
       ac.abort();
     };
-  }, [r?.id, date]);
+  }, [r?.id, weatherTimeBucket]);
 
   async function handleMapPickEndpoint(target, coords) {
     if (!coords) return;
@@ -3614,6 +3822,9 @@ export default function Explorer({ user, login }) {
         : mobileSheet && mobileSnap === "peek"
           ? 210
           : 70;
+  const isTransitView =
+    routes.length > 0 &&
+    (mode === "bus" || routes.some((x) => x.busMeta || x.isNoClosingFallback));
   const gvaBottomOffset = !isMobile
     ? undefined
     : navActive
@@ -3642,41 +3853,49 @@ export default function Explorer({ user, login }) {
 
   const plannerFormJsx = (
     <form onSubmit={compare} className="journey-planner-card">
-      <div className="route-endpoints-box">
-        <div className="endpoint-row">
-          <span className="endpoint-dot origin" aria-hidden="true" />
-          <Search
-            label="From"
-            value={from}
-            bias={position?.coords || DEFAULT_BLR_CENTER}
-            change={(v) => {
-              invalidate();
-              setFrom(v);
-            }}
-          />
+      <div className="route-endpoints-box route-track-card">
+        <div className="track-rail" aria-hidden="true">
+          <span className="track-node origin" />
+          <span className="track-stem" />
+          <span className="track-node dest" />
         </div>
-        <div className="endpoint-row">
-          <span className="endpoint-dot dest" aria-hidden="true" />
-          <Search
-            label="To"
-            value={to}
-            bias={from.coords || position?.coords || DEFAULT_BLR_CENTER}
-            popular={popularDestinations}
-            onChoosePopular={recordDestination}
-            change={(v) => {
-              invalidate(false);
-              setTo(v);
-            }}
-          />
+        <div className="track-fields">
+          <div className="endpoint-row">
+            <Search
+              label="From"
+              variant="track"
+              value={from}
+              bias={position?.coords || DEFAULT_BLR_CENTER}
+              change={(v) => {
+                invalidate();
+                setFrom(v);
+              }}
+            />
+          </div>
+          <div className="track-divider" aria-hidden="true" />
+          <div className="endpoint-row">
+            <Search
+              label="To"
+              variant="track"
+              value={to}
+              bias={from.coords || position?.coords || DEFAULT_BLR_CENTER}
+              popular={popularDestinations}
+              onChoosePopular={recordDestination}
+              change={(v) => {
+                invalidate(false);
+                setTo(v);
+              }}
+            />
+          </div>
         </div>
         <button
           type="button"
-          className="swap-endpoints-btn"
+          className="swap-endpoints-btn track-swap"
           onClick={swapEndpoints}
           aria-label="Swap starting point and destination"
           title="Swap origin & destination"
         >
-          <ArrowUpDown size={15} />
+          <ArrowUpDown size={14} />
         </button>
       </div>
       <div className="journey-quick-actions">
@@ -3805,9 +4024,6 @@ export default function Explorer({ user, login }) {
     </form>
   );
 
-  const isTransitView =
-    routes.length > 0 &&
-    (mode === "bus" || routes.some((x) => x.busMeta || x.isNoClosingFallback));
   const metroRoutes = routes
     .map((x, idx) => ({ x, idx }))
     .filter(({ x }) => x.busMeta?.isMetroCombo);
@@ -4280,8 +4496,14 @@ export default function Explorer({ user, login }) {
             className="insights-mini-btn"
             onClick={() => setInsightsTab("score")}
           >
-            <ShieldCheck size={14} />
-            <span>Score · {r.score ?? "Partial"}</span>
+            <ShieldCheck size={13} />
+            <span>
+              {r.score != null
+                ? `Score ${r.score}`
+                : r.estimatedScore != null
+                  ? `Score ~${r.estimatedScore}`
+                  : "Score"}
+            </span>
           </button>
           <button
             type="button"
@@ -4788,71 +5010,11 @@ export default function Explorer({ user, login }) {
               )}
             </div>
 
-            {/* Compact Floating Top-Left Layer & Traffic Pills */}
-            {!mobileVoiceOpen && (
-              <div className="mobile-top-pills">
-                <button
-                  type="button"
-                  className={`mobile-float-pill ${mobileSheet === "layers" ? "active" : ""}`}
-                  onClick={() => {
-                    if (mobileSheet === "layers") setMobileSheet(routes.length ? "routes" : null);
-                    else {
-                      setMobileSheet("layers");
-                      setMobileSnap("half");
-                    }
-                  }}
-                >
-                  <Layers size={14} /> Layers
-                </button>
-                <button
-                  type="button"
-                  className={`mobile-float-pill ${showIntelPanel ? "active" : ""}`}
-                  aria-pressed={showIntelPanel}
-                  onClick={() => setShowIntelPanel((v) => !v)}
-                >
-                  <ShieldCheck size={14} /> Intel
-                </button>
-                <button
-                  type="button"
-                  className={`mobile-float-pill ${sosCaptureOpen ? "warn" : ""}`}
-                  onClick={() => openSosAndAlertGuardian("Traveler tapped Live SOS Cam")}
-                  title="Broadcast live camera & audio feed to Guardian link"
-                >
-                  SOS Cam
-                </button>
-                {r && (
-                  <button
-                    type="button"
-                    className={`mobile-float-pill ${showTraffic ? "traffic-on" : ""} ${trafficError ? "warn" : ""}`}
-                    aria-pressed={showTraffic}
-                    onClick={() => setShowTraffic((v) => !v)}
-                  >
-                    <span className="traffic-dot" />
-                    {trafficLoading
-                      ? "Traffic…"
-                      : showTraffic && trafficData
-                        ? `+${trafficData.delayMin}m`
-                        : "Traffic"}
-                  </button>
-                )}
-              </div>
-            )}
+            {/* Map top pills (Street Activity, Map layers & legend, Weather, SOS) render inside Atlas */}
 
-            {/* Compact Floating Map Controls on Right */}
-            <div className="mobile-map-actions" role="group" aria-label="Map controls">
-              <button
-                type="button"
-                className="mobile-map-fab"
-                aria-label="Center on my GPS location"
-                title="Locate me"
-                onClick={() => {
-                  if (position?.coords) atlasApi?.flyTo(position.coords, 15.5);
-                  else locate(true);
-                }}
-              >
-                <LocateFixed size={18} />
-              </button>
-              {r && (
+            {/* Compact Floating Map Controls on Right (single recenter lives in Atlas) */}
+            {r && (
+              <div className="mobile-map-actions" role="group" aria-label="Route map controls">
                 <button
                   type="button"
                   className="mobile-map-fab"
@@ -4862,8 +5024,6 @@ export default function Explorer({ user, login }) {
                 >
                   <Maximize2 size={18} />
                 </button>
-              )}
-              {r && (
                 <button
                   type="button"
                   className={`mobile-map-fab ${pickingVia ? "active" : ""}`}
@@ -4878,8 +5038,8 @@ export default function Explorer({ user, login }) {
                 >
                   <GitBranch size={18} />
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </>
         )}
         <Atlas
@@ -4890,6 +5050,7 @@ export default function Explorer({ user, login }) {
           position={position}
           recenterSeq={recenterSeq}
           onRecenter={() => locate(true)}
+          onSos={() => openSosAndAlertGuardian("Traveler tapped SOS")}
           segment={segment}
           closeSegment={() => setSegment(null)}
           changeOrigin={(coords) => {
@@ -5381,167 +5542,413 @@ export default function Explorer({ user, login }) {
             snap={mobileSnap}
             onSnapChange={setMobileSnap}
             onClose={() => setMobileSheet(routes.length ? "routes" : null)}
-            title="Map Layers & Activity"
-            subtitle="Visibility scope, categories & street pulse"
-            ariaLabel="Map filters and street activity"
+            title="Map Layers & Legend"
+            subtitle="Visibility, activity, actions & route key"
+            ariaLabel="Map filters, activity, actions and legend"
           >
             <div className="mobile-layers-sheet">
-              <div className="mobile-layer-section">
-                <small className="kicker">Place visibility</small>
-                <div className="mobile-seg-row" role="group" aria-label="Map elements visibility">
-                  {[
-                    ["all", "All on map"],
-                    ["route", `Route · ${width} m`],
-                    ["none", "Hide all"],
-                  ].map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={poiScope === val}
-                      onClick={() => setPoiScope(val)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mobile-layer-section">
-                <small className="kicker">Street Activity Overlay</small>
-                <div className="mobile-seg-row" role="group" aria-label="Street activity mode">
-                  {[
-                    ["off", "Off"],
-                    ["live", "Live Pulse"],
-                    ["typical", "Typical Activity"],
-                  ].map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={activityMode === val}
-                      onClick={() => setActivityMode(val)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-                {activityMode === "typical" && (
-                  <p className="mobile-layer-note">
-                    Google Maps + OSM activity evaluated at your passing time in IST.
-                  </p>
-                )}
-                {activityMode === "live" && (
-                  <p className="mobile-layer-note">
-                    Community street pulse aggregates from the last 30 minutes.
-                  </p>
-                )}
-              </div>
-
-              <div className="mobile-layer-section">
-                <div className="mobile-layer-cat-head">
-                  <small className="kicker">Categories · {atlasApi?.legendPlaces?.length ?? 0}</small>
-                  <button
-                    type="button"
-                    className="journey-chip-btn"
-                    onClick={() => filter(placeGroups.map((g) => g[0]))}
-                  >
-                    Select all
-                  </button>
-                </div>
-                <div className="mobile-cat-grid">
-                  {placeGroups.map(([id, label, color, icon]) => (
-                    <label key={id} className="mobile-cat-item">
-                      <input
-                        type="checkbox"
-                        checked={filters.includes(id)}
-                        onChange={() =>
-                          filter(
-                            filters.includes(id)
-                              ? filters.filter((k) => k !== id)
-                              : [...filters, id],
-                          )
-                        }
-                      />
-                      <span style={{ color }}>{icon}</span>
-                      <span>{label}</span>
-                      <small>
-                        {(atlasApi?.legendPlaces || []).filter((p) => p.displayGroup === id).length}
-                      </small>
-                    </label>
-                  ))}
-                  <label className="mobile-cat-item">
-                    <input
-                      type="checkbox"
-                      checked={community.visible}
-                      onChange={(e) => community.toggle(e.target.checked)}
-                    />
-                    <span>Community reports</span>
-                    <small>{community.reports.length}</small>
-                  </label>
-                </div>
-              </div>
-
-              <div className="mobile-layer-section">
-                <small className="kicker">Overlays &amp; Weather</small>
-                <div className="mobile-seg-row" role="group" aria-label="Additional overlays">
-                  <button
-                    type="button"
-                    aria-pressed={Boolean(showAcousticPanel || intelLayers.acoustic)}
-                    onClick={() => {
-                      setMobileSheet(null);
-                      setShowAcousticPanel((v) => !v);
-                    }}
-                  >
-                    Acoustic{intelLayers.acoustic ? " · On" : ""}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={Boolean(atlasApi?.isWeatherOpen?.())}
-                    onClick={() => {
-                      setMobileSheet(null);
-                      atlasApi?.toggleWeather?.();
-                    }}
-                  >
-                    {r?.environmentalHazards?.worstWeather?.temperatureC != null
-                      ? `${r.environmentalHazards.worstWeather.temperatureC}°C Weather`
-                      : "Weather"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileSheet(null);
-                      setStarterOpen(true);
-                    }}
-                  >
-                    App Guide
-                  </button>
-                </div>
-              </div>
-
-              <div className="mobile-layer-section">
-                <label className="alt-toggle-pill">
-                  <input
-                    type="checkbox"
-                    checked={alternatives}
-                    onChange={(e) => toggle(e.target.checked)}
-                  />
-                  <span>Show alternative routes (coral)</span>
-                </label>
+              <div className="map-seg-tabs cols-4 mobile" role="tablist" aria-label="Layers sheet tabs">
                 <button
                   type="button"
-                  className="secondary"
-                  disabled={!atlasApi?.ready}
-                  onClick={() => {
-                    const ctr = atlasApi?.getCenter?.();
-                    if (ctr) {
-                      invalidate();
-                      setFrom({ label: "Map-selected origin", coords: ctr });
-                      setMobileSheet("planner");
-                    }
-                  }}
+                  role="tab"
+                  aria-selected={mobileLayersTab === "layers"}
+                  onClick={() => setMobileLayersTab("layers")}
                 >
-                  Use map centre as start
+                  Layers
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileLayersTab === "activity"}
+                  onClick={() => setMobileLayersTab("activity")}
+                >
+                  Activity
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileLayersTab === "actions"}
+                  onClick={() => setMobileLayersTab("actions")}
+                >
+                  Actions
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileLayersTab === "legend"}
+                  onClick={() => setMobileLayersTab("legend")}
+                >
+                  Legend
                 </button>
               </div>
+
+              {mobileLayersTab === "layers" && (
+                <>
+                  <div className="mobile-layer-section">
+                    <div className="mobile-layer-cat-head">
+                      <small className="kicker">Place visibility</small>
+                      <small className="mobile-layer-count">{atlasApi?.legendPlaces?.length ?? 0} shown</small>
+                    </div>
+                    <div className="mobile-seg-row" role="group" aria-label="Map elements visibility">
+                      {[
+                        ["all", "All on map"],
+                        ["route", `Route · ${width} m`],
+                        ["none", "Hide all"],
+                      ].map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          aria-pressed={poiScope === val}
+                          onClick={() => setPoiScope(val)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mobile-layer-section">
+                    <div className="mobile-layer-cat-head">
+                      <small className="kicker">Categories</small>
+                      <div className="map-menu-bulk-actions">
+                        <button
+                          type="button"
+                          className="map-menu-link-btn"
+                          onClick={() => filter(placeGroups.map((g) => g[0]))}
+                        >
+                          All
+                        </button>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          className="map-menu-link-btn"
+                          onClick={() => filter([])}
+                        >
+                          None
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mobile-cat-grid">
+                      {placeGroups.map(([id, label, color, icon]) => (
+                        <label
+                          key={id}
+                          className={`mobile-cat-item ${filters.includes(id) ? "checked" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={filters.includes(id)}
+                            onChange={() =>
+                              filter(
+                                filters.includes(id)
+                                  ? filters.filter((k) => k !== id)
+                                  : [...filters, id],
+                              )
+                            }
+                          />
+                          <span
+                            className="map-cat-swatch"
+                            style={{ backgroundColor: color }}
+                            aria-hidden="true"
+                          />
+                          <span className="map-cat-glyph" aria-hidden="true">{icon}</span>
+                          <span className="cat-name">{label}</span>
+                          <small>
+                            {(atlasApi?.legendPlaces || []).filter((p) => p.displayGroup === id).length}
+                          </small>
+                        </label>
+                      ))}
+                    </div>
+                    <label className={`mobile-cat-item full ${community.visible ? "checked" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={community.visible}
+                        onChange={(e) => community.toggle(e.target.checked)}
+                      />
+                      <span className="cat-name">Community street reports</span>
+                      <small>{community.reports.length}</small>
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {mobileLayersTab === "activity" && (
+                <>
+                  <div className="mobile-layer-section">
+                    <small className="kicker">Street Activity Overlay</small>
+                    <div className="mobile-seg-row" role="group" aria-label="Street activity mode">
+                      {[
+                        ["off", "Off"],
+                        ["live", "Live Pulse"],
+                        ["typical", "Typical"],
+                      ].map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          aria-pressed={activityMode === val}
+                          onClick={() => setActivityMode(val)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mobile-layer-note">
+                      {activityMode === "typical"
+                        ? "Google Maps + OSM activity evaluated at your passing time in IST."
+                        : activityMode === "live"
+                          ? "Community street pulse aggregates from the last 30 minutes."
+                          : "Turn on Typical or Live Pulse to color route corridors by street vibrancy."}
+                    </p>
+
+                    <div className="street-scale-block">
+                      <div className="street-scale-label">
+                        <span>Typical Business Intensity</span>
+                        <small>Quiet → High</small>
+                      </div>
+                      <div className="street-ramp-grid typical">
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar quiet" />
+                          <strong>Quiet</strong>
+                          <small>Closed</small>
+                        </div>
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar low" />
+                          <strong>Low</strong>
+                          <small>Sparse</small>
+                        </div>
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar moderate" />
+                          <strong>Moderate</strong>
+                          <small>Steady</small>
+                        </div>
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar high" />
+                          <strong>High</strong>
+                          <small>Busy</small>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="street-scale-block">
+                      <div className="street-scale-label">
+                        <span>Live Community Pulse</span>
+                        <small>30m window</small>
+                      </div>
+                      <div className="street-ramp-grid live">
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar few" />
+                          <strong>Few</strong>
+                          <small>Quiet stretch</small>
+                        </div>
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar some" />
+                          <strong>Some</strong>
+                          <small>Steady footfall</small>
+                        </div>
+                        <div className="street-ramp-step">
+                          <span className="street-ramp-bar busy" />
+                          <strong>Busy</strong>
+                          <small>High crowd</small>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mobile-layer-section">
+                    <small className="kicker">Live Intelligence Signals</small>
+                    <div className="map-overlay-list">
+                      <button
+                        type="button"
+                        className={`map-overlay-row ${showIntelPanel ? "active" : ""}`}
+                        aria-pressed={showIntelPanel}
+                        onClick={() => {
+                          setMobileSheet(null);
+                          setShowIntelPanel((v) => !v);
+                        }}
+                      >
+                        <ShieldAlert size={15} aria-hidden="true" />
+                        <div>
+                          <strong>Hazard &amp; Flood Intel</strong>
+                          <span>Hazards, flood screening &amp; anomalies</span>
+                        </div>
+                        <small>{showIntelPanel ? "Open" : "Off"}</small>
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`map-overlay-row ${showAcousticPanel || intelLayers.acoustic ? "active" : ""}`}
+                        aria-pressed={Boolean(showAcousticPanel || intelLayers.acoustic)}
+                        onClick={() => {
+                          setMobileSheet(null);
+                          setShowAcousticPanel((v) => !v);
+                        }}
+                      >
+                        <Volume2 size={15} aria-hidden="true" />
+                        <div>
+                          <strong>Acoustic Soundscape</strong>
+                          <span>Traffic noise &amp; calm corridor profile</span>
+                        </div>
+                        <small>{intelLayers.acoustic ? "On" : showAcousticPanel ? "Open" : "Off"}</small>
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`map-overlay-row ${atlasApi?.isWeatherOpen?.() ? "active" : ""}`}
+                        aria-pressed={Boolean(atlasApi?.isWeatherOpen?.())}
+                        onClick={() => {
+                          setMobileSheet(null);
+                          atlasApi?.toggleWeather?.();
+                        }}
+                      >
+                        <CloudSun size={15} aria-hidden="true" />
+                        <div>
+                          <strong>Route Weather Forecast</strong>
+                          <span>Rain risk, wind &amp; passing temperature</span>
+                        </div>
+                        <small>
+                          {r?.environmentalHazards?.worstWeather?.temperatureC != null
+                            ? `${r.environmentalHazards.worstWeather.temperatureC}°C`
+                            : "View"}
+                        </small>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {mobileLayersTab === "actions" && (
+                <div className="mobile-layer-section">
+                  <small className="kicker">Map &amp; Route Actions</small>
+                  <div className="map-actions-column">
+                    <button
+                      type="button"
+                      className="map-action-row"
+                      disabled={!atlasApi?.ready || !r}
+                      onClick={() => {
+                        atlasApi?.fitRoute?.();
+                        setMobileSheet(null);
+                      }}
+                    >
+                      <Maximize2 size={15} aria-hidden="true" />
+                      <div>
+                        <strong>Fit Route to Screen</strong>
+                        <span>{!r ? "Plan a route first" : "Frame full corridor bounds"}</span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="map-action-row"
+                      onClick={() => {
+                        setMobileSheet(null);
+                        if (position?.coords) atlasApi?.flyTo(position.coords, 15.5);
+                        else locate(true);
+                      }}
+                    >
+                      <LocateFixed size={15} aria-hidden="true" />
+                      <div>
+                        <strong>Center on My GPS</strong>
+                        <span>Recenter camera on current device location</span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="map-action-row"
+                      disabled={!atlasApi?.ready}
+                      onClick={() => {
+                        const ctr = atlasApi?.getCenter?.();
+                        if (ctr) {
+                          invalidate();
+                          setFrom({ label: "Map-selected origin", coords: ctr });
+                          setMobileSheet("planner");
+                        }
+                      }}
+                    >
+                      <MapPin size={15} aria-hidden="true" />
+                      <div>
+                        <strong>Use Map Centre as Start</strong>
+                        <span>Anchor trip origin to viewport center</span>
+                      </div>
+                    </button>
+
+                    <label className={`map-action-row toggle ${alternatives ? "active" : ""}`}>
+                      <GitCompareArrows size={15} aria-hidden="true" />
+                      <div>
+                        <strong>Show Alternative Routes</strong>
+                        <span>Compare secondary paths on the map</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={alternatives}
+                        onChange={(e) => toggle(e.target.checked)}
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      className="map-action-row"
+                      onClick={() => {
+                        setMobileSheet(null);
+                        setStarterOpen(true);
+                      }}
+                    >
+                      <HelpCircle size={15} aria-hidden="true" />
+                      <div>
+                        <strong>App Guide &amp; Safety Walkthrough</strong>
+                        <span>Learn how Wayora scores &amp; protects trips</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mobileLayersTab === "legend" && (
+                <div className="mobile-layer-section map-legend-panel">
+                  <div className="map-menu-section">
+                    <span className="map-menu-heading">Routes &amp; Transit</span>
+                    <div className="map-legend-grid">
+                      <div className="map-legend-item">
+                        <span className="legend-line" style={{ background: "#16a34a" }} />
+                        <span>Selected / Bus route</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-line" style={{ background: "#e11d48" }} />
+                        <span>Alternative route</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-line dotted" />
+                        <span>Walk transfer leg</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-line" style={{ background: "#a855f7" }} />
+                        <span>Namma Metro corridor</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="map-menu-section compact-last">
+                    <span className="map-menu-heading">Safety &amp; Hazard Signals</span>
+                    <div className="map-legend-grid">
+                      <div className="map-legend-item">
+                        <span className="legend-dot" style={{ background: "#f59e0b" }} />
+                        <span>Community report</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-dot" style={{ background: "#0284c7" }} />
+                        <span>Flood zone screen</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-dot" style={{ background: "#fb923c" }} />
+                        <span>Road anomaly</span>
+                      </div>
+                      <div className="map-legend-item">
+                        <span className="legend-dot" style={{ background: "#38bdf8" }} />
+                        <span>CCTV corridor node</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </MobileBottomSheet>
 

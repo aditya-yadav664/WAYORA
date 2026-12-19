@@ -20,12 +20,13 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
@@ -102,6 +103,7 @@ public final class WayoraActivity extends Activity {
     private static final int FILE_PICKER_REQUEST = 7103;
     private static final int NAVIGATION_NOTIFICATION_PERMISSION_REQUEST = 7104;
     private static final int VEHICLE_SCANNER_REQUEST = 7105;
+    private static final int DRIVE_AUTH_REQUEST = 7106;
     private static final int ACOUSTIC_PERMISSION_REQUEST = 7106;
     private static final int CAMERA_PERMISSION_REQUEST = 7107;
     private static final int SETTINGS_PERMISSION_REQUEST = 7108;
@@ -306,6 +308,31 @@ public final class WayoraActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            try {
+                webView.onResume();
+                webView.resumeTimers();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        // Pause WebView rendering & JS animation timers when idle in background
+        // so the phone stays cool and saves battery. Keep active during live nav or SOS stream.
+        boolean keepAlive = navigationTrackingStarted || DistressStreamService.isStreaming();
+        if (webView != null && !keepAlive) {
+            try {
+                webView.onPause();
+                webView.pauseTimers();
+            } catch (Throwable ignored) {}
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         if (navigationProgressReceiverRegistered) {
             unregisterReceiver(navigationProgressReceiver);
@@ -431,19 +458,39 @@ public final class WayoraActivity extends Activity {
             String extractedUrl = urlMatcher.find() ? urlMatcher.group(1) : "";
             if (extractedUrl.contains("maps.app.goo.gl") || extractedUrl.contains("goo.gl/maps")) {
                 String current = extractedUrl;
-                for (int hop = 0; hop < 3; hop++) {
+                for (int hop = 0; hop < 6; hop++) {
                     try {
                         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(current).openConnection();
                         conn.setInstanceFollowRedirects(false);
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) WAYORA");
                         conn.setConnectTimeout(4500);
                         conn.setReadTimeout(4500);
                         int code = conn.getResponseCode();
                         String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
                         if ((code >= 300 && code < 400) && loc != null && !loc.isEmpty()) {
+                            conn.disconnect();
                             current = loc;
                             resolvedUrl = loc;
+                        } else if (code == 200) {
+                            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                                    new java.io.InputStreamReader(conn.getInputStream()))) {
+                                StringBuilder html = new StringBuilder();
+                                String line;
+                                while ((line = br.readLine()) != null && html.length() < 16384) {
+                                    html.append(line).append('\n');
+                                }
+                                java.util.regex.Matcher og = java.util.regex.Pattern
+                                        .compile("property=[\"']og:url[\"']\\s+content=[\"']([^\"']+)[\"']")
+                                        .matcher(html.toString());
+                                if (og.find()) {
+                                    resolvedUrl = android.text.Html.fromHtml(og.group(1), android.text.Html.FROM_HTML_MODE_LEGACY).toString();
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            conn.disconnect();
+                            break;
                         } else {
+                            conn.disconnect();
                             break;
                         }
                     } catch (Exception ignored) {
@@ -454,16 +501,110 @@ public final class WayoraActivity extends Activity {
 
             Double lat = null;
             Double lng = null;
+            Double originLat = null;
+            Double originLng = null;
+            String originName = "";
             String name = subject != null ? subject.trim() : "";
 
-            java.util.regex.Matcher geoMatcher = java.util.regex.Pattern
-                    .compile("(?:@|q=|ll=|geo:)(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)")
+            // Google Maps stores exact pinned/destination coords in !3d<lat>!4d<lng>
+            // (whereas @lat,lng is only the map viewport center!). Always parse !3d!4d FIRST.
+            java.util.List<double[]> dataPins = new java.util.ArrayList<>();
+            java.util.regex.Matcher dataPinMatcher = java.util.regex.Pattern
+                    .compile("!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)")
                     .matcher(resolvedUrl);
-            if (geoMatcher.find()) {
+            while (dataPinMatcher.find()) {
                 try {
-                    lat = Double.parseDouble(geoMatcher.group(1));
-                    lng = Double.parseDouble(geoMatcher.group(2));
+                    dataPins.add(new double[]{
+                            Double.parseDouble(dataPinMatcher.group(1)),
+                            Double.parseDouble(dataPinMatcher.group(2))
+                    });
                 } catch (Exception ignored) {
+                }
+            }
+            if (dataPins.size() >= 2) {
+                originLat = dataPins.get(0)[0];
+                originLng = dataPins.get(0)[1];
+                lat = dataPins.get(dataPins.size() - 1)[0];
+                lng = dataPins.get(dataPins.size() - 1)[1];
+            } else if (dataPins.size() == 1) {
+                lat = dataPins.get(0)[0];
+                lng = dataPins.get(0)[1];
+            }
+
+            // Parse Google Maps /maps/dir/<origin>/<destination> routes
+            java.util.regex.Matcher dirMatcher = java.util.regex.Pattern
+                    .compile("/maps/dir/([^/?#]+)/([^/?#]+)")
+                    .matcher(resolvedUrl);
+            if (dirMatcher.find()) {
+                try {
+                    String rawO = java.net.URLDecoder.decode(dirMatcher.group(1).replace('+', ' '), "UTF-8").trim();
+                    String rawD = java.net.URLDecoder.decode(dirMatcher.group(2).replace('+', ' '), "UTF-8").trim();
+                    boolean oIsCurrent = rawO.isEmpty() || rawO.equalsIgnoreCase("Current Location")
+                            || rawO.equalsIgnoreCase("My Location") || rawO.startsWith("@");
+                    if (!oIsCurrent) {
+                        java.util.regex.Matcher oc = java.util.regex.Pattern
+                                .compile("^(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)$").matcher(rawO);
+                        if (oc.find() && originLat == null) {
+                            originLat = Double.parseDouble(oc.group(1));
+                            originLng = Double.parseDouble(oc.group(2));
+                        } else if (originName.isEmpty()) {
+                            originName = rawO;
+                        }
+                    }
+                    if (!rawD.isEmpty() && !rawD.startsWith("@") && !rawD.startsWith("data=")) {
+                        java.util.regex.Matcher dc = java.util.regex.Pattern
+                                .compile("^(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)$").matcher(rawD);
+                        if (dc.find() && lat == null) {
+                            lat = Double.parseDouble(dc.group(1));
+                            lng = Double.parseDouble(dc.group(2));
+                        } else if (name.isEmpty()) {
+                            name = rawD;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            // Parse query-param origin/destination (?saddr=...&daddr=... or ?origin=...&destination=...)
+            try {
+                Uri parsedUri = Uri.parse(resolvedUrl);
+                String qDest = parsedUri.getQueryParameter("destination");
+                if (qDest == null || qDest.isEmpty()) qDest = parsedUri.getQueryParameter("daddr");
+                String qOrig = parsedUri.getQueryParameter("origin");
+                if (qOrig == null || qOrig.isEmpty()) qOrig = parsedUri.getQueryParameter("saddr");
+                if (qOrig != null && !qOrig.isEmpty() && originLat == null && originName.isEmpty()) {
+                    java.util.regex.Matcher oc = java.util.regex.Pattern
+                            .compile("^(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)$").matcher(qOrig.trim());
+                    if (oc.find()) {
+                        originLat = Double.parseDouble(oc.group(1));
+                        originLng = Double.parseDouble(oc.group(2));
+                    } else {
+                        originName = qOrig.trim();
+                    }
+                }
+                if (qDest != null && !qDest.isEmpty() && lat == null && name.isEmpty()) {
+                    java.util.regex.Matcher dc = java.util.regex.Pattern
+                            .compile("^(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)$").matcher(qDest.trim());
+                    if (dc.find()) {
+                        lat = Double.parseDouble(dc.group(1));
+                        lng = Double.parseDouble(dc.group(2));
+                    } else {
+                        name = qDest.trim();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            if (lat == null || lng == null) {
+                java.util.regex.Matcher geoMatcher = java.util.regex.Pattern
+                        .compile("(?:@|q=|ll=|geo:)(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)")
+                        .matcher(resolvedUrl);
+                if (geoMatcher.find()) {
+                    try {
+                        lat = Double.parseDouble(geoMatcher.group(1));
+                        lng = Double.parseDouble(geoMatcher.group(2));
+                    } catch (Exception ignored) {
+                    }
                 }
             }
             if (name.isEmpty()) {
@@ -485,6 +626,13 @@ public final class WayoraActivity extends Activity {
                 if (lat != null && lng != null) {
                     payload.put("lat", lat);
                     payload.put("lng", lng);
+                }
+                if (originLat != null && originLng != null) {
+                    payload.put("originLat", originLat);
+                    payload.put("originLng", originLng);
+                }
+                if (!originName.isEmpty()) {
+                    payload.put("originName", originName);
                 }
                 payload.put("name", name.isEmpty() ? "Shared Google Maps Location" : name);
                 payload.put("rawUrl", resolvedUrl);
@@ -1272,6 +1420,76 @@ public final class WayoraActivity extends Activity {
                         null
                 );
             }
+        } else if (requestCode == DRIVE_AUTH_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) {
+                try {
+                    com.google.android.gms.auth.api.identity.AuthorizationResult res =
+                            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this)
+                                    .getAuthorizationResultFromIntent(data);
+                    String accessToken = res.getAccessToken();
+                    if (accessToken != null && !accessToken.isEmpty()) {
+                        deliverNativeDriveToken(accessToken);
+                        return;
+                    }
+                } catch (Exception err) {
+                    Log.w(TAG, "Native Drive auth result parse failed", err);
+                }
+            }
+            deliverNativeDriveFallback("Drive authorization was cancelled.");
+        }
+    }
+
+    private void deliverNativeDriveToken(String accessToken) {
+        if (webView == null) return;
+        String quoted = JSONObject.quote(accessToken);
+        runOnUiThread(() -> webView.evaluateJavascript(
+                "window.WAYORA_NATIVE_DRIVE_TOKEN&&window.WAYORA_NATIVE_DRIVE_TOKEN(" + quoted + ");",
+                null
+        ));
+    }
+
+    private void deliverNativeDriveFallback(String reason) {
+        if (webView == null) return;
+        String quoted = JSONObject.quote(reason == null ? "" : reason);
+        runOnUiThread(() -> webView.evaluateJavascript(
+                "window.WAYORA_NATIVE_DRIVE_FALLBACK&&window.WAYORA_NATIVE_DRIVE_FALLBACK(" + quoted + ");",
+                null
+        ));
+    }
+
+    private void startNativeGoogleDriveAuthFlow() {
+        try {
+            com.google.android.gms.auth.api.identity.AuthorizationRequest request =
+                    com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+                            .setRequestedScopes(java.util.Collections.singletonList(
+                                    new com.google.android.gms.common.api.Scope("https://www.googleapis.com/auth/drive.file")))
+                            .build();
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this)
+                    .authorize(request)
+                    .addOnSuccessListener(result -> {
+                        if (result.hasResolution() && result.getPendingIntent() != null) {
+                            try {
+                                startIntentSenderForResult(
+                                        result.getPendingIntent().getIntentSender(),
+                                        DRIVE_AUTH_REQUEST,
+                                        null, 0, 0, 0);
+                            } catch (Exception err) {
+                                Log.w(TAG, "Could not launch native Drive consent sheet", err);
+                                deliverNativeDriveFallback(err.getMessage());
+                            }
+                        } else if (result.getAccessToken() != null && !result.getAccessToken().isEmpty()) {
+                            deliverNativeDriveToken(result.getAccessToken());
+                        } else {
+                            deliverNativeDriveFallback("No Drive access token returned.");
+                        }
+                    })
+                    .addOnFailureListener(err -> {
+                        Log.w(TAG, "Native Google Drive authorize() failed; falling back to browser OAuth", err);
+                        deliverNativeDriveFallback(err.getMessage());
+                    });
+        } catch (Throwable err) {
+            Log.w(TAG, "Native Google Drive authorize() unavailable", err);
+            deliverNativeDriveFallback(err.getMessage());
         }
     }
 
@@ -1369,6 +1587,12 @@ public final class WayoraActivity extends Activity {
         @JavascriptInterface
         public boolean startNativeGoogleSignIn() {
             runOnUiThread(WayoraActivity.this::startNativeGoogleSignInFlow);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean requestNativeGoogleDriveAuth() {
+            runOnUiThread(WayoraActivity.this::startNativeGoogleDriveAuthFlow);
             return true;
         }
 
@@ -1885,6 +2109,41 @@ public final class WayoraActivity extends Activity {
         @JavascriptInterface
         public boolean isIgnoringBatteryOptimizations() {
             return isBatteryOptimizationIgnored();
+        }
+
+        @JavascriptInterface
+        public String getBatteryStatus() {
+            JSONObject obj = new JSONObject();
+            try {
+                int level = -1;
+                boolean charging = false;
+                Intent batteryStatus = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (batteryStatus != null) {
+                    int rawLevel = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                    if (rawLevel >= 0 && scale > 0) {
+                        level = Math.round((rawLevel * 100f) / scale);
+                    }
+                    int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                    charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                            || status == BatteryManager.BATTERY_STATUS_FULL;
+                }
+                if (level < 0) {
+                    BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+                    if (bm != null) {
+                        int cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                        if (cap >= 0 && cap <= 100) level = cap;
+                    }
+                }
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                boolean powerSave = pm != null && pm.isPowerSaveMode();
+                if (level >= 0) obj.put("level", level);
+                else obj.put("level", JSONObject.NULL);
+                obj.put("charging", charging);
+                obj.put("powerSaveMode", powerSave);
+            } catch (Exception ignored) {
+            }
+            return obj.toString();
         }
 
         @JavascriptInterface

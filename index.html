@@ -8,7 +8,7 @@
     />
     <meta name="site-kind" content="software" />
     <meta name="page-type" content="software" />
-    <meta name="theme-color" content="#1c1c1c" />
+    <meta name="theme-color" content="#f4f7f5" />
     <meta property="og:title" content="WAYORA — Evening route app for commuters" />
     <meta property="og:description" content="Compare routes by open shop hours, passing-time street activity, flood screening, and Guardian SafeTrack." />
     <meta property="og:type" content="website" />
@@ -29,7 +29,34 @@
     <link data-landing-kit="1" rel="stylesheet" href="/assets/layout/layout.css" />
     <link data-landing-kit="1" rel="stylesheet" href="/assets/icons/icon.css" />
     <style data-landing-kit="1">
-      :root {
+      :root,
+      html[data-theme="light"] {
+        --p-bg: #f4f7f5;
+        --p-surface: #ffffff;
+        --p-ink: #121c18;
+        --p-muted: #56655f;
+        --p-accent: #16a34a;
+        --p-accent-ink: #ffffff;
+        --p-action: #121c18;
+        --p-action-ink: #ffffff;
+        --p-inv-bg: #121c18;
+        --p-inv-surface: #1b2823;
+        --p-inv-ink: #f4f7f5;
+        --p-inv-muted: #98aba3;
+        --p-inv-accent: #86efac;
+        --p-inv-accent-ink: #0e1712;
+        --p-inv-action: #f4f7f5;
+        --p-inv-action-ink: #121c18;
+        --font-display: "Mona Sans", system-ui, -apple-system, sans-serif;
+        --font-text: "Mona Sans", system-ui, -apple-system, sans-serif;
+        --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+        --display-weight: 500;
+        --display-tracking: -0.025em;
+        --display-tracking-xl: -0.036em;
+        --ly-scale: 1;
+      }
+
+      html[data-theme="dark"] {
         --p-bg: #1c1c1c;
         --p-surface: #262626;
         --p-ink: #f1f1ef;
@@ -46,17 +73,23 @@
         --p-inv-accent-ink: #f1f1ef;
         --p-inv-action: #1c1c1c;
         --p-inv-action-ink: #f1f1ef;
-        --font-display: "Mona Sans", system-ui, -apple-system, sans-serif;
-        --font-text: "Mona Sans", system-ui, -apple-system, sans-serif;
-        --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
-        --display-weight: 500;
-        --display-tracking: -0.025em;
-        --display-tracking-xl: -0.036em;
-        --ly-scale: 1;
       }
     </style>
     <script>
       (function () {
+        var theme = "light";
+        try {
+          if (window.localStorage && window.localStorage.getItem("wayora_theme_v1") === "dark") {
+            theme = "dark";
+          }
+        } catch (e) {}
+        var root = document.documentElement;
+        root.dataset.theme = theme;
+        root.classList.toggle("dark", theme === "dark");
+        root.classList.toggle("light", theme === "light");
+        root.style.colorScheme = theme;
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute("content", theme === "dark" ? "#0b1011" : "#f4f7f5");
         var path = window.location.pathname || "/";
         if (path !== "/" && path !== "/index.html") {
           document.querySelectorAll('[data-landing-kit="1"]').forEach(function (el) {
@@ -136,7 +169,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>WAYORA — Evening route awareness for commuters</title>
   </head>
-  <body style="margin: 0; background: #1c1c1c">
+  <body style="margin: 0; background: var(--p-bg, #f4f7f5)">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

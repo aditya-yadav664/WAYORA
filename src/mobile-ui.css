@@ -231,34 +231,40 @@ html.wayora-native-app .mobile-drawer-backdrop {
 }
 
 @media (max-width: 767px) {
+  /* Floating frosted-glass pill dock matching website LiquidNavbar (Img 1) */
   .mobile-bottom-nav {
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 48;
-    height: calc(var(--mobile-bnav-h) + var(--safe-bottom));
-    padding: 2px max(6px, var(--safe-right)) calc(2px + var(--safe-bottom)) max(6px, var(--safe-left));
-    background: rgba(11, 17, 19, 0.96);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    left: max(10px, var(--safe-left));
+    right: max(10px, var(--safe-right));
+    bottom: calc(10px + var(--safe-bottom));
+    z-index: 9050;
+    height: 54px;
+    padding: 5px;
+    border-radius: 999px;
+    background: linear-gradient(155deg, rgba(16, 26, 25, 0.78), rgba(9, 15, 17, 0.68));
+    backdrop-filter: blur(14px) saturate(1.38);
+    -webkit-backdrop-filter: blur(14px) saturate(1.38);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.24),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+      0 14px 34px -8px rgba(0, 0, 0, 0.68);
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 2px;
+    gap: 3px;
     align-items: center;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
   }
 
   .mobile-bottom-nav.native-app-nav {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    height: calc(54px + var(--safe-bottom));
-    padding-top: 4px;
-    padding-bottom: calc(4px + var(--safe-bottom));
-    background: rgba(8, 14, 15, 0.94);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    border-top-color: rgba(197, 243, 106, 0.14);
-    box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.24);
+    height: 54px;
+    padding: 5px;
+    background: linear-gradient(155deg, rgba(16, 26, 25, 0.8), rgba(9, 15, 17, 0.72));
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.22),
+      0 14px 34px -8px rgba(0, 0, 0, 0.68);
   }
 
   .mobile-bottom-nav.native-app-nav.has-gemini {
@@ -271,39 +277,93 @@ html.wayora-native-app .mobile-drawer-backdrop {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 1.5px;
-    min-height: 38px;
-    padding: 2px 2px;
-    border-radius: 8px;
-    color: #9cb0ab;
+    gap: 2px;
+    height: 44px;
+    padding: 0 4px;
+    border-radius: 999px;
+    color: rgba(232, 240, 234, 0.72);
     font-size: 10px;
     font-weight: 600;
     line-height: 1.05;
     text-align: center;
     white-space: nowrap;
-    border: 0;
+    border: 1px solid transparent;
     background: transparent;
-    font: inherit;
+    font-family: inherit;
+    text-decoration: none;
     cursor: pointer;
+    transition:
+      color 220ms ease,
+      background 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms ease,
+      box-shadow 260ms ease,
+      transform 180ms cubic-bezier(0.3, 1.4, 0.5, 1);
+  }
+
+  .mobile-bottom-nav a:active,
+  .mobile-bottom-nav button.native-gemini-nav:active {
+    transform: scale(0.95);
   }
 
   .mobile-bottom-nav a[aria-current="page"] {
+    color: #f4f6f1;
+    background:
+      radial-gradient(120% 140% at 30% 0%, rgba(197, 243, 106, 0.26), rgba(197, 243, 106, 0) 60%),
+      rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.32),
+      0 6px 16px -6px rgba(0, 0, 0, 0.65);
+  }
+
+  .mobile-bottom-nav a[aria-current="page"] svg {
     color: #c5f36a;
-    background: rgba(197, 243, 106, 0.12);
+    transform: translateY(-1px) scale(1.06);
   }
 
   .mobile-bottom-nav button.native-gemini-nav {
     color: #c5f36a;
-    background: rgba(197, 243, 106, 0.12);
+    background: rgba(197, 243, 106, 0.1);
+    border-color: rgba(197, 243, 106, 0.24);
   }
 
-  /* Extra bottom breathing room on scrolling pages so fixed bottom nav never covers footer links */
+  /* Extra bottom breathing room on scrolling pages so floating glass dock never covers content */
   body:not(.route-explore):not(.route-track) {
-    padding-bottom: calc(var(--mobile-bnav-h) + var(--safe-bottom));
+    padding-bottom: calc(78px + var(--safe-bottom));
   }
 
-  body.wayora-kb-open .mobile-bottom-nav {
-    display: none !important;
+  body.wayora-kb-open .mobile-bottom-nav,
+  body.wayora-nav-active .mobile-bottom-nav {
+    opacity: 0;
+    transform: translateY(24px);
+    pointer-events: none;
+  }
+
+  /* Light-mode floating frosted-glass pill dock */
+  html[data-theme="light"] .mobile-bottom-nav,
+  html[data-theme="light"] .mobile-bottom-nav.native-app-nav {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.88), rgba(241, 245, 243, 0.82));
+    border-color: rgba(18, 28, 24, 0.14);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.9),
+      0 14px 32px -10px rgba(15, 23, 42, 0.22);
+  }
+  html[data-theme="light"] .mobile-bottom-nav a,
+  html[data-theme="light"] .mobile-bottom-nav button.native-gemini-nav {
+    color: rgba(18, 28, 24, 0.68);
+  }
+  html[data-theme="light"] .mobile-bottom-nav a[aria-current="page"] {
+    color: #0f172a;
+    background:
+      radial-gradient(120% 140% at 30% 0%, rgba(22, 163, 74, 0.18), rgba(22, 163, 74, 0) 60%),
+      rgba(22, 163, 74, 0.1);
+    border-color: rgba(22, 163, 74, 0.32);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.85),
+      0 6px 14px -6px rgba(15, 23, 42, 0.16);
+  }
+  html[data-theme="light"] .mobile-bottom-nav a[aria-current="page"] svg {
+    color: #16a34a;
   }
 }
 

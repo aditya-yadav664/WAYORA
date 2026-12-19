@@ -24,6 +24,7 @@ import {
 import {
   SosDriveRecorder,
   getCachedGoogleProviderToken,
+  getLinkedWayoraDriveFolder,
   isGoogleDriveMarkedGranted,
   requestGoogleDrivePermission,
 } from "./explore/googleDriveSos";
@@ -60,6 +61,9 @@ export function LiveTrackView() {
     thresholdMeters: Number(params.get("threshold")) || 500,
     speedMs: null,
     accuracyM: null,
+    batteryPct: null,
+    isCharging: false,
+    driveFolderLink: params.get("drive") || "",
     updatedAt: hasQueryCoords ? Date.now() : null,
   }));
   const [followCam, setFollowCam] = useState(true);
@@ -379,8 +383,13 @@ export function LiveTrackView() {
         </span>
       </div>
       <div>
-        <small>SYNC &amp; CONNECTION</small>
-        <strong>{connEval.syncLabel}</strong>
+        <small>SYNC &amp; BATTERY</small>
+        <strong>
+          {connEval.syncLabel}
+          {Number.isFinite(Number(snapshot.batteryPct))
+            ? ` · ${Math.round(Number(snapshot.batteryPct))}%${snapshot.isCharging ? " ⚡" : ""}`
+            : ""}
+        </strong>
         <span>
           {hasCoords
             ? `${snapshot.coords[1].toFixed(4)}, ${snapshot.coords[0].toFixed(4)}`
@@ -487,6 +496,13 @@ export function LiveTrackView() {
       </div>
     ) : null;
 
+  const linkedDriveFolderUrl =
+    driveResult?.folderLink ||
+    snapshot.driveFolderLink ||
+    params.get("drive") ||
+    getLinkedWayoraDriveFolder()?.webViewLink ||
+    "";
+
   const actionsJsx = (
     <div className="lt-actions">
       <button
@@ -505,6 +521,18 @@ export function LiveTrackView() {
           rel="noopener noreferrer"
         >
           Google Maps <ArrowUpRight size={13} />
+        </a>
+      )}
+
+      {linkedDriveFolderUrl && (
+        <a
+          className="lt-btn"
+          href={linkedDriveFolderUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open the shared WAYORA SOS Recordings Google Drive folder"
+        >
+          WAYORA Drive Folder <ArrowUpRight size={13} />
         </a>
       )}
 
@@ -599,7 +627,11 @@ export function LiveTrackView() {
                     </strong>
                   </span>
                   <span>Updated: <strong>{ageText}</strong></span>
-                  <span>Points: <strong>{snapshot.trail?.length || 0}</strong></span>
+                  <span>
+                    {Number.isFinite(Number(snapshot.batteryPct))
+                      ? <>Battery: <strong>{Math.round(Number(snapshot.batteryPct))}%{snapshot.isCharging ? " ⚡" : ""}</strong></>
+                      : <>Points: <strong>{snapshot.trail?.length || 0}</strong></>}
+                  </span>
                 </div>
                 {actionsJsx}
               </div>

@@ -1,7 +1,37 @@
 const TOKEN_STORAGE_KEY = "wayora_google_provider_token_v1";
 const DRIVE_GRANTED_KEY = "wayora_google_drive_granted_v1";
+const DRIVE_FOLDER_STORAGE_KEY = "wayora_drive_sos_folder_v1";
 export const DRIVE_AUTH_PENDING_KEY = "wayora_drive_auth_pending_v1";
 export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+export const WAYORA_DRIVE_FOLDER_NAME = "WAYORA SOS Recordings";
+
+export function getLinkedWayoraDriveFolder() {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRIVE_FOLDER_STORAGE_KEY) || "null");
+    return parsed && parsed.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLinkedWayoraDriveFolder(folder) {
+  if (typeof localStorage === "undefined" || !folder?.id) return;
+  try {
+    localStorage.setItem(
+      DRIVE_FOLDER_STORAGE_KEY,
+      JSON.stringify({
+        id: folder.id,
+        name: folder.name || WAYORA_DRIVE_FOLDER_NAME,
+        webViewLink: folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`,
+        sharedWithLink: Boolean(folder.sharedWithLink),
+        updatedAt: Date.now(),
+      }),
+    );
+  } catch {
+    /* ignore */
+  }
+}
 
 export function cacheGoogleProviderToken(session) {
   if (!session?.provider_token || typeof localStorage === "undefined") return null;
@@ -90,8 +120,72 @@ export async function requestGoogleDrivePermission(supabase, returnPath) {
     /* ignore */
   }
   const nativeBridge = typeof window !== "undefined" ? window.WayoraNative : null;
-  const redirectTo =
-    typeof window !== "undefined" ? `${window.location.origin}${targetPath}` : undefined;
+
+  // On Android, prefer Google Play Services AuthorizationClient so the Drive
+  // permission sheet opens natively INSIDE the app (identical to normal Google sign-in).
+  if (nativeBridge && typeof nativeBridge.requestNativeGoogleDriveAuth === "function") {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        delete window.WAYORA_NATIVE_DRIVE_TOKEN;
+        delete window.WAYORA_NATIVE_DRIVE_FALLBACK;
+      };
+      window.WAYORA_NATIVE_DRIVE_TOKEN = async (accessToken) => {
+        cleanup();
+        try {
+          cacheGoogleProviderToken({
+            provider_token: accessToken,
+            expires_in: 3500,
+          });
+          markGoogleDriveGranted(true);
+          try {
+            localStorage.removeItem(DRIVE_AUTH_PENDING_KEY);
+          } catch {
+            /* ignore */
+          }
+          await getOrCreateWayoraDriveFolder(accessToken, { shareWithLink: true });
+          window.dispatchEvent(new CustomEvent("wayora:drive-connected", { detail: { ok: true } }));
+          resolve(true);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      window.WAYORA_NATIVE_DRIVE_FALLBACK = async (reason) => {
+        cleanup();
+        if (/cancel/i.test(String(reason || ""))) {
+          reject(new Error("Google Drive permission was cancelled."));
+          return;
+        }
+        // Fallback to browser OAuth only if Play Services native sheet isn't configured (e.g. SHA-1 mismatch)
+        try {
+          const { data, error } = await supabase.auth.signInWithOAuth({
+            provider: "google",
+            options: {
+              redirectTo: "wayora://auth/callback",
+              scopes: GOOGLE_DRIVE_FILE_SCOPE,
+              queryParams: { include_granted_scopes: "true", prompt: "consent" },
+              skipBrowserRedirect: true,
+            },
+          });
+          if (error) throw error;
+          if (data?.url && typeof nativeBridge.openAuth === "function") {
+            nativeBridge.openAuth(data.url);
+            resolve(true);
+          } else {
+            throw new Error(reason || "Could not start Google Drive authorization.");
+          }
+        } catch (err) {
+          reject(err);
+        }
+      };
+      nativeBridge.requestNativeGoogleDriveAuth();
+    });
+  }
+
+  const redirectTo = nativeBridge
+    ? "wayora://auth/callback"
+    : typeof window !== "undefined"
+      ? `${window.location.origin}${targetPath}`
+      : undefined;
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
@@ -105,42 +199,114 @@ export async function requestGoogleDrivePermission(supabase, returnPath) {
     },
   });
   if (error) throw error;
-  if (nativeBridge && data?.url && typeof nativeBridge.startNativeGoogleSignIn === "function") {
-    nativeBridge.startNativeGoogleSignIn(data.url);
+  if (nativeBridge && data?.url) {
+    if (typeof nativeBridge.openAuth === "function") {
+      const opened = nativeBridge.openAuth(data.url);
+      if (!opened) {
+        throw new Error("Could not open browser for Google Drive authorization.");
+      }
+    } else {
+      window.location.assign(data.url);
+    }
   }
   return true;
 }
 
-async function ensureWayoraSosFolder(accessToken) {
+async function grantAnyoneReadPermission(accessToken, fileId) {
+  if (!accessToken || !fileId) return false;
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ role: "reader", type: "anyone" }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getOrCreateWayoraDriveFolder(accessToken, { shareWithLink = true } = {}) {
   const q = encodeURIComponent(
-    "name='WAYORA SOS Recordings' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+    `name='${WAYORA_DRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
   );
   const searchRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink,shared)&pageSize=1`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   );
   if (!searchRes.ok) {
-    throw new Error(`Google Drive folder check failed (${searchRes.status}).`);
+    const errBody = await searchRes.text().catch(() => "");
+    if (searchRes.status === 401) {
+      markGoogleDriveGranted(false);
+      throw new Error("Google Drive session expired. Please reconnect Drive in Settings.");
+    }
+    if (searchRes.status === 403) {
+      throw new Error("Google Drive permission denied (403). Make sure Drive scope was accepted and Google Drive API is enabled.");
+    }
+    throw new Error(`Google Drive folder check failed (${searchRes.status}): ${errBody.slice(0, 100)}`);
   }
   const found = await searchRes.json();
-  if (found?.files?.[0]?.id) return found.files[0].id;
+  let folder = found?.files?.[0] || null;
 
-  const createRes = await fetch("https://www.googleapis.com/drive/v3/files?fields=id,name", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      name: "WAYORA SOS Recordings",
-      mimeType: "application/vnd.google-apps.folder",
-    }),
-  });
-  if (!createRes.ok) {
-    throw new Error(`Could not create WAYORA SOS Recordings folder (${createRes.status}).`);
+  if (!folder?.id) {
+    const createRes = await fetch(
+      "https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: WAYORA_DRIVE_FOLDER_NAME,
+          mimeType: "application/vnd.google-apps.folder",
+        }),
+      },
+    );
+    if (!createRes.ok) {
+      throw new Error(`Could not create ${WAYORA_DRIVE_FOLDER_NAME} folder (${createRes.status}).`);
+    }
+    folder = await createRes.json();
   }
-  const created = await createRes.json();
-  return created.id;
+
+  let sharedWithLink = Boolean(folder.shared);
+  if (shareWithLink && folder.id && !sharedWithLink) {
+    sharedWithLink = await grantAnyoneReadPermission(accessToken, folder.id);
+  }
+  const normalized = {
+    id: folder.id,
+    name: folder.name || WAYORA_DRIVE_FOLDER_NAME,
+    webViewLink: folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`,
+    sharedWithLink,
+  };
+  saveLinkedWayoraDriveFolder(normalized);
+  return normalized;
+}
+
+export async function listWayoraDriveFolderFiles(accessToken, folderId = "") {
+  if (!accessToken) return [];
+  const targetFolderId = folderId || (await getOrCreateWayoraDriveFolder(accessToken)).id;
+  const q = encodeURIComponent(`'${targetFolderId}' in parents and trashed=false`);
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=25&fields=files(id,name,mimeType,size,createdTime,webViewLink,webContentLink)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not list WAYORA Drive recordings (${res.status}).`);
+  }
+  const data = await res.json();
+  return Array.isArray(data?.files) ? data.files : [];
+}
+
+async function ensureWayoraSosFolder(accessToken) {
+  const folder = await getOrCreateWayoraDriveFolder(accessToken, { shareWithLink: true });
+  return folder;
 }
 
 async function uploadBlobToGoogleDrive({ accessToken, folderId, fileName, mimeType, blob }) {
@@ -392,7 +558,8 @@ export class SosDriveRecorder {
       };
     }
 
-    const folderId = await ensureWayoraSosFolder(accessToken);
+    const folder = await ensureWayoraSosFolder(accessToken);
+    const folderId = folder.id;
     const videoFile = await uploadBlobToGoogleDrive({
       accessToken,
       folderId,
@@ -407,9 +574,15 @@ export class SosDriveRecorder {
       mimeType: "application/json",
       blob: new Blob([gpsPayload], { type: "application/json" }),
     });
+    await Promise.allSettled([
+      grantAnyoneReadPermission(accessToken, videoFile?.id),
+      grantAnyoneReadPermission(accessToken, gpsFile?.id),
+    ]);
 
     return {
       ok: true,
+      folderId,
+      folderLink: folder.webViewLink || `https://drive.google.com/drive/folders/${folderId}`,
       videoLink: videoFile.webViewLink || "",
       gpsLink: gpsFile.webViewLink || "",
       videoName,

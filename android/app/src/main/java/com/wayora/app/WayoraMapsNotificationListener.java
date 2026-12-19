@@ -27,7 +27,7 @@ public class WayoraMapsNotificationListener extends NotificationListenerService 
         if (!Settings.canDrawOverlays(this)) return;
 
         Notification notif = sbn.getNotification();
-        if (notif == null || (notif.flags & Notification.FLAG_ONGOING_EVENT) == 0) return;
+        if (notif == null) return;
 
         Bundle extras = notif.extras;
         if (extras == null) return;
@@ -39,6 +39,11 @@ public class WayoraMapsNotificationListener extends NotificationListenerService 
         String text = textCs != null ? textCs.toString().trim() : "";
         String sub = subCs != null ? subCs.toString().trim() : "";
         if (TextUtils.isEmpty(title) && TextUtils.isEmpty(text)) return;
+
+        boolean isNavNotif = (notif.flags & Notification.FLAG_ONGOING_EVENT) != 0
+                || Notification.CATEGORY_NAVIGATION.equals(notif.category)
+                || text.matches(".*\\b(min|hr|km|m|ETA|arrival)\\b.*");
+        if (!isNavNotif) return;
 
         Intent svc = new Intent(this, WayoraCompanionOverlayService.class);
         svc.setAction(WayoraCompanionOverlayService.ACTION_UPDATE);
@@ -52,7 +57,9 @@ public class WayoraMapsNotificationListener extends NotificationListenerService 
     public void onNotificationRemoved(StatusBarNotification sbn) {
         if (sbn == null || !GMAPS_PACKAGE.equals(sbn.getPackageName())) return;
         Notification notif = sbn.getNotification();
-        if (notif == null || (notif.flags & Notification.FLAG_ONGOING_EVENT) == 0) return;
+        if (notif == null) return;
+        if ((notif.flags & Notification.FLAG_ONGOING_EVENT) == 0
+                && !Notification.CATEGORY_NAVIGATION.equals(notif.category)) return;
 
         Intent svc = new Intent(this, WayoraCompanionOverlayService.class);
         svc.setAction(WayoraCompanionOverlayService.ACTION_HIDE);

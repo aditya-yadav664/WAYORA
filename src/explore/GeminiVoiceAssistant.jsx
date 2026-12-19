@@ -65,11 +65,24 @@ export function GeminiVoiceAssistant({
   onOpenChange,
   wakeEnabled = true,
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => {
+    if (typeof sessionStorage === "undefined") return false;
+    try {
+      return sessionStorage.getItem("wayora_wavy_open") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [expanded, setExpanded] = useState(false);
   const [kbOpen, setKbOpen] = useState(false);
 
   useEffect(() => {
+    try {
+      if (open) sessionStorage.setItem("wayora_wavy_open", "1");
+      else sessionStorage.removeItem("wayora_wavy_open");
+    } catch {
+      /* ignore */
+    }
     onOpenChange?.(open);
     if (!open) {
       setExpanded(false);
@@ -105,6 +118,8 @@ export function GeminiVoiceAssistant({
   const sessionRef = useRef(null);
   const latestRef = useRef({ getContext, onToolCall });
   const feedEndRef = useRef(null);
+  const fallbackInFlightRef = useRef(false);
+  const lastUserPromptRef = useRef("");
 
   latestRef.current = { getContext, onToolCall };
 
@@ -200,10 +215,37 @@ export function GeminiVoiceAssistant({
     const commonCallbacks = {
       getContext: () => latestRef.current.getContext?.(),
       onToolCall: (name, args) => latestRef.current.onToolCall?.(name, args),
-      onState: (nextState) => setState(nextState),
+      onState: (nextState) => {
+        if (nextState === "idle" && !fallbackInFlightRef.current) {
+          sessionRef.current = null;
+        }
+        setState(nextState);
+      },
       onTranscript: appendTranscript,
       onMicLevel: (lvl) => setMicLevel((prev) => prev * 0.45 + lvl * 0.55),
       onError: (msg) => setError(msg),
+    };
+
+    const switchToFallbackSession = async (pendingText = "") => {
+      if (fallbackInFlightRef.current) return false;
+      fallbackInFlightRef.current = true;
+      try {
+        sessionRef.current?.stop();
+        const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
+        sessionRef.current = fallbackSess;
+        setError("");
+        await fallbackSess.connect({ enableMic: true });
+        if (pendingText) {
+          await fallbackSess.sendText(pendingText);
+        }
+        return true;
+      } catch (err) {
+        setError(err?.message || "Could not start Wavy voice recognition.");
+        setState("idle");
+        return false;
+      } finally {
+        fallbackInFlightRef.current = false;
+      }
     };
 
     try {
@@ -214,19 +256,27 @@ export function GeminiVoiceAssistant({
       const token = await requestGeminiLiveToken();
       const credentials = [envKey, token].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
       for (const cred of credentials) {
-        const liveSess = new GeminiLiveSession({ apiKey: cred, ...commonCallbacks });
+        const liveSess = new GeminiLiveSession({
+          apiKey: cred,
+          ...commonCallbacks,
+          onUnexpectedClose: () => {
+            // Seamlessly fall back to Flash Lite turn session on Live WebSocket internal/1011 drops
+            const retryText =
+              state === "thinking" && lastUserPromptRef.current ? lastUserPromptRef.current : "";
+            lastUserPromptRef.current = "";
+            void switchToFallbackSession(retryText);
+          },
+        });
         sessionRef.current = liveSess;
         try {
           await liveSess.connect({ enableMic: true });
           return true;
         } catch {
           liveSess.stop();
+          sessionRef.current = null;
         }
       }
-      const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
-      sessionRef.current = fallbackSess;
-      await fallbackSess.connect({ enableMic: true });
-      return true;
+      return await switchToFallbackSession();
     } catch (err) {
       setError(err?.message || "Could not start Wavy voice recognition.");
       setState("idle");
@@ -392,14 +442,36 @@ export function GeminiVoiceAssistant({
     sessionRef.current.setMuted(next);
   }
 
-  function sendQuickPrompt(txt) {
+  function isSessionAlive(sess) {
+    if (!sess || sess.closed) return false;
+    if (typeof WebSocket !== "undefined" && "ws" in sess) {
+      return Boolean(sess.ws && sess.ws.readyState === WebSocket.OPEN && sess.setupDone);
+    }
+    return Boolean(sess.active);
+  }
+
+  async function sendQuickPrompt(txt) {
     if (!txt) return;
-    if (!sessionRef.current) {
-      startLiveSession().then(() => {
-        setTimeout(() => sessionRef.current?.sendText(txt), 350);
-      });
-    } else {
-      sessionRef.current.sendText(txt);
+    lastUserPromptRef.current = txt;
+    setError("");
+    const current = sessionRef.current;
+    if (!isSessionAlive(current)) {
+      const ok = await startLiveSession();
+      if (ok && sessionRef.current) {
+        const sent = await sessionRef.current.sendText(txt);
+        if (sent === false) {
+          sessionRef.current?.stop();
+          sessionRef.current = null;
+        }
+      }
+      return;
+    }
+    const sent = await current.sendText(txt);
+    if (sent === false) {
+      const ok = await startLiveSession();
+      if (ok && sessionRef.current) {
+        await sessionRef.current.sendText(txt);
+      }
     }
   }
 

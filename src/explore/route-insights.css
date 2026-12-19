@@ -26,6 +26,10 @@
 }
 
 .insights-topbar {
+  position: static;
+  top: auto;
+  z-index: auto;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -663,3 +667,182 @@
   color: #38bdf8;
   font-weight: 700;
 }
+
+/* ── Route Insights & Map Scope Bar Light Mode Calibration ──────────────── */
+html:not([data-theme="dark"]) .insights-dialog {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: linear-gradient(165deg, #ffffff 0%, #f8fafc 100%);
+  color: #0f172a;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.22);
+}
+
+html:not([data-theme="dark"]) .insights-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.42);
+}
+
+html:not([data-theme="dark"]) .insights-topbar {
+  background: #ffffff;
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+html:not([data-theme="dark"]) .insights-tabs button {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: #f8fafc;
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .insights-tabs button[aria-selected="true"] {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #166534;
+  box-shadow: none;
+}
+
+html:not([data-theme="dark"]) .insights-close {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: #f1f5f9;
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .score-hero h2,
+html:not([data-theme="dark"]) .score-ring b,
+html:not([data-theme="dark"]) .glass-factor-card h3,
+html:not([data-theme="dark"]) .factor-text strong,
+html:not([data-theme="dark"]) .factor-pts,
+html:not([data-theme="dark"]) .compare-head h4,
+html:not([data-theme="dark"]) .compare-metrics dd,
+html:not([data-theme="dark"]) .cctv-meter-labels,
+html:not([data-theme="dark"]) .insights-trigger-btn {
+  color: #0f172a;
+}
+
+html:not([data-theme="dark"]) .score-hero p,
+html:not([data-theme="dark"]) .score-ring b small,
+html:not([data-theme="dark"]) .factor-text p,
+html:not([data-theme="dark"]) .compare-metrics dt,
+html:not([data-theme="dark"]) .cctv-legend-bar,
+html:not([data-theme="dark"]) .cctv-weights-head,
+html:not([data-theme="dark"]) .cctv-meter-labels span small,
+html:not([data-theme="dark"]) .insights-trigger-btn small {
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .score-ring circle:first-child {
+  stroke: #e2e8f0;
+}
+
+html:not([data-theme="dark"]) .score-ring circle:last-child {
+  stroke: #16a34a;
+}
+
+html:not([data-theme="dark"]) .travel-by-box,
+html:not([data-theme="dark"]) .glass-factor-card,
+html:not([data-theme="dark"]) .compare-card,
+html:not([data-theme="dark"]) .cctv-weights-card {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: none;
+}
+
+html:not([data-theme="dark"]) .travel-by-box span {
+  color: #334155;
+}
+
+html:not([data-theme="dark"]) .travel-by-buttons button {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: #ffffff;
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .travel-by-buttons button[aria-pressed="true"] {
+  border-color: #16a34a;
+  color: #15803d;
+  background: #dcfce7;
+  box-shadow: none;
+}
+
+html:not([data-theme="dark"]) .glass-card-kicker {
+  color: #15803d;
+}
+
+html:not([data-theme="dark"]) .factor-row {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+html:not([data-theme="dark"]) .factor-pts.muted {
+  color: #b45309;
+}
+
+html:not([data-theme="dark"]) .compare-card.active {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+
+html:not([data-theme="dark"]) .compare-pill {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+html:not([data-theme="dark"]) .compare-metrics div {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+html:not([data-theme="dark"]) .cctv-weights-head strong {
+  color: #0284c7;
+}
+
+html:not([data-theme="dark"]) .cctv-bar-track {
+  background: #e2e8f0;
+}
+
+html:not([data-theme="dark"]) .insights-btn {
+  border-color: rgba(2, 132, 199, 0.35);
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+html:not([data-theme="dark"]) .insights-btn[aria-pressed="true"] {
+  background: #0284c7;
+  border-color: #0369a1;
+  color: #ffffff;
+}
+
+html:not([data-theme="dark"]) .insights-trigger-btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+html:not([data-theme="dark"]) .insights-trigger-btn:hover {
+  border-color: #16a34a;
+}
+
+html:not([data-theme="dark"]) .insights-trigger-btn.cctv {
+  border-color: rgba(2, 132, 199, 0.32);
+}
+
+html:not([data-theme="dark"]) .poi-scope-bar {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+html:not([data-theme="dark"]) .poi-scope-bar button {
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .poi-scope-bar button:hover {
+  color: #0f172a;
+}
+
+html:not([data-theme="dark"]) .poi-scope-bar button[aria-pressed="true"] {
+  background: #dcfce7;
+  color: #15803d;
+  box-shadow: inset 0 0 0 1px rgba(22, 163, 74, 0.42);
+}
+
+html:not([data-theme="dark"]) .maptools button[aria-pressed="true"] {
+  color: #0284c7;
+}
+

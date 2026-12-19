@@ -52,8 +52,8 @@ public final class NavigationTrackingService extends Service implements Location
     private static final String PREFS = "wayora_navigation_service";
     private static final String PREF_ROUTE = "active_route_json";
     private static final String PREF_PROGRESS = "latest_progress_json";
-    private static final long UPDATE_INTERVAL_MS = 2800L;
-    private static final float UPDATE_DISTANCE_METRES = 5f;
+    private static final long UPDATE_INTERVAL_MS = 4500L;
+    private static final float UPDATE_DISTANCE_METRES = 10f;
     private static volatile boolean serviceRunning = false;
 
     private LocationManager locationManager;

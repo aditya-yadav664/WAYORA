@@ -279,6 +279,30 @@ export const WAYORA_TOOL_DECLARATIONS = [
       },
     },
   },
+  {
+    name: "get_acoustic_intelligence",
+    description:
+      "Read live & aggregated acoustic street activity intelligence: active time window, nearby road segment sound classifications (crowd chatter, traffic, quiet stretch, horn/siren spike), route acoustic support summary, and Android on-device acoustic classifier status. Optionally start/stop sensing or switch time window.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        timeWindow: {
+          type: "STRING",
+          description: "Optional time window filter: 'evening', 'late_evening', 'night', or 'early_morning'",
+        },
+        startSensing: {
+          type: "BOOLEAN",
+          description: "Set true to start on-device acoustic sensing or false to stop it.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_sos_drive_recordings",
+    description:
+      "Inspect the user's linked 'WAYORA SOS Recordings' Google Drive folder: returns the shared Drive folder link and lists saved SOS video, audio, and GPS JSON recordings inside that folder.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
 ];
 
 export function getStoredGeminiKey() {
@@ -408,7 +432,7 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
               "You have FULL access to ALL WAYORA live data + tools + Google Search:",
               "1) Live GPS & reverse-geocoded street address (get_live_location).",
               "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) & Namma Metro schedules + nearby open shops/hospitals/police/ATMs (find_nearby_places / find_places_along_route).",
-              "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports, hazards, 2W road anomalies like speed breakers/potholes, acoustic spikes, offline Vault, and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
+              "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports, hazards, 2W road anomalies like speed breakers/potholes, full acoustic street intelligence & classifier control (get_acoustic_intelligence), offline Vault, SOS Google Drive folder & recordings list (get_sos_drive_recordings), and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
               "4) Full navigation & foreground screen control: after a phone-home wake phrase, treat any trailing request for directions, a route, or a destination as a direct request to open WAYORA and plan the route immediately. Call plan_route with the user's destination, use current GPS if no origin was spoken, and set autoStartNav:true when they say take me, go to, navigate, start directions, or equivalent. Then call open_navigation_screen({ path: '/explore' }) so the phone foregrounds the live map. For ambiguous destinations, ask one concise follow-up in the user's language.",
               "5) Guardian stream & battery control (configure_guardian_stream): independently enable or disable camera, microphone, and GPS when the user asks. Examples: 'turn camera on', 'mute guardian audio', 'send only GPS', 'turn off camera and mic to save battery', 'use HD video', or 'stop all sharing'. Call the tool immediately. Streaming requires an active SafeTrack SOS session and permissions; never claim a stream started unless the app confirms it.",
               "6) PROACTIVE SUSPICION & SAFETY QUESTIONS: Whenever you receive a [SYSTEM SAFETY EVENT], [ROUTE SAFETY AHEAD], or notice anomalies in telemetry (off-route at night, prolonged unexpected pause on a dark/quiet road, vehicle deviation, loud acoustic spike, or hesitant/distressed user speech), immediately ask 1 brief, calm question checking if they are alright and offering help ('Should I alert your Guardian or route to an open safe shop?'). Act via respond_to_safety_warning({ action: 'user_safe' | 'escalate_guardian' | 'switch_safest_route' }).",
@@ -615,7 +639,7 @@ registerProcessor("wayora-mic-processor", WayoraMicProcessor);
 `;
 
 export class GeminiLiveSession {
-  constructor({ apiKey, getContext, onToolCall, onState, onTranscript, onMicLevel, onError }) {
+  constructor({ apiKey, getContext, onToolCall, onState, onTranscript, onMicLevel, onError, onUnexpectedClose }) {
     this.apiKey = apiKey;
     this.getContext = getContext;
     this.onToolCall = onToolCall;
@@ -623,6 +647,7 @@ export class GeminiLiveSession {
     this.onTranscript = onTranscript;
     this.onMicLevel = onMicLevel;
     this.onError = onError;
+    this.onUnexpectedClose = onUnexpectedClose;
 
     this.ws = null;
     this.micStream = null;
@@ -719,8 +744,9 @@ export class GeminiLiveSession {
         if (!settled) {
           settled = true;
           reject(err);
-        } else {
-          this.onError?.(err.message);
+        } else if (!this.closed) {
+          this.stop();
+          this.onUnexpectedClose?.(err.message);
         }
       };
 
@@ -730,8 +756,8 @@ export class GeminiLiveSession {
           settled = true;
           reject(Error(reason || `Gemini Live closed (${ev.code})`));
         } else if (!this.closed) {
-          this.onError?.(reason || "Gemini Live session ended.");
           this.stop();
+          this.onUnexpectedClose?.(reason || `Gemini Live session ended (${ev?.code || 1011}).`);
         }
       };
     });
@@ -962,7 +988,8 @@ export class GeminiLiveSession {
 
   sendText(text) {
     const clean = String(text || "").trim();
-    if (!clean || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!clean) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return false;
     this.interruptPlayback();
     this.userInterrupted = false;
     this.onTranscript?.({ role: "user", text: clean, final: true });
@@ -975,6 +1002,7 @@ export class GeminiLiveSession {
       }),
     );
     this.onState?.("thinking");
+    return true;
   }
 
   interruptPlayback() {

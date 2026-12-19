@@ -52,57 +52,59 @@ export function DeparturePicker({
 
   return (
     <div className="dp-root">
-      <span className="dp-label">
-        Departure · India Standard Time
-        {liveNow && <span className="dp-live-pill">● Live</span>}
-      </span>
+      <div className="dp-head-row">
+        <span className="dp-label">Departure · IST</span>
+        {liveNow && <span className="dp-live-pill">Live</span>}
+      </div>
 
-      <button
-        type="button"
-        className={`dp-trigger ${expanded ? "open" : ""}`}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <span className="dp-trigger-left">
-          <Calendar size={14} className="dp-icon" />
-          <strong>{dayLabel}</strong>
-        </span>
-        <span className="dp-trigger-right">
-          <Clock3 size={14} className="dp-icon" />
-          <strong>{dt.toFormat("h:mm a")}</strong>
-          <ChevronDown size={15} className={`dp-caret ${expanded ? "flipped" : ""}`} />
-        </span>
-      </button>
+      <div className={`dp-card ${expanded ? "open" : ""}`}>
+        <button
+          type="button"
+          className={`dp-trigger ${expanded ? "open" : ""}`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span className="dp-trigger-left">
+            <Calendar size={14} className="dp-icon" />
+            <strong>{dayLabel}</strong>
+          </span>
+          <span className="dp-trigger-right">
+            <Clock3 size={14} className="dp-icon" />
+            <strong>{dt.toFormat("h:mm a")}</strong>
+            <ChevronDown size={14} className={`dp-caret ${expanded ? "flipped" : ""}`} />
+          </span>
+        </button>
 
-      <div className="departure-chips" aria-label="Quick departure time">
-        <button
-          type="button"
-          aria-pressed={liveNow}
-          onClick={() =>
-            onResetNow
-              ? onResetNow()
-              : emit(DateTime.now().setZone(zone))
-          }
-        >
-          Now
-        </button>
-        <button
-          type="button"
-          aria-pressed={dt.hour === 21 && dt.minute === 30}
-          onClick={() => emit(dt.set({ hour: 21, minute: 30 }))}
-        >
-          9:30 PM
-        </button>
-        <button
-          type="button"
-          aria-pressed={dt.hour === 23 && dt.minute === 0}
-          onClick={() => emit(dt.set({ hour: 23, minute: 0 }))}
-        >
-          11:00 PM
-        </button>
-        <button type="button" onClick={() => emit(dt.plus({ hours: 1 }))}>
-          +1 hr
-        </button>
+        <div className="departure-chips" aria-label="Quick departure time">
+          <button
+            type="button"
+            aria-pressed={liveNow}
+            onClick={() =>
+              onResetNow
+                ? onResetNow()
+                : emit(DateTime.now().setZone(zone))
+            }
+          >
+            Now
+          </button>
+          <button
+            type="button"
+            aria-pressed={dt.hour === 21 && dt.minute === 30}
+            onClick={() => emit(dt.set({ hour: 21, minute: 30 }))}
+          >
+            9:30 PM
+          </button>
+          <button
+            type="button"
+            aria-pressed={dt.hour === 23 && dt.minute === 0}
+            onClick={() => emit(dt.set({ hour: 23, minute: 0 }))}
+          >
+            11:00 PM
+          </button>
+          <button type="button" onClick={() => emit(dt.plus({ hours: 1 }))}>
+            +1 hr
+          </button>
+        </div>
       </div>
 
       {expanded && (

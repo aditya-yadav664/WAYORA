@@ -1,4 +1,5 @@
 import { supabase } from "../supabase.js";
+import { getLinkedWayoraDriveFolder } from "./googleDriveSos.js";
 
 const TRACK_STORAGE_PREFIX = "wayora_live_track_";
 const SESSION_ID_KEY = "wayora_safety_session_id";
@@ -28,19 +29,22 @@ export function buildLiveTrackUrl({
   coords = null,
   offRouteMetres = 0,
   thresholdMeters = 500,
+  driveFolderLink = "",
   originOverride = "",
 } = {}) {
   // Android's bundled WebView needs a public URL in email links so Android
   // App Links can open the same /track route in an installed WAYORA app.
   const isNativeApp =
     typeof window !== "undefined" && Boolean(window.WayoraNative);
+  const configuredPublicOrigin =
+    (typeof import.meta !== "undefined" && import.meta.env?.VITE_PUBLIC_APP_URL) || "";
   const origin =
     originOverride ||
     (isNativeApp
-      ? "https://wayora.ai.studio"
+      ? configuredPublicOrigin || "https://wayora.ai.studio"
       : typeof window !== "undefined"
         ? window.location.origin
-        : "https://wayora.ai.studio");
+        : configuredPublicOrigin || "https://wayora.ai.studio");
   const sid = sessionId || getOrCreateSafetySessionId();
   const params = new URLSearchParams({
     sid,
@@ -59,6 +63,10 @@ export function buildLiveTrackUrl({
   ) {
     params.set("lat", coords[1].toFixed(6));
     params.set("lng", coords[0].toFixed(6));
+  }
+  const resolvedDriveLink = driveFolderLink || getLinkedWayoraDriveFolder()?.webViewLink || "";
+  if (resolvedDriveLink) {
+    params.set("drive", resolvedDriveLink);
   }
   return `${origin}/track?${params.toString()}`;
 }

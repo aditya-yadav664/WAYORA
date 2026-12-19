@@ -79,7 +79,7 @@ export function useReports() {
     read();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") read();
-    }, 60000);
+    }, 180000);
     return () => {
       active = false;
       c.abort();

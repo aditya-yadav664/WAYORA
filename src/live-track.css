@@ -1,6 +1,6 @@
 .lt-shell {
   position: relative;
-  height: calc(100dvh - 70px);
+  height: 100dvh;
   width: 100%;
   overflow: hidden;
   background: #070b0d;
@@ -13,17 +13,19 @@
 
 .lt-hud {
   position: absolute;
-  top: 18px;
+  top: 72px;
   left: 18px;
   width: min(440px, calc(100vw - 36px));
   z-index: 20;
-  background: rgba(10, 17, 20, 0.78);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 20px;
+  background: linear-gradient(155deg, rgba(16, 26, 25, 0.84), rgba(9, 15, 17, 0.78));
+  backdrop-filter: blur(12px) saturate(1.3);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 22px;
   padding: 18px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.18),
+    0 24px 60px rgba(0, 0, 0, 0.56);
   display: grid;
   gap: 12px;
   color: #f8fafc;
@@ -251,3 +253,82 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Light/Dark Theme Overrides from wayora (4) ── */
+/* ── Light Mode Recalibration ──────────────────────────────────────────── */
+html:not([data-theme="dark"]) .lt-shell {
+  background: #edf3ef;
+}
+html:not([data-theme="dark"]) .lt-hud {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 32, 26, 0.12);
+  box-shadow: 0 20px 50px rgba(15, 28, 22, 0.14);
+  color: #111c17;
+}
+html:not([data-theme="dark"]) .lt-status-pill.ok {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.3);
+}
+html:not([data-theme="dark"]) .lt-status-pill.alert {
+  background: rgba(225, 29, 72, 0.12);
+  color: #be123c;
+  border-color: rgba(225, 29, 72, 0.3);
+}
+html:not([data-theme="dark"]) .lt-status-pill.waiting {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.3);
+}
+html:not([data-theme="dark"]) .lt-reconnect-note {
+  color: #b45309;
+}
+html:not([data-theme="dark"]) .lt-sid,
+html:not([data-theme="dark"]) .lt-telemetry-grid small,
+html:not([data-theme="dark"]) .lt-telemetry-grid span {
+  color: #5b6e67;
+}
+html:not([data-theme="dark"]) .lt-dest {
+  color: #475569;
+}
+html:not([data-theme="dark"]) .lt-telemetry-grid > div {
+  background: #f6f9f7;
+  border-color: rgba(15, 32, 26, 0.09);
+}
+html:not([data-theme="dark"]) .lt-danger {
+  color: #be123c;
+}
+html:not([data-theme="dark"]) .lt-ok {
+  color: #15803d;
+}
+html:not([data-theme="dark"]) .lt-btn {
+  background: #f3f7f4;
+  border-color: rgba(15, 32, 26, 0.14);
+  color: #1e293b;
+}
+html:not([data-theme="dark"]) .lt-btn.active {
+  border-color: #0284c7;
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.1);
+}
+html:not([data-theme="dark"]) .lt-btn.stop {
+  border-color: #e11d48;
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.1);
+}
+html:not([data-theme="dark"]) .lt-btn.primary {
+  background: #16a34a;
+  color: #ffffff;
+}
+@media (max-width: 767px) {
+  html:not([data-theme="dark"]) .lt-mobile-recenter {
+    background: rgba(255, 255, 255, 0.94);
+    border-color: rgba(2, 132, 199, 0.35);
+    color: #0284c7;
+    box-shadow: 0 4px 12px rgba(15, 28, 22, 0.12);
+  }
+  html:not([data-theme="dark"]) .lt-mobile-kpis {
+    color: #475569;
+  }
+}
+
