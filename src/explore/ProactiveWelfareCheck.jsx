@@ -15,6 +15,13 @@ import {
 } from "lucide-react";
 import { buildLiveTrackUrl, startDistressWebRtcHost } from "./liveTracking";
 import { speakNativeText } from "./nativeTts";
+import {
+  SosDriveRecorder,
+  getCachedGoogleProviderToken,
+  isGoogleDriveMarkedGranted,
+  requestGoogleDrivePermission,
+} from "./googleDriveSos";
+import { supabase } from "../supabase";
 
 function pcmBytesChunksToWavDataUrl(base64Chunks, sampleRate = 16000) {
   let totalLen = 0;
@@ -183,6 +190,75 @@ export function ProactiveWelfareCheck({
   const [recordingSec, setRecordingSec] = useState(0);
   const [captureError, setCaptureError] = useState("");
   const [captureNotice, setCaptureNotice] = useState("");
+  const driveRecorderRef = useRef(null);
+  const [driveRecording, setDriveRecording] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveResult, setDriveResult] = useState(null);
+  const [driveError, setDriveError] = useState("");
+
+  async function toggleUserDriveRecording() {
+    setDriveError("");
+    if (driveRecording && driveRecorderRef.current) {
+      setDriveBusy(true);
+      try {
+        const token = getCachedGoogleProviderToken();
+        const res = await driveRecorderRef.current.stopAndUpload({
+          accessToken: token,
+          sessionId: sessionId || "sos",
+          role: "traveler",
+        });
+        setDriveRecording(false);
+        if (res?.ok) {
+          setDriveResult(res);
+        } else if (res?.needsAuth) {
+          setDriveError("Google Drive session expired. Reconnect Drive to upload.");
+        }
+      } catch (err) {
+        setDriveRecording(false);
+        setDriveError(err?.message || "Google Drive upload failed.");
+      } finally {
+        setDriveBusy(false);
+      }
+      return;
+    }
+
+    if (!isGoogleDriveMarkedGranted()) {
+      onChangeStreamPrefs?.({ ...streamPrefs, enableGoogleDriveSosRecording: true });
+      try {
+        await requestGoogleDrivePermission(
+          supabase,
+          `${window.location.pathname}${window.location.search}`,
+        );
+      } catch (err) {
+        setDriveError(err?.message || "Could not start Google Drive authorization.");
+      }
+      return;
+    }
+
+    try {
+      const rec = new SosDriveRecorder();
+      rec.start({
+        getVideoElement: () => videoRef.current,
+        getRelayFrameUrl: () => null,
+        getMediaStream: () => streamRef.current,
+        getLocationSnapshot: () => {
+          try {
+            const raw = localStorage.getItem("wayora_last_live_coords_v1");
+            return raw ? JSON.parse(raw) : null;
+          } catch {
+            return null;
+          }
+        },
+        sessionId: sessionId || "sos",
+        role: "traveler",
+      });
+      driveRecorderRef.current = rec;
+      setDriveResult(null);
+      setDriveRecording(true);
+    } catch (err) {
+      setDriveError(err?.message || "Could not start Google Drive SOS recording.");
+    }
+  }
   const [captureRetrySeq, setCaptureRetrySeq] = useState(0);
   const [copiedGuardianUrl, setCopiedGuardianUrl] = useState(false);
   const [captureStatus, setCaptureStatus] = useState("idle"); // idle | recording | saved
@@ -641,6 +717,19 @@ export function ProactiveWelfareCheck({
                         : "Send SOS Email"}
                   </button>
                 )}
+                  <button
+                    type="button"
+                    className={`journey-chip-btn ${driveRecording ? "is-on" : ""}`}
+                    disabled={driveBusy}
+                    onClick={toggleUserDriveRecording}
+                    title="Record live video, mic & GPS stream directly to your Google Drive"
+                  >
+                    {driveBusy
+                      ? "Uploading to Drive…"
+                      : driveRecording
+                        ? "Stop & Save to Drive"
+                        : "Record to Drive"}
+                  </button>
                 {typeof navigator !== "undefined" && navigator.share && (
                   <button
                     type="button"
@@ -654,6 +743,24 @@ export function ProactiveWelfareCheck({
                   </button>
                 )}
               </div>
+            )}
+            {driveError && (
+              <p style={{ margin: 0, fontSize: 11, color: "#fca5a5" }}>{driveError}</p>
+            )}
+            {driveResult?.ok && (
+              <p style={{ margin: 0, fontSize: 11, color: "#c5f36a" }}>
+                Saved to Google Drive ({driveResult.durationSec}s · {driveResult.pointsCount} GPS pts){" "}
+                {driveResult.videoLink && (
+                  <a
+                    href={driveResult.videoLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: "#e9ff9c", textDecoration: "underline", marginLeft: 4 }}
+                  >
+                    Open in Drive
+                  </a>
+                )}
+              </p>
             )}
             {sosEmailStatus?.detail && (
               <div

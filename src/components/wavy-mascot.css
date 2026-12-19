@@ -1,0 +1,125 @@
+.wavy-cutie {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+.wavy-cutie__halo {
+  position: absolute;
+  inset: -14%;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(197, 243, 106, 0.32) 0%, rgba(122, 232, 92, 0.12) 45%, transparent 72%);
+  filter: blur(2px);
+  animation: wavyHaloPulse 2.8s ease-in-out infinite;
+}
+
+.wavy-cutie__ring {
+  position: absolute;
+  bottom: -6%;
+  width: 82%;
+  height: 24%;
+  border-radius: 999px;
+  border: 1.6px solid rgba(197, 243, 106, 0.52);
+  box-shadow: 0 0 14px rgba(197, 243, 106, 0.35);
+  animation: wavyRingRipple 2.4s ease-out infinite;
+}
+
+.wavy-cutie__svg {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+  filter: drop-shadow(0 6px 14px rgba(132, 238, 84, 0.28));
+  animation: wavyFloat 3.1s ease-in-out infinite;
+}
+
+.wavy-cutie.is-listening .wavy-cutie__svg {
+  animation: wavyListenBob 1.3s ease-in-out infinite;
+}
+
+.wavy-cutie.is-speaking .wavy-cutie__svg {
+  animation: wavySpeakBounce 0.65s ease-in-out infinite;
+}
+
+.wavy-cutie.is-thinking .wavy-cutie__svg {
+  animation: wavyThinkTilt 1.5s ease-in-out infinite;
+}
+
+.wavy-cutie.is-alert .wavy-cutie__halo {
+  background: radial-gradient(circle, rgba(251, 146, 60, 0.4) 0%, rgba(239, 68, 68, 0.18) 50%, transparent 74%);
+}
+
+.wavy-cutie.is-alert .wavy-cutie__ring {
+  border-color: rgba(251, 146, 60, 0.72);
+  box-shadow: 0 0 16px rgba(251, 146, 60, 0.45);
+}
+
+.wavy-cutie__eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyBlink 4.6s ease-in-out infinite;
+}
+
+.wavy-cutie__arm-r {
+  transform-box: fill-box;
+  transform-origin: 20% 45%;
+}
+
+.wavy-cutie.is-speaking .wavy-cutie__arm-r,
+.wavy-cutie.is-listening .wavy-cutie__arm-r {
+  animation: wavyWaveArm 0.8s ease-in-out infinite alternate;
+}
+
+@keyframes wavyFloat {
+  0%, 100% { transform: translateY(0px) scale(1, 1); }
+  50% { transform: translateY(-2.5px) scale(0.985, 1.02); }
+}
+
+@keyframes wavyListenBob {
+  0%, 100% { transform: translateY(0px) rotate(-2deg); }
+  50% { transform: translateY(-3px) rotate(2.5deg) scale(1.03); }
+}
+
+@keyframes wavySpeakBounce {
+  0%, 100% { transform: translateY(0px) scale(1.02, 0.98); }
+  50% { transform: translateY(-4px) scale(0.98, 1.05); }
+}
+
+@keyframes wavyThinkTilt {
+  0%, 100% { transform: rotate(-4deg) translateY(-1px); }
+  50% { transform: rotate(4deg) translateY(-2.5px); }
+}
+
+@keyframes wavyBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.12); }
+}
+
+@keyframes wavyWaveArm {
+  0% { transform: rotate(-8deg); }
+  100% { transform: rotate(22deg); }
+}
+
+@keyframes wavyHaloPulse {
+  0%, 100% { transform: scale(0.96); opacity: 0.78; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes wavyRingRipple {
+  0% { transform: scale(0.84); opacity: 0.85; }
+  70% { transform: scale(1.16); opacity: 0.15; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wavy-cutie__svg,
+  .wavy-cutie__halo,
+  .wavy-cutie__ring,
+  .wavy-cutie__eye,
+  .wavy-cutie__arm-r {
+    animation: none !important;
+  }
+}

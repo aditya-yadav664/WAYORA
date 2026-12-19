@@ -24,6 +24,11 @@ import {
   loadSafetyConfig,
   saveSafetyConfig,
 } from "./explore/safetyAlerts";
+import {
+  isGoogleDriveMarkedGranted,
+  requestGoogleDrivePermission,
+} from "./explore/googleDriveSos";
+import { supabase } from "./supabase";
 
 const TABS = [
   { id: "profile", label: "Profile & Guardian", icon: User },
@@ -501,6 +506,90 @@ export function SettingsModal({
                       <option value="hd_video">Smooth Live Video (480p higher frame rate)</option>
                     </select>
                   </label>
+                </div>
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Record Live SOS Stream to Google Drive</strong>
+                    <small>
+                      Saves live video, mic &amp; GPS to your &ldquo;WAYORA SOS Recordings&rdquo; Drive folder.{" "}
+                      {isGoogleDriveMarkedGranted()
+                        ? "Google Drive connected."
+                        : "Asks Drive permission only when enabled."}
+                    </small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(features.enableGoogleDriveSosRecording)}
+                    onChange={async (e) => {
+                      const nextVal = e.target.checked;
+                      if (!nextVal) {
+                        updateFeature("enableGoogleDriveSosRecording", false);
+                        return;
+                      }
+                      if (isGoogleDriveMarkedGranted()) {
+                        updateFeature("enableGoogleDriveSosRecording", true);
+                        return;
+                      }
+                      updateFeature("enableGoogleDriveSosRecording", true);
+                      try {
+                        await requestGoogleDrivePermission(
+                          supabase,
+                          `${window.location.pathname}${window.location.search}`,
+                        );
+                      } catch (err) {
+                        updateFeature("enableGoogleDriveSosRecording", false);
+                        setStatus(err?.message || "Could not open Google Drive authorization.");
+                      }
+                    }}
+                  />
+                </label>
+                <div className="settings-toggle-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <div style={{ flex: "1 1 220px" }}>
+                    <strong>Google Maps Companion Overlay (Android)</strong>
+                    <small>
+                      Shows a compact floating WAYORA SafeTrack &amp; Wavy pill over Google Maps during active navigation.
+                    </small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(features.enableGoogleMapsCompanion)}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      updateFeature("enableGoogleMapsCompanion", enabled);
+                      window.WayoraNative?.setMapsCompanionEnabled?.(enabled);
+                      if (enabled && window.WayoraNative) {
+                        if (!window.WayoraNative.hasOverlayPermission?.()) {
+                          window.WayoraNative.requestOverlayPermission?.();
+                        } else if (!window.WayoraNative.hasNotificationAccess?.()) {
+                          window.WayoraNative.requestNotificationAccess?.();
+                        }
+                      }
+                    }}
+                  />
+                  {typeof window !== "undefined" && window.WayoraNative && (
+                    <div style={{ width: "100%", display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="profile-editor-cancel"
+                        style={{ fontSize: 11.5, padding: "4px 10px" }}
+                        onClick={() => window.WayoraNative?.requestOverlayPermission?.()}
+                      >
+                        {window.WayoraNative?.hasOverlayPermission?.()
+                          ? "Overlay Allowed ✓"
+                          : "Grant Overlay Permission"}
+                      </button>
+                      <button
+                        type="button"
+                        className="profile-editor-cancel"
+                        style={{ fontSize: 11.5, padding: "4px 10px" }}
+                        onClick={() => window.WayoraNative?.requestNotificationAccess?.()}
+                      >
+                        {window.WayoraNative?.hasNotificationAccess?.()
+                          ? "Notification Access ✓"
+                          : "Grant Notification Access"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="settings-inline-actions">

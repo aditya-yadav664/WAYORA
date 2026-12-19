@@ -69,6 +69,7 @@ const FIELD_MASK = [
   "places.rating",
   "places.userRatingCount",
   "places.types",
+  "places.googleMapsUri",
 ].join(",");
 
 // Two lean type batches per sample point to preserve daily Google Places quota
@@ -159,6 +160,7 @@ function extractGoogleData(place) {
     rating: place.rating ?? null,
     userRatingCount: place.userRatingCount ?? null,
     types: place.types || [],
+    googleMapsUri: place.googleMapsUri || "",
   };
 }
 
@@ -721,13 +723,18 @@ export async function enrichUnmatchedWithSearchText(places, signal, onBatch) {
     onBatch(prewarmed);
   }
 
-  // Spread lookups evenly along the entire route (2-3 places per 5% progress bucket)
+  // Spread lookups evenly along the entire route, prioritizing hospitals, large shops, clinics & police/support first
+  const priorityOrder = { hospital: 0, large: 1, support: 2, clinic: 3, fuel: 4, transport: 5, food: 6, retail: 7 };
   const buckets = Array.from({ length: 20 }, () => []);
-  for (const p of remaining.sort((a, b) => a.metres - b.metres)) {
+  for (const p of remaining.sort((a, b) => {
+    const pa = priorityOrder[a.displayGroup || a.group] ?? 8;
+    const pb = priorityOrder[b.displayGroup || b.group] ?? 8;
+    return pa !== pb ? pa - pb : a.metres - b.metres;
+  })) {
     const bIdx = Math.max(0, Math.min(19, Math.floor((p.progress || 0) * 20)));
-    if (buckets[bIdx].length < 3) buckets[bIdx].push(p);
+    if (buckets[bIdx].length < 5) buckets[bIdx].push(p);
   }
-  const candidates = buckets.flat().slice(0, 48);
+  const candidates = buckets.flat().slice(0, 75);
 
   if (!candidates.length) return;
 
@@ -765,7 +772,7 @@ export async function enrichUnmatchedWithSearchText(places, signal, onBatch) {
               locationBias: {
                 circle: {
                   center: { latitude: lat, longitude: lng },
-                  radius: 90.0,
+                  radius: ["hospital", "large", "support"].includes(poi.displayGroup || poi.group) ? 240.0 : 120.0,
                 },
               },
             }),
@@ -864,6 +871,7 @@ export async function lookupSingleGooglePlace(poi, signal) {
   if (hit !== undefined) return hit;
   if (Date.now() < textQuotaPauseUntil) return null;
 
+  const isBigCampus = ["hospital", "large", "support"].includes(poi.displayGroup || poi.group);
   try {
     const res = await fetch(TEXT_ENDPOINT, {
       method: "POST",
@@ -879,7 +887,7 @@ export async function lookupSingleGooglePlace(poi, signal) {
         locationBias: {
           circle: {
             center: { latitude: lat, longitude: lng },
-            radius: 100.0,
+            radius: isBigCampus ? 280.0 : 150.0,
           },
         },
       }),
@@ -900,7 +908,7 @@ export async function lookupSingleGooglePlace(poi, signal) {
       match.location.longitude,
       match.location.latitude,
     ]);
-    if (dist > 140) {
+    if (dist > (isBigCampus ? 380 : 220)) {
       textCache.set(cKey, null);
       return null;
     }

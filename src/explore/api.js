@@ -7,6 +7,7 @@ import {
   mergeCatalogPlaces,
 } from "./supabaseCatalog.js";
 import { fetchLocalOvertureInBbox, searchLocalOverturePlaces } from "./overtureTiles.js";
+import { fetchOverpassEssentialsInBbox } from "./overpassEssentials.js";
 import { evaluateMetroSchedule, findMetroCorridor, findMetroCorridors, loadMetroStations, searchLocalMetroStations } from "./metroSearch.js";
 import { findNearbyBusSchedules, getHubFrequencyMetrics, planBmtcBusRoutes } from "./busSchedule.js";
 import {
@@ -1266,6 +1267,14 @@ function classifyViewportCategory(cats = []) {
   if (joined.includes("public_transport")) return ["transport", "transport"];
   if (joined.includes("service.vehicle.fuel") || joined.includes("parking"))
     return ["fuel", "fuel"];
+  if (
+    joined.includes("religion") ||
+    joined.includes("leisure") ||
+    joined.includes("education") ||
+    joined.includes("tourism") ||
+    joined.includes("entertainment")
+  )
+    return ["landmark", "landmark"];
   if (joined.includes("catering")) return ["activity", "food"];
   if (
     joined.includes("supermarket") ||
@@ -1277,13 +1286,34 @@ function classifyViewportCategory(cats = []) {
   return ["activity", "retail"];
 }
 
-export async function viewportPlaces(bounds, signal) {
-  // Check local Bengaluru Overture tiles & Supabase PostGIS catalog first (0 API cost!)
-  const [catalogRows, localOverture] = await Promise.all([
+export async function viewportPlaces(bounds, signal, opts = {}) {
+  const skipOverpass = Boolean(opts?.skipOverpass);
+  // Check local Bengaluru Overture tiles, Supabase PostGIS catalog & OpenStreetMap Overpass essentials (zoomed-in screen only)
+  const [catalogRows, localOverture, overpassRows] = await Promise.all([
     fetchCatalogInBbox(bounds, signal).catch(() => []),
     fetchLocalOvertureInBbox(bounds, signal).catch(() => []),
+    skipOverpass ? Promise.resolve([]) : fetchOverpassEssentialsInBbox(bounds, signal).catch(() => []),
   ]);
-  const combinedLocal = mergeCatalogPlaces(catalogRows, localOverture);
+  const normalizedOverpass = overpassRows.map((item) => ({
+    id: item.id,
+    sourceId: item.id,
+    sourceProvider: "OpenStreetMap Overpass",
+    p: {
+      name: item.name,
+      categories: item.categories,
+      address_line2: item.address || "",
+      datasource: { raw: { opening_hours: item.hours || undefined } },
+    },
+    coords: item.coords,
+    group: item.group,
+    displayGroup: item.displayGroup,
+    metres: 0,
+    progress: 0,
+  }));
+  const combinedLocal = mergeCatalogPlaces(
+    mergeCatalogPlaces(catalogRows, localOverture),
+    normalizedOverpass,
+  );
 
   const w = Number(bounds.west.toFixed(3));
   const s = Number(bounds.south.toFixed(3));
@@ -1301,6 +1331,7 @@ export async function viewportPlaces(bounds, signal) {
           request("v2/places", { categories: "healthcare", filter: `rect:${w},${s},${e},${n}`, limit: 500 }, signal),
           request("v2/places", { categories: "service.police,service.fire_station,service.vehicle.fuel", filter: `rect:${w},${s},${e},${n}`, limit: 500 }, signal),
           request("v2/places", { categories: "public_transport", filter: `rect:${w},${s},${e},${n}`, limit: 500 }, signal),
+          request("v2/places", { categories: "religion,leisure.park,education", filter: `rect:${w},${s},${e},${n}`, limit: 500 }, signal),
         ]
       : [
           ...[

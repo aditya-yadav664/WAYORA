@@ -29,6 +29,11 @@ export const groups = {
     categories: ["service.vehicle.fuel"],
     color: "#f4b285",
   },
+  landmark: {
+    label: "Temples & landmarks",
+    categories: ["religion", "leisure.park", "education", "entertainment"],
+    color: "#a5b4fc",
+  },
 };
 
 export const rules = {

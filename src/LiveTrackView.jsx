@@ -22,6 +22,13 @@ import {
   subscribeLiveTrack,
 } from "./explore/liveTracking";
 import {
+  SosDriveRecorder,
+  getCachedGoogleProviderToken,
+  isGoogleDriveMarkedGranted,
+  requestGoogleDrivePermission,
+} from "./explore/googleDriveSos";
+import { supabase } from "./supabase";
+import {
   EVENT_TYPE_LABELS,
   evaluateGuardianConnectionState,
 } from "./explore/incidentVault";
@@ -71,6 +78,78 @@ export function LiveTrackView() {
   const distressVideoRef = useRef(null);
   const distressMutedRef = useRef(false);
   distressMutedRef.current = distressMuted;
+  const relayFrameRef = useRef(null);
+  relayFrameRef.current = relayFrame;
+  const distressStreamRef = useRef(null);
+  distressStreamRef.current = distressStream;
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const driveRecorderRef = useRef(null);
+  const [driveRecording, setDriveRecording] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveResult, setDriveResult] = useState(null);
+  const [driveError, setDriveError] = useState("");
+
+  async function toggleGuardianDriveRecording() {
+    setDriveError("");
+    if (driveRecording && driveRecorderRef.current) {
+      setDriveBusy(true);
+      try {
+        const token = getCachedGoogleProviderToken();
+        const res = await driveRecorderRef.current.stopAndUpload({
+          accessToken: token,
+          sessionId: sid,
+          role: "guardian",
+        });
+        setDriveRecording(false);
+        if (res?.ok) {
+          setDriveResult(res);
+        } else if (res?.needsAuth) {
+          setDriveError("Google Drive session expired. Click Record to Drive to reconnect.");
+        }
+      } catch (err) {
+        setDriveRecording(false);
+        setDriveError(err?.message || "Google Drive upload failed.");
+      } finally {
+        setDriveBusy(false);
+      }
+      return;
+    }
+
+    if (!isGoogleDriveMarkedGranted()) {
+      try {
+        await requestGoogleDrivePermission(
+          supabase,
+          `${window.location.pathname}${window.location.search}`,
+        );
+      } catch (err) {
+        setDriveError(err?.message || "Could not start Google Drive authorization.");
+      }
+      return;
+    }
+
+    try {
+      const rec = new SosDriveRecorder();
+      rec.start({
+        getVideoElement: () => distressVideoRef.current,
+        getRelayFrameUrl: () => relayFrameRef.current,
+        getMediaStream: () => distressStreamRef.current,
+        getLocationSnapshot: () => {
+          const snap = snapshotRef.current;
+          return snap?.coords
+            ? { coords: snap.coords, accuracy: snap.accuracy, source: "guardian_live" }
+            : null;
+        },
+        sessionId: sid,
+        role: "guardian",
+      });
+      driveRecorderRef.current = rec;
+      setDriveResult(null);
+      setDriveRecording(true);
+    } catch (err) {
+      setDriveError(err?.message || "Could not start Guardian Google Drive recording.");
+    }
+  }
 
   useEffect(() => {
     const unsubRtc = subscribeDistressWebRtcViewer(
@@ -331,25 +410,46 @@ export function LiveTrackView() {
                 ? "LIVE CELLULAR RELAY (CAM & MIC)"
                 : "Connecting live distress feed…"}
           </strong>
-          <button
-            type="button"
-            className="lt-btn"
-            style={{ padding: "4px 9px", fontSize: 11 }}
-            onClick={() => {
-              const nextMuted = !distressMuted;
-              setDistressMuted(nextMuted);
-              if (!nextMuted) {
-                setAudioAutoplayBlocked(false);
-                if (distressVideoRef.current) {
-                  distressVideoRef.current.muted = false;
-                  distressVideoRef.current.play().catch(() => {});
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="lt-btn"
+              style={{
+                padding: "4px 9px",
+                fontSize: 11,
+                borderColor: driveRecording ? "#ef4444" : undefined,
+                color: driveRecording ? "#fecaca" : undefined,
+              }}
+              disabled={driveBusy}
+              onClick={toggleGuardianDriveRecording}
+              title="Record live video, mic & GPS stream to your Google Drive"
+            >
+              {driveBusy
+                ? "Uploading…"
+                : driveRecording
+                  ? "Stop & Save to Drive"
+                  : "Record to Drive"}
+            </button>
+            <button
+              type="button"
+              className="lt-btn"
+              style={{ padding: "4px 9px", fontSize: 11 }}
+              onClick={() => {
+                const nextMuted = !distressMuted;
+                setDistressMuted(nextMuted);
+                if (!nextMuted) {
+                  setAudioAutoplayBlocked(false);
+                  if (distressVideoRef.current) {
+                    distressVideoRef.current.muted = false;
+                    distressVideoRef.current.play().catch(() => {});
+                  }
                 }
-              }
-            }}
-          >
-            {distressMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-            {distressMuted ? "Unmute Audio" : audioAutoplayBlocked ? "Tap to Hear Audio" : "Mute Audio"}
-          </button>
+              }}
+            >
+              {distressMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+              {distressMuted ? "Unmute Audio" : audioAutoplayBlocked ? "Tap to Hear Audio" : "Mute Audio"}
+            </button>
+          </div>
         </div>
         {distressStream ? (
           <video
@@ -366,6 +466,24 @@ export function LiveTrackView() {
             style={{ width: "100%", maxHeight: 200, borderRadius: 8, background: "#050a0c", objectFit: "cover", display: "block" }}
           />
         ) : null}
+        {driveError && (
+          <p style={{ margin: "6px 0 0", fontSize: 11, color: "#fca5a5" }}>{driveError}</p>
+        )}
+        {driveResult?.ok && (
+          <p style={{ margin: "6px 0 0", fontSize: 11, color: "#c5f36a" }}>
+            Saved to Google Drive ({driveResult.durationSec}s · {driveResult.pointsCount} GPS pts){" "}
+            {driveResult.videoLink && (
+              <a
+                href={driveResult.videoLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "#e9ff9c", textDecoration: "underline", marginLeft: 4 }}
+              >
+                Open in Drive
+              </a>
+            )}
+          </p>
+        )}
       </div>
     ) : null;
 
@@ -389,6 +507,17 @@ export function LiveTrackView() {
           Google Maps <ArrowUpRight size={13} />
         </a>
       )}
+
+      <button
+        type="button"
+        className={`lt-btn ${driveRecording ? "active" : ""}`}
+        disabled={driveBusy}
+        onClick={toggleGuardianDriveRecording}
+        title="Record live GPS, mic & video stream to your Google Drive"
+      >
+        <Radio size={14} />{" "}
+        {driveBusy ? "Uploading…" : driveRecording ? "Stop & Save Drive" : "Record to Drive"}
+      </button>
 
       <a className="lt-btn primary" href="/safety">
         <ShieldCheck size={14} /> Safety Controls

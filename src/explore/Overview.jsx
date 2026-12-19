@@ -235,7 +235,7 @@ export function Overview({ r, onSegment, reports, comparison, sections }) {
           <div className="kicker" style={{ marginTop: 10 }}>
             Open shops &amp; help across trip
           </div>
-          <div className="stretch-list-clean">
+          <div className="stretch-list-clean profile-strip">
             {(() => {
               const stretchNames = ["Start", "Early", "Midway", "Late", "Finish"];
               const maxOpen = Math.max(1, ...stretchBuckets.map((x) => x.open));

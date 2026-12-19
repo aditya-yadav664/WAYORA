@@ -140,6 +140,8 @@ public final class WayoraActivity extends Activity {
     private String pendingWakeTranscript;
     private String pendingWakeCommand;
     private int wakeDeliveryAttempts;
+    private String pendingSharedPlaceJson;
+    private int sharedPlaceDeliveryAttempts;
     private boolean pendingOpenExploreResume;
     private int exploreResumeAttempts;
     private boolean acousticPausedForWebMedia;
@@ -152,6 +154,7 @@ public final class WayoraActivity extends Activity {
     private final Map<Integer, NativeLocationRequest> activeNativeLocations = new HashMap<>();
     private final Map<Integer, NativeAudioCapture> activeNativeAudio = new HashMap<>();
     private int pendingMicPermissionId = -1;
+    private int pendingLocPermissionId = -1;
     private String pendingNavigationPayload;
     private boolean navigationTrackingStarted;
     private boolean pendingNativeNavigationStop;
@@ -399,6 +402,109 @@ public final class WayoraActivity extends Activity {
             registerReceiver(wakeWordReceiver, wf);
         }
         wakeReceiverRegistered = true;
+    }
+
+    private void deliverPendingSharedPlace() {
+        if (!pageReady || webView == null || pendingSharedPlaceJson == null) return;
+        String json = pendingSharedPlaceJson;
+        String script = "(function(){if(typeof window.WAYORA_OPEN_SHARED_PLACE==='function'){window.WAYORA_OPEN_SHARED_PLACE("
+                + JSONObject.quote(json) + ");return true;}return false;})()";
+        webView.evaluateJavascript(script, result -> {
+            if ("true".equals(result)) {
+                pendingSharedPlaceJson = null;
+                sharedPlaceDeliveryAttempts = 0;
+            } else if (++sharedPlaceDeliveryAttempts < 40) {
+                mainHandler.postDelayed(this::deliverPendingSharedPlace, 250);
+            } else {
+                pendingSharedPlaceJson = null;
+                sharedPlaceDeliveryAttempts = 0;
+            }
+        });
+    }
+
+    private void handleSharedGoogleMapsText(String sharedText, String subject) {
+        new Thread(() -> {
+            String resolvedUrl = sharedText;
+            java.util.regex.Matcher urlMatcher = java.util.regex.Pattern
+                    .compile("(https?://\\S+)")
+                    .matcher(sharedText);
+            String extractedUrl = urlMatcher.find() ? urlMatcher.group(1) : "";
+            if (extractedUrl.contains("maps.app.goo.gl") || extractedUrl.contains("goo.gl/maps")) {
+                String current = extractedUrl;
+                for (int hop = 0; hop < 3; hop++) {
+                    try {
+                        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(current).openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(4500);
+                        conn.setReadTimeout(4500);
+                        int code = conn.getResponseCode();
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if ((code >= 300 && code < 400) && loc != null && !loc.isEmpty()) {
+                            current = loc;
+                            resolvedUrl = loc;
+                        } else {
+                            break;
+                        }
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                }
+            }
+
+            Double lat = null;
+            Double lng = null;
+            String name = subject != null ? subject.trim() : "";
+
+            java.util.regex.Matcher geoMatcher = java.util.regex.Pattern
+                    .compile("(?:@|q=|ll=|geo:)(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)")
+                    .matcher(resolvedUrl);
+            if (geoMatcher.find()) {
+                try {
+                    lat = Double.parseDouble(geoMatcher.group(1));
+                    lng = Double.parseDouble(geoMatcher.group(2));
+                } catch (Exception ignored) {
+                }
+            }
+            if (name.isEmpty()) {
+                java.util.regex.Matcher placeMatcher = java.util.regex.Pattern
+                        .compile("/maps/place/([^/@?]+)")
+                        .matcher(resolvedUrl);
+                if (placeMatcher.find()) {
+                    try {
+                        name = java.net.URLDecoder.decode(placeMatcher.group(1).replace('+', ' '), "UTF-8");
+                    } catch (Exception ignored) {
+                    }
+                } else if (!extractedUrl.isEmpty()) {
+                    name = sharedText.replace(extractedUrl, "").replaceAll("[\\r\\n]+", " ").trim();
+                }
+            }
+
+            JSONObject payload = new JSONObject();
+            try {
+                if (lat != null && lng != null) {
+                    payload.put("lat", lat);
+                    payload.put("lng", lng);
+                }
+                payload.put("name", name.isEmpty() ? "Shared Google Maps Location" : name);
+                payload.put("rawUrl", resolvedUrl);
+            } catch (Exception ignored) {
+            }
+
+            final String jsonStr = payload.toString();
+            runOnUiThread(() -> {
+                pendingSharedPlaceJson = jsonStr;
+                sharedPlaceDeliveryAttempts = 0;
+                if (webView != null) {
+                    String cur = webView.getUrl();
+                    if (cur == null || !cur.contains("/explore")) {
+                        webView.loadUrl(APP_URL);
+                    } else {
+                        deliverPendingSharedPlace();
+                    }
+                }
+            });
+        }).start();
     }
 
     private void deliverPendingWakeTrigger() {
@@ -747,8 +853,10 @@ public final class WayoraActivity extends Activity {
                 deliverPendingNativeGoogleResult();
                 deliverPendingNativeNavigationStop();
                 deliverPendingWakeTrigger();
+                deliverPendingSharedPlace();
                 deliverPendingExploreResume();
-                if ("/explore".equals(Uri.parse(url).getPath())) {
+                if ("/explore".equals(Uri.parse(url).getPath())
+                        && getSharedPreferences("wayora_prefs", MODE_PRIVATE).getBoolean("onboarding_done", false)) {
                     requestStartupLocationPermission();
                 }
             }
@@ -1067,6 +1175,11 @@ public final class WayoraActivity extends Activity {
         }
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
             boolean granted = hasLocationPermission();
+            if (pendingLocPermissionId >= 0) {
+                int id = pendingLocPermissionId;
+                pendingLocPermissionId = -1;
+                notifyNativePermission(id, granted);
+            }
             if (pendingLocationCallback != null) {
                 pendingLocationCallback.invoke(pendingLocationOrigin, granted, false);
                 pendingLocationCallback = null;
@@ -1324,6 +1437,34 @@ public final class WayoraActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void requestLocationPermission(int requestId) {
+            runOnUiThread(() -> {
+                if (hasLocationPermission()) {
+                    notifyNativePermission(requestId, true);
+                    return;
+                }
+                if (pendingLocPermissionId >= 0) {
+                    notifyNativePermission(requestId, false);
+                    return;
+                }
+                pendingLocPermissionId = requestId;
+                locationPermissionInFlight = true;
+                requestPermissions(
+                        new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION},
+                        LOCATION_PERMISSION_REQUEST
+                );
+            });
+        }
+
+        @JavascriptInterface
+        public void markOnboardingDone() {
+            getSharedPreferences("wayora_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("onboarding_done", true)
+                    .apply();
+        }
+
+        @JavascriptInterface
         public void requestMicrophonePermission(int requestId) {
             runOnUiThread(() -> {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -1481,6 +1622,42 @@ public final class WayoraActivity extends Activity {
         @JavascriptInterface
         public void stopRoadConditionSensing() {
             if (roadSensorManager != null) roadSensorManager.stopRideMonitoring();
+        }
+
+        // Google Maps Share + Companion Overlay & Notification Listener bridges
+        @JavascriptInterface
+        public boolean hasOverlayPermission() {
+            return android.provider.Settings.canDrawOverlays(WayoraActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean hasNotificationAccess() {
+            String flat = android.provider.Settings.Secure.getString(
+                    getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(getPackageName());
+        }
+
+        @JavascriptInterface
+        public void requestNotificationAccess() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setMapsCompanionEnabled(boolean enabled) {
+            getSharedPreferences("wayora_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("maps_companion_enabled", enabled)
+                    .apply();
+            if (!enabled) {
+                Intent hide = new Intent(WayoraActivity.this, WayoraCompanionOverlayService.class);
+                hide.setAction(WayoraCompanionOverlayService.ACTION_HIDE);
+                startService(hide);
+            }
         }
 
         // Settings Permissions & Privacy Panel Bridges
@@ -2231,8 +2408,20 @@ public final class WayoraActivity extends Activity {
             deliverPendingWakeTrigger();
             return;
         }
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            String sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            if (sharedText != null && !sharedText.trim().isEmpty()) {
+                handleSharedGoogleMapsText(sharedText.trim(), sharedSubject);
+                return;
+            }
+        }
         if (intent.getData() == null) return;
         Uri incoming = intent.getData();
+        if ("geo".equalsIgnoreCase(incoming.getScheme())) {
+            handleSharedGoogleMapsText(incoming.toString(), null);
+            return;
+        }
         if ("https".equalsIgnoreCase(incoming.getScheme())
                 && APP_HOST.equalsIgnoreCase(incoming.getHost())
                 && "/track".equals(incoming.getPath())) {

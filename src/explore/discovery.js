@@ -73,6 +73,14 @@ export const placeGroups = [
     ["service.vehicle.fuel", "parking"],
     "fuel",
   ],
+  [
+    "landmark",
+    "Temples & landmarks",
+    "#a5b4fc",
+    "✦",
+    ["religion", "leisure.park", "education", "entertainment"],
+    "landmark",
+  ],
 ];
 
 export function routeSections(line, maxPositions = 1800) {

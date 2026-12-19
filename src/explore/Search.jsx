@@ -14,6 +14,8 @@ export default function Search({
   bias,
   popular = [],
   onChoosePopular,
+  hideLabel = false,
+  placeholder = "Street, landmark or address",
 }) {
   const id = useId(),
     input = useRef(null),
@@ -76,7 +78,7 @@ export default function Search({
         if (!e.currentTarget.contains(e.relatedTarget)) toggle(false);
       }}
     >
-      <label htmlFor={id}>
+      <label htmlFor={id} className={hideLabel ? "sr-only" : undefined}>
         {label}
         {value.coords && <small> · Selected</small>}
       </label>
@@ -92,7 +94,7 @@ export default function Search({
             open && displayedItems[active] ? id + active : undefined
           }
           value={value.label}
-          placeholder="Street, landmark or address"
+          placeholder={placeholder}
           autoComplete="off"
           onFocus={() => toggle(true)}
           onChange={(e) => {
@@ -120,6 +122,19 @@ export default function Search({
               e.preventDefault();
               if (displayedItems[active] || displayedItems[0]) {
                 void choose(displayedItems[active] || displayedItems[0]);
+              } else if (value.label.trim().length >= 2) {
+                note("Finding destination…");
+                void search(value.label.trim(), undefined, false, bias)
+                  .then((found) => {
+                    if (found?.length) {
+                      void choose(found[0]);
+                    } else {
+                      note("No places found. Try a street, college, or area name.");
+                    }
+                  })
+                  .catch(() => {
+                    note("Search unavailable. Edit the address to retry.");
+                  });
               }
             }
           }}

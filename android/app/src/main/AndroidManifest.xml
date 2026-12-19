@@ -77,6 +77,17 @@
                     android:host="wayora.ai.studio"
                     android:pathPrefix="/track" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="geo" />
+            </intent-filter>
         </activity>
         <service
             android:name=".NavigationTrackingService"
@@ -93,6 +104,19 @@
             android:exported="false"
             android:foregroundServiceType="camera|microphone|location|dataSync"
             android:stopWithTask="false" />
+        <service
+            android:name=".WayoraCompanionOverlayService"
+            android:exported="false"
+            android:stopWithTask="false" />
+        <service
+            android:name=".WayoraMapsNotificationListener"
+            android:exported="true"
+            android:label="WAYORA Maps Companion"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <activity
             android:name=".VehiclePlateScannerActivity"
             android:exported="false"

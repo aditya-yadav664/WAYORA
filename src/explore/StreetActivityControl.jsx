@@ -107,10 +107,26 @@ export function StreetActivity({
     [value, setValue] = useState("2"),
     [message, setMessage] = useState(""),
     [busy, work] = useState(false);
+  const rootRef = React.useRef(null);
   useEffect(() => {
     agree(false);
     setMessage("");
   }, [mode, user?.id]);
+  useEffect(() => {
+    if (!panel) return;
+    const onDocDown = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) setPanel(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setPanel(false);
+    };
+    document.addEventListener("pointerdown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [panel]);
   const last =
     mode === "live"
       ? pulse.rows.reduce((t, r) => Math.max(t, Date.parse(r.updated_at)), 0)
@@ -140,14 +156,15 @@ export function StreetActivity({
     }
   }
   return (
-    <section className="street-activity" data-open={panel}>
+    <section ref={rootRef} className="street-activity" data-open={panel}>
       <button
         type="button"
         className="street-toggle"
         aria-expanded={panel}
         onClick={() => setPanel((v) => !v)}
       >
-        <Activity size={17} /> Street Activity{" "}
+        <Activity size={15} />
+        <span>Street Activity</span>
         <small>
           {mode === "off"
             ? "Off"

@@ -108,13 +108,16 @@ function makeTimeoutSignal(timeoutMs, outerSignal) {
 export async function fetchOpenMeteoSegmentWeather(lon, lat, passMs, signal) {
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
   const dt = DateTime.fromMillis(passMs || Date.now(), { zone: "Asia/Kolkata" });
-  const cacheKey = `v2_${roundKey(lon, lat, 2)}_${dt.toFormat("yyyy-LL-dd")}`;
+  const cacheKey = `v3_${roundKey(lon, lat, 2)}_${dt.toFormat("yyyy-LL-dd")}`;
 
   let forecast = WEATHER_CACHE.get(cacheKey);
   if (!forecast || Date.now() - forecast.fetchedAt > 15 * 60 * 1000) {
     const url =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
-      `&hourly=temperature_2m,apparent_temperature,precipitation,precipitation_probability,weather_code,wind_speed_10m&timezone=Asia%2FKolkata&forecast_days=7`;
+      `&current=temperature_2m,apparent_temperature,precipitation,rain,showers,weather_code,wind_speed_10m` +
+      `&hourly=temperature_2m,apparent_temperature,precipitation,rain,showers,precipitation_probability,weather_code,wind_speed_10m` +
+      `&daily=precipitation_probability_max,precipitation_sum` +
+      `&timezone=Asia%2FKolkata&forecast_days=7`;
     const t = makeTimeoutSignal(7000, signal);
     let res;
     try {
@@ -124,17 +127,23 @@ export async function fetchOpenMeteoSegmentWeather(lon, lat, passMs, signal) {
     }
     if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
     const json = await res.json();
-    forecast = { fetchedAt: Date.now(), hourly: json?.hourly || null };
+    forecast = {
+      fetchedAt: Date.now(),
+      hourly: json?.hourly || null,
+      current: json?.current || null,
+      daily: json?.daily || null,
+    };
     WEATHER_CACHE.set(cacheKey, forecast);
   }
 
-  return evaluateWeatherAtTime(forecast.hourly, passMs);
+  return evaluateWeatherAtTime(forecast.hourly, passMs, forecast.current, forecast.daily);
 }
 
-export function evaluateWeatherAtTime(hourly, passMs) {
+export function evaluateWeatherAtTime(hourly, passMs, current = null, daily = null) {
   const times = hourly?.time;
   if (!Array.isArray(times) || !times.length) return null;
-  const targetDt = DateTime.fromMillis(passMs || Date.now(), { zone: "Asia/Kolkata" }).startOf("hour");
+  const targetMs = passMs || Date.now();
+  const targetDt = DateTime.fromMillis(targetMs, { zone: "Asia/Kolkata" }).startOf("hour");
   const targetHour = targetDt.toFormat("yyyy-LL-dd'T'HH:00");
   let idx = times.indexOf(targetHour);
   if (idx < 0) {
@@ -152,14 +161,48 @@ export function evaluateWeatherAtTime(hourly, passMs) {
     if (idx < 0) idx = 0;
   }
 
-  const rawRain = hourly.precipitation?.[idx];
+  const isNearNow = Math.abs(targetMs - Date.now()) < 45 * 60 * 1000;
+  const rawPrecip = Number(hourly.precipitation?.[idx] ?? 0);
+  const rawRain = Number(hourly.rain?.[idx] ?? 0) + Number(hourly.showers?.[idx] ?? 0);
+  const curPrecip = isNearNow && current
+    ? Math.max(
+        Number(current.precipitation ?? 0) || 0,
+        (Number(current.rain ?? 0) || 0) + (Number(current.showers ?? 0) || 0),
+      )
+    : 0;
+  const precipitationMm = Math.max(
+    Number.isFinite(rawPrecip) ? rawPrecip : 0,
+    Number.isFinite(rawRain) ? rawRain : 0,
+    curPrecip,
+  );
+
   const rawProb = hourly.precipitation_probability?.[idx];
-  const precipitationMm = rawRain != null && Number.isFinite(Number(rawRain)) ? Number(rawRain) : 0;
-  const precipProbPct = rawProb != null && Number.isFinite(Number(rawProb)) ? Math.round(Number(rawProb)) : null;
-  const weatherCode = Number(hourly.weather_code?.[idx] ?? 0);
-  const tempC = hourly.temperature_2m?.[idx];
-  const feelsLikeC = hourly.apparent_temperature?.[idx];
-  const windKmh = hourly.wind_speed_10m?.[idx];
+  let precipProbPct = rawProb != null && Number.isFinite(Number(rawProb)) ? Math.round(Number(rawProb)) : null;
+  if (precipitationMm > 0 && (precipProbPct == null || precipProbPct < 50)) {
+    precipProbPct = Math.max(precipProbPct || 0, 65);
+  }
+
+  let next3hProbPct = precipProbPct;
+  for (let k = idx; k < Math.min(times.length, idx + 4); k++) {
+    const p = hourly.precipitation_probability?.[k];
+    if (p != null && Number.isFinite(Number(p))) {
+      next3hProbPct = next3hProbPct == null ? Math.round(Number(p)) : Math.max(next3hProbPct, Math.round(Number(p)));
+    }
+  }
+  const dayDate = targetDt.toFormat("yyyy-LL-dd");
+  const dayIdx = Array.isArray(daily?.time) ? daily.time.indexOf(dayDate) : -1;
+  const dailyMaxProbPct =
+    dayIdx >= 0 && daily?.precipitation_probability_max?.[dayIdx] != null
+      ? Math.round(Number(daily.precipitation_probability_max[dayIdx]))
+      : null;
+
+  const weatherCode = Number(
+    (isNearNow && current?.weather_code != null ? current.weather_code : hourly.weather_code?.[idx]) ?? 0,
+  );
+  const tempC = isNearNow && current?.temperature_2m != null ? current.temperature_2m : hourly.temperature_2m?.[idx];
+  const feelsLikeC =
+    isNearNow && current?.apparent_temperature != null ? current.apparent_temperature : hourly.apparent_temperature?.[idx];
+  const windKmh = isNearNow && current?.wind_speed_10m != null ? current.wind_speed_10m : hourly.wind_speed_10m?.[idx];
   return {
     timeIso: times[idx],
     temperatureC: Number.isFinite(Number(tempC)) ? Math.round(Number(tempC)) : null,
@@ -167,6 +210,8 @@ export function evaluateWeatherAtTime(hourly, passMs) {
     windKmh: Number.isFinite(Number(windKmh)) ? Math.round(Number(windKmh)) : null,
     precipitationMm,
     precipProbPct,
+    next3hProbPct,
+    dailyMaxProbPct,
     weatherCode: Number.isFinite(weatherCode) ? weatherCode : 0,
     condition: describeWeatherCode(weatherCode),
   };

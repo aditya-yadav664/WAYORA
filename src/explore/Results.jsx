@@ -5,6 +5,7 @@ import { clock } from "./analysis";
 import { lookupBusSchedule } from "./busSchedule";
 import { lookupMetroSchedule } from "./metroSearch";
 import { fetchGoogleTransitDepartures } from "./googleTraffic";
+import { lookupSingleGooglePlace } from "./googlePlaces";
 import "./google-badge.css";
 
 export function Results({ r }) {
@@ -296,7 +297,21 @@ function TransitScheduleCard({ p, destCoords = null }) {
 }
 
 export function PlaceInfo({ p, close, findBusiness, destCoords = null }) {
+  const [liveGoogle, setLiveGoogle] = useState(null);
+  useEffect(() => {
+    setLiveGoogle(null);
+    if (!p?.p || p.googleData || !p.p.name || !p.coords) return undefined;
+    const ac = new AbortController();
+    lookupSingleGooglePlace(p, ac.signal)
+      .then((found) => {
+        if (!ac.signal.aborted && found) setLiveGoogle(found);
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, [p?.id]);
+
   if (!p?.p) return null;
+  const gData = p.googleData || liveGoogle;
   const groupLabel = groups[p.group]?.label || p.displayGroup || p.group || "Nearby place";
   const distLabel = Number.isFinite(p.distanceM)
     ? `${Math.round(p.distanceM)} m away`
@@ -304,6 +319,26 @@ export function PlaceInfo({ p, close, findBusiness, destCoords = null }) {
       ? `${Math.round(p.metres)} m from route`
       : "Nearby";
   const hasPass = Number.isFinite(p.pass);
+  const googleHoursLine =
+    gData?.weekdayDescriptions?.length
+      ? gData.weekdayDescriptions[new Date().getDay() === 0 ? 6 : new Date().getDay() - 1] ||
+        gData.weekdayDescriptions[0]
+      : "";
+  const resolvedSchedule =
+    p.schedule ||
+    googleHoursLine ||
+    (gData?.openNow === true
+      ? "Open now (Google Maps)"
+      : gData?.openNow === false
+        ? "Closed now (Google Maps)"
+        : "Opening hours not listed");
+  const mapsUrl =
+    gData?.googleMapsUri ||
+    (Array.isArray(p.coords) && p.coords.length >= 2
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+          `${p.p.name ? p.p.name + " " : ""}${Number(p.coords[1]).toFixed(6)},${Number(p.coords[0]).toFixed(6)}`,
+        )}${gData?.googlePlaceId ? `&query_place_id=${encodeURIComponent(gData.googlePlaceId)}` : ""}`
+      : "");
   return (
     <section className="place-info" aria-label="Place details">
       <button onClick={close} aria-label="Close place details">
@@ -313,10 +348,10 @@ export function PlaceInfo({ p, close, findBusiness, destCoords = null }) {
       <p>
         {groupLabel} · {distLabel}
       </p>
-      <p>{p.p.formatted}</p>
+      <p>{gData?.formattedAddress || p.p.formatted}</p>
       {hasPass && <p>Estimated pass {clock(p.pass)} IST</p>}
       <strong>
-        {p.status || "Known on map"}
+        {p.status || (gData?.openNow === true ? "Open now" : gData?.openNow === false ? "Closed now" : "Known on map")}
         {hasPass ? " at estimated passing time" : ""}
       </strong>
       {p.osmStatus && p.osmStatus !== p.status && (
@@ -324,9 +359,21 @@ export function PlaceInfo({ p, close, findBusiness, destCoords = null }) {
           OSM hours: {p.osmStatus}
         </small>
       )}
-      <p>{p.schedule || "Opening hours not listed"}</p>
+      <p>{resolvedSchedule}</p>
+      {mapsUrl && (
+        <p style={{ margin: "4px 0 8px" }}>
+          <a
+            href={mapsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ color: "#93c5fd", fontWeight: 600, fontSize: "0.84rem" }}
+          >
+            Open in Google Maps ↗
+          </a>
+        </p>
+      )}
       <TransitScheduleCard p={p} destCoords={destCoords} />
-      <GoogleBadge googleData={p.googleData} />
+      <GoogleBadge googleData={gData} />
       <small>
         OpenStreetMap / Geoapify{" "}
         {p.p.datasource?.raw?.timestamp

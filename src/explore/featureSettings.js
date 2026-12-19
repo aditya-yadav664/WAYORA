@@ -25,8 +25,12 @@ export const DEFAULT_FEATURE_SETTINGS = {
   guardianShareCamera: true,
   guardianShareMic: true,
   sosVideoQuality: "battery",
+  // Opt-in Google Drive recording (asks Drive permission only when enabled)
+  enableGoogleDriveSosRecording: false,
   // App-level master switch controlling whether services stay running in background
   allowBackgroundExecution: true,
+  // Opt-in Android floating companion over Google Maps (Overlay + Notification access)
+  enableGoogleMapsCompanion: false,
 };
 
 function keyFor(userId = "") {
@@ -56,6 +60,7 @@ export function saveFeatureSettings(next, userId = "") {
   }
   if (typeof window !== "undefined") {
     window.WayoraNative?.setAllowBackgroundExecution?.(Boolean(clean.allowBackgroundExecution));
+    window.WayoraNative?.setMapsCompanionEnabled?.(Boolean(clean.enableGoogleMapsCompanion));
     window.dispatchEvent(new CustomEvent("wayora-feature-settings-changed", { detail: clean }));
   }
   return clean;

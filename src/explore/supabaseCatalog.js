@@ -165,10 +165,12 @@ function similarTokens(aCoords, ta, bCoords, tb) {
     (aCoords[0] - bCoords[0]) *
     111195 *
     Math.cos((aCoords[1] * Math.PI) / 180);
-  if (Math.hypot(dLat, dLng) > 40) return false;
+  const distM = Math.hypot(dLat, dLng);
+  if (distM > 95) return false;
   if (!ta.length || !tb.length) return false;
   const hits = ta.filter((w) => tb.some((v) => v === w || v.includes(w) || w.includes(v))).length;
-  return (2 * hits) / (ta.length + tb.length) >= 0.5;
+  const ratio = (2 * hits) / (ta.length + tb.length);
+  return distM <= 45 ? ratio >= 0.5 : ratio >= 0.66;
 }
 
 /**
@@ -224,8 +226,15 @@ export function mergeCatalogPlaces(existingPlaces, catalogPlaces) {
       }
     }
     if (matchIdx >= 0) {
-      if (!out[matchIdx].googleData && cp.googleData) {
-        out[matchIdx] = { ...out[matchIdx], googleData: cp.googleData };
+      const existing = out[matchIdx];
+      const preferNewCoords =
+        cp.sourceProvider === "Google Maps" && existing.sourceProvider !== "Google Maps";
+      if ((!existing.googleData && cp.googleData) || preferNewCoords) {
+        out[matchIdx] = {
+          ...existing,
+          ...(cp.googleData ? { googleData: cp.googleData } : {}),
+          ...(preferNewCoords ? { coords: cp.coords, sourceProvider: cp.sourceProvider } : {}),
+        };
       }
       continue;
     }

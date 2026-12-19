@@ -229,7 +229,7 @@ export async function fetchGoogleTrafficRoute({
   const endPt = routeCoords?.length >= 2 ? routeCoords[routeCoords.length - 1] : dest;
   const viaPts = routeCoords?.length >= 4 ? sampleRouteViaPoints(routeCoords, 10) : [];
   const futureDepartureIso =
-    Number.isFinite(departureMs) && departureMs > Date.now() + 90000
+    Number.isFinite(departureMs) && departureMs > Date.now() + 120000
       ? new Date(departureMs).toISOString()
       : null;
   const depBucket = futureDepartureIso ? futureDepartureIso.slice(0, 15) : "now";
@@ -270,9 +270,8 @@ export async function fetchGoogleTrafficRoute({
     polylineQuality: "HIGH_QUALITY",
   };
 
-  const res = await fetch(
-    "https://routes.googleapis.com/directions/v2:computeRoutes",
-    {
+  const sendRequest = async (reqBody) =>
+    fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
       method: "POST",
       signal,
       headers: {
@@ -281,9 +280,15 @@ export async function fetchGoogleTrafficRoute({
         "X-Goog-FieldMask":
           "routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals",
       },
-      body: JSON.stringify(body),
-    },
-  );
+      body: JSON.stringify(reqBody),
+    });
+
+  let res = await sendRequest(body);
+  if (res.status === 400 && (futureDepartureIso || travelMode !== "DRIVE")) {
+    const fallbackBody = { ...body, travelMode: "DRIVE" };
+    delete fallbackBody.departureTime;
+    res = await sendRequest(fallbackBody);
+  }
   if (res.status === 429) {
     googleQuotaBlockedUntil = Date.now() + 30 * 60000;
     throw Error("Google Routes API 429");

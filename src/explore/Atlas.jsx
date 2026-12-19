@@ -13,8 +13,9 @@ import { lookupBusSchedule } from "./busSchedule";
 import { lookupMetroSchedule } from "./metroSearch";
 import { fetchGoogleTransitDepartures } from "./googleTraffic";
 import { fetchOpenMeteoSegmentWeather } from "./environmentalHazards";
+import { mergeCatalogPlaces } from "./supabaseCatalog";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { CloudRain, CloudSun, Wind, X } from "lucide-react";
+import { CloudRain, CloudSun, Layers, LocateFixed, Wind, X } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { mapStyle } from "./style";
@@ -29,7 +30,7 @@ function fit(map, r, isMobile = false, bottomPadding = 180) {
   map.fitBounds(b, {
     padding: isMobile
       ? { top: 84, right: 30, bottom: Math.max(70, bottomPadding), left: 30 }
-      : 55,
+      : { top: 72, right: 68, bottom: 72, left: 410 },
     maxZoom: 16,
     duration: 350,
   });
@@ -49,6 +50,7 @@ export default function Atlas({
   filter,
   position,
   recenterSeq = 0,
+  onRecenter,
   changeOrigin,
   segment,
   closeSegment,
@@ -272,6 +274,39 @@ export default function Atlas({
             },
             paint: { "text-color": "#101719" },
           });
+          map.addLayer({
+            id: "map-place-icons",
+            type: "symbol",
+            source: "map-places",
+            minzoom: 12.5,
+            filter: ["!", ["has", "point_count"]],
+            layout: {
+              "text-field": ["get", "icon"],
+              "text-size": 10,
+              "text-allow-overlap": true,
+            },
+            paint: { "text-color": "#111a1a" },
+          });
+          map.addLayer({
+            id: "map-place-labels",
+            type: "symbol",
+            source: "map-places",
+            minzoom: 14.2,
+            filter: ["all", ["!", ["has", "point_count"]], ["has", "name"]],
+            layout: {
+              "text-field": ["get", "name"],
+              "text-size": 11,
+              "text-anchor": "left",
+              "text-offset": [0.9, 0],
+              "text-max-width": 10,
+              "text-optional": true,
+            },
+            paint: {
+              "text-color": "#e2efe9",
+              "text-halo-color": "#0b151c",
+              "text-halo-width": 1.6,
+            },
+          });
           for (const [id, source, color, width, opacity] of [
             ["alternate", "other", "#ed938a", 5, 0.8],
             ["nav-completed-line", "nav-completed", "#64748b", 6, 0.55],
@@ -430,7 +465,7 @@ export default function Atlas({
               id: "footprints-fill",
               source: "footprints",
               type: "fill",
-              minzoom: 15,
+              minzoom: 13.5,
               paint: {
                 "fill-color": ["get", "color"],
                 "fill-opacity": 0.24,
@@ -458,7 +493,7 @@ export default function Atlas({
             id: "place-icons",
             source: "places",
             type: "symbol",
-            minzoom: 14,
+            minzoom: 12.5,
             filter: ["!", ["has", "point_count"]],
             layout: {
               "text-field": ["get", "icon"],
@@ -466,6 +501,26 @@ export default function Atlas({
               "text-allow-overlap": true,
             },
             paint: { "text-color": "#111a1a" },
+          });
+          map.addLayer({
+            id: "place-labels",
+            source: "places",
+            type: "symbol",
+            minzoom: 14.2,
+            filter: ["all", ["!", ["has", "point_count"]], ["has", "name"]],
+            layout: {
+              "text-field": ["get", "name"],
+              "text-size": 11,
+              "text-anchor": "left",
+              "text-offset": [0.9, 0],
+              "text-max-width": 10,
+              "text-optional": true,
+            },
+            paint: {
+              "text-color": "#f1f9ee",
+              "text-halo-color": "#0b151c",
+              "text-halo-width": 1.7,
+            },
           });
           map.on("click", async (e) => {
             if (
@@ -733,8 +788,21 @@ export default function Atlas({
                   const parts = [statusTxt, rTxt, hTxt].filter(Boolean);
                   if (parts.length) {
                     hours.textContent = parts.join(" · ");
-                    return;
                   }
+                  const gMapsUrl =
+                    found.googleMapsUri ||
+                    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                      `${p.p.name || ""} ${p.coords[1]},${p.coords[0]}`,
+                    )}${found.googlePlaceId ? `&query_place_id=${encodeURIComponent(found.googlePlaceId)}` : ""}`;
+                  const mapLink = document.createElement("a");
+                  mapLink.href = gMapsUrl;
+                  mapLink.target = "_blank";
+                  mapLink.rel = "noopener noreferrer";
+                  mapLink.textContent = "Open in Google Maps ↗";
+                  mapLink.style.cssText =
+                    "display:inline-block;margin-top:4px;font-size:11.5px;color:#93c5fd;font-weight:600;";
+                  kitHost.replaceChildren(mapLink);
+                  if (parts.length) return;
                 }
                 // Fallback to Google Places UI Kit opening-hours widget right inside the popup
                 const mounted = await mountPopupGoogleHours(
@@ -746,6 +814,19 @@ export default function Atlas({
                   hours.textContent = mounted
                     ? "Google Maps schedule:"
                     : p.schedule || "Opening hours not listed";
+                  if (!mounted) {
+                    const fallbackMapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                      `${p.p.name || ""} ${p.coords[1]},${p.coords[0]}`,
+                    )}`;
+                    const mapLink = document.createElement("a");
+                    mapLink.href = fallbackMapsUrl;
+                    mapLink.target = "_blank";
+                    mapLink.rel = "noopener noreferrer";
+                    mapLink.textContent = "Open in Google Maps ↗";
+                    mapLink.style.cssText =
+                      "display:inline-block;margin-top:4px;font-size:11.5px;color:#93c5fd;font-weight:600;";
+                    kitHost.replaceChildren(mapLink);
+                  }
                 }
               });
             }
@@ -1136,6 +1217,21 @@ export default function Atlas({
   const r = routes.find((x) => x.id === selected);
   const routeWeather = r?.environmentalHazards?.worstWeather || null;
   const visibleWeather = routeWeather || mapWeather;
+  useEffect(() => {
+    if (!ready || routeWeather || mapWeather) return;
+    const center = mapRef.current?.getCenter?.();
+    if (!center) return;
+    let alive = true;
+    const passMs = Date.now();
+    fetchOpenMeteoSegmentWeather(center.lng, center.lat, passMs)
+      .then((forecast) => {
+        if (alive && forecast) setMapWeather({ ...forecast, passMs });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [ready, routeWeather, mapWeather]);
   const toggleWeatherCard = async () => {
     if (weatherCardOpen) {
       setWeatherCardOpen(false);
@@ -1569,18 +1665,21 @@ export default function Atlas({
       let mapVisiblePlaces = strictRoutePlaces;
       if (viewBox) {
         if (viewBox.zoom >= 13.8) {
-          mapVisiblePlaces = strictRoutePlaces.filter(
-            (p) =>
-              p.coords[0] >= viewBox.west &&
-              p.coords[0] <= viewBox.east &&
-              p.coords[1] >= viewBox.south &&
-              p.coords[1] <= viewBox.north,
-          );
-          if (mapVisiblePlaces.length > 1500) {
-            const step = Math.ceil(mapVisiblePlaces.length / 1500);
-            mapVisiblePlaces = mapVisiblePlaces.filter((_, i) => i % step === 0);
+          const pad = 0.008;
+          const pRank = { support: 0, hospital: 1, clinic: 2, large: 3, landmark: 4, transport: 5, fuel: 6, food: 7, retail: 8 };
+          mapVisiblePlaces = strictRoutePlaces
+            .filter(
+              (p) =>
+                p.coords[0] >= viewBox.west - pad &&
+                p.coords[0] <= viewBox.east + pad &&
+                p.coords[1] >= viewBox.south - pad &&
+                p.coords[1] <= viewBox.north + pad,
+            )
+            .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9));
+          if (mapVisiblePlaces.length > 1600) {
+            mapVisiblePlaces = mapVisiblePlaces.slice(0, 1600);
           }
-        } else if (strictRoutePlaces.length > 320) {
+        } else if (strictRoutePlaces.length > 260) {
           const priority = [];
           const regular = [];
           for (const p of strictRoutePlaces) {
@@ -1590,10 +1689,10 @@ export default function Atlas({
               regular.push(p);
             }
           }
-          const slots = Math.max(80, 320 - Math.min(200, priority.length));
+          const slots = Math.max(60, 220 - Math.min(140, priority.length));
           const pSubset =
-            priority.length > 200
-              ? priority.filter((_, i) => i % Math.ceil(priority.length / 200) === 0)
+            priority.length > 140
+              ? priority.filter((_, i) => i % Math.ceil(priority.length / 140) === 0)
               : priority;
           const rStep = Math.max(1, Math.ceil(regular.length / slots));
           mapVisiblePlaces = [
@@ -1626,6 +1725,7 @@ export default function Atlas({
             properties: {
               group: p.displayGroup,
               id: p.id,
+              name: p.p?.name || "",
               icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
             },
           })),
@@ -1658,25 +1758,63 @@ export default function Atlas({
     let timer;
     let abort = new AbortController();
     async function loadViewport() {
-      if (m.getZoom() < 12.5) {
-        setMapPlaces([]);
+      const z = m.getZoom();
+      if (z < 10.5) {
+        setMapPlaces((prev) =>
+          prev.filter((p) => ["support", "hospital", "clinic", "transport", "landmark"].includes(p.displayGroup)).slice(0, 200),
+        );
         return;
       }
       abort.abort();
       abort = new AbortController();
       const b = m.getBounds();
-      // Only fetch/display within the user's current visible view (clamped to ~5.5 km span)
+      // Tighter ~1.6 km radius around screen center when zoomed in so 100% of visible POIs fit without truncation
       const c = m.getCenter();
-      const west = Math.max(b.getWest(), c.lng - 0.025);
-      const east = Math.min(b.getEast(), c.lng + 0.025);
-      const south = Math.max(b.getSouth(), c.lat - 0.025);
-      const north = Math.min(b.getNorth(), c.lat + 0.025);
+      const span = z < 12.2 ? 0.028 : z >= 14.0 ? 0.015 : 0.020;
+      const west = Math.max(b.getWest(), c.lng - span);
+      const east = Math.min(b.getEast(), c.lng + span);
+      const south = Math.max(b.getSouth(), c.lat - span);
+      const north = Math.min(b.getNorth(), c.lat + span);
       try {
         const bounds = { west, south, east, north };
-        const list = await viewportPlaces(bounds, abort.signal);
+        // Only query Overpass when zoomed in on street view (z >= 13.5) to save API quota
+        const list = await viewportPlaces(bounds, abort.signal, { skipOverpass: z < 13.5 });
         if (abort.signal.aborted) return;
-        // Replace with current viewport only — erasing off-screen places left behind
-        setMapPlaces(list);
+        const pRank = { support: 0, hospital: 1, clinic: 2, large: 3, landmark: 4, transport: 5, fuel: 6, food: 7, retail: 8 };
+        const scoped =
+          z < 12.2
+            ? list
+                .filter((p) =>
+                  ["support", "hospital", "clinic", "transport", "fuel", "large", "landmark"].includes(p.displayGroup),
+                )
+                .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9))
+                .slice(0, 320)
+            : list
+                .filter(
+                  (p) =>
+                    p.coords[0] >= west &&
+                    p.coords[0] <= east &&
+                    p.coords[1] >= south &&
+                    p.coords[1] <= north,
+                )
+                .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9))
+                .slice(0, 2200);
+        if (scoped.length > 0 || z >= 12.2) {
+          setMapPlaces((prev) => {
+            const preserved = prev.filter(
+              (item) =>
+                item.coords?.[0] >= west - 0.005 &&
+                item.coords?.[0] <= east + 0.005 &&
+                item.coords?.[1] >= south - 0.005 &&
+                item.coords?.[1] <= north + 0.005 &&
+                (z >= 12.2 ||
+                  ["support", "hospital", "clinic", "transport", "fuel", "large", "landmark"].includes(
+                    item.displayGroup,
+                  )),
+            );
+            return mergeCatalogPlaces(scoped, preserved).slice(0, 2200);
+          });
+        }
 
         // Also populate sparse areas in view with Google Places
         const sparseGoogle = await discoverGooglePlacesForSparseQuadrants(
@@ -1685,11 +1823,7 @@ export default function Atlas({
           abort.signal,
         ).catch(() => []);
         if (!abort.signal.aborted && sparseGoogle.length) {
-          setMapPlaces((prev) => {
-            const byId = new Map(prev.map((item) => [item.id, item]));
-            for (const item of sparseGoogle) byId.set(item.id, item);
-            return [...byId.values()];
-          });
+          setMapPlaces((prev) => mergeCatalogPlaces(prev, sparseGoogle));
         }
       } catch {
         // silent on abort or transient network error
@@ -1724,6 +1858,7 @@ export default function Atlas({
             properties: {
               group: p.displayGroup,
               id: p.id,
+              name: p.p?.name || "",
               icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
             },
           })),
@@ -1883,111 +2018,208 @@ export default function Atlas({
         </div>
       )}
       {!navActive && !isMobile && (
-        <>
-          <details className="map-filters">
-            <summary>Map layers & legend</summary>
-            <div>
-              <button onClick={() => filter(placeGroups.map((g) => g[0]))}>
-                All places · {legendPlaces.length}
-              </button>
-              {placeGroups.map(([id, label, color, icon]) => (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={filters.includes(id)}
-                    onChange={() =>
-                      filter(
-                        filters.includes(id)
-                          ? filters.filter((k) => k !== id)
-                          : [...filters, id],
-                      )
-                    }
-                  />
-                  <span style={{ color }}>{icon}</span> {label} ·{" "}
-                  {legendPlaces.filter((p) => p.displayGroup === id).length}
-                </label>
-              ))}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={community.visible}
-                  onChange={(e) => community.toggle(e.target.checked)}
-                />{" "}
-                Community reports · {community.reports.length}
-              </label>
-              <small>Selected route · lime</small>
-            </div>
-          </details>
-          <div
-            className="poi-scope-bar"
-            role="group"
-            aria-label="Map elements visibility"
-          >
-            {[
-              ["all", "All on map"],
-              ["route", `Route · ${corridorWidth} m`],
-              ["none", "Hide all"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={poiScope === value}
-                onClick={() => setPoiScope(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <StreetActivity
-            mode={activityMode}
-            setMode={setActivityMode}
-            section={activitySection}
-            pulse={pulse}
-            hasRoute={!!r}
-            user={user}
-            login={login}
-          />
-          {r && (
-            <div className="map-route-legend" aria-label="Route legend">
-              {r.transitSegments?.length > 0 ? (
-                <>
-                  <span><i className="dotted" /> Walk</span>
-                  <span><i style={{ background: "#c5f36a" }} /> Bus</span>
-                  {r.transitSegments.some((s) => s.kind === "metro") && (
-                    <span><i style={{ background: "#c084fc" }} /> Metro</span>
+        <div className="atlas-topbar">
+          <div className="atlas-topbar-group right">
+            <StreetActivity
+              mode={activityMode}
+              setMode={setActivityMode}
+              section={activitySection}
+              pulse={pulse}
+              hasRoute={!!r}
+              user={user}
+              login={login}
+            />
+
+            <details className="map-filters">
+              <summary>
+                <Layers size={13} aria-hidden="true" />
+                <span>Map layers &amp; legend</span>
+              </summary>
+              <div className="map-filters-menu">
+                <div className="map-menu-section">
+                  <span className="map-menu-heading">Pin visibility</span>
+                  <div
+                    className="poi-scope-bar compact"
+                    role="group"
+                    aria-label="Map elements visibility"
+                  >
+                    {[
+                      ["all", "All on map"],
+                      ["route", `Route · ${corridorWidth} m`],
+                      ["none", "Hide all"],
+                    ].map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={poiScope === value}
+                        onClick={() => setPoiScope(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="map-menu-section">
+                  <span className="map-menu-heading">Live overlays &amp; tools</span>
+                  <div className="map-menu-tool-grid">
+                    {onToggleIntelPanel && (
+                      <button
+                        type="button"
+                        className={`map-menu-tool-btn ${showIntelPanel ? "active" : ""}`}
+                        aria-pressed={showIntelPanel}
+                        onClick={onToggleIntelPanel}
+                      >
+                        Intel layers
+                      </button>
+                    )}
+                    {onToggleAcousticPanel && (
+                      <button
+                        type="button"
+                        className={`map-menu-tool-btn ${showAcousticPanel || intelligenceOverlay?.acousticActive ? "active" : ""}`}
+                        aria-pressed={Boolean(showAcousticPanel || intelligenceOverlay?.acousticActive)}
+                        onClick={onToggleAcousticPanel}
+                      >
+                        Acoustic{intelligenceOverlay?.acousticActive ? " · On" : ""}
+                      </button>
+                    )}
+                    {onToggleTraffic && (
+                      <button
+                        type="button"
+                        className={`map-menu-tool-btn ${showTraffic ? "active" : ""} ${trafficError ? "warn" : ""}`}
+                        aria-pressed={showTraffic}
+                        disabled={!r}
+                        onClick={onToggleTraffic}
+                      >
+                        {trafficLoading
+                          ? "Traffic…"
+                          : showTraffic && trafficError
+                            ? /100\/day|quota/i.test(trafficError)
+                              ? "Traffic Quota"
+                              : "Unavailable"
+                            : showTraffic && trafficData
+                              ? `Traffic +${trafficData.delayMin}m`
+                              : "Live traffic"}
+                      </button>
+                    )}
+                    {onOpenCctv && (
+                      <button
+                        type="button"
+                        className="map-menu-tool-btn"
+                        disabled={!ready || !r}
+                        onClick={onOpenCctv}
+                      >
+                        CCTV spots
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="map-menu-tool-btn"
+                      disabled={!ready || !r}
+                      onClick={() => fit(mapRef.current, r)}
+                    >
+                      Fit route
+                    </button>
+                    <button
+                      type="button"
+                      className="map-menu-tool-btn"
+                      disabled={!ready || !origin}
+                      onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
+                    >
+                      Center start
+                    </button>
+                    <button
+                      type="button"
+                      className="map-menu-tool-btn"
+                      disabled={!ready}
+                      onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
+                    >
+                      Use map centre
+                    </button>
+                    {onTogglePickVia && (
+                      <button
+                        type="button"
+                        className={`map-menu-tool-btn ${pickingVia ? "active" : ""}`}
+                        disabled={!ready || !r}
+                        aria-pressed={pickingVia}
+                        onClick={onTogglePickVia}
+                      >
+                        {pickingVia ? "Cancel road pick" : "Prefer road"}
+                      </button>
+                    )}
+                    {customVias.length > 0 && onClearVias && (
+                      <button
+                        type="button"
+                        className="map-menu-tool-btn"
+                        disabled={!ready}
+                        onClick={onClearVias}
+                      >
+                        Clear via ({customVias.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="map-menu-section">
+                  <div className="map-menu-row-head">
+                    <span className="map-menu-heading">Place categories</span>
+                    <button
+                      type="button"
+                      className="map-menu-link-btn"
+                      onClick={() => filter(placeGroups.map((g) => g[0]))}
+                    >
+                      All places · {legendPlaces.length}
+                    </button>
+                  </div>
+                  <div className="map-menu-cat-grid">
+                    {placeGroups.map(([id, label, color, icon]) => (
+                      <label key={id}>
+                        <input
+                          type="checkbox"
+                          checked={filters.includes(id)}
+                          onChange={() =>
+                            filter(
+                              filters.includes(id)
+                                ? filters.filter((k) => k !== id)
+                                : [...filters, id],
+                            )
+                          }
+                        />
+                        <span style={{ color }}>{icon}</span>
+                        <span className="cat-name">{label}</span>
+                        <small>{legendPlaces.filter((p) => p.displayGroup === id).length}</small>
+                      </label>
+                    ))}
+                  </div>
+                  <label className="map-menu-community-check">
+                    <input
+                      type="checkbox"
+                      checked={community.visible}
+                      onChange={(e) => community.toggle(e.target.checked)}
+                    />
+                    <span>Community reports · {community.reports.length}</span>
+                  </label>
+                </div>
+
+                <div className="map-legend-inline" aria-label="Route legend">
+                  {r?.transitSegments?.length > 0 ? (
+                    <>
+                      <span><i className="dotted" /> Walk</span>
+                      <span><i style={{ background: "#c5f36a" }} /> Bus</span>
+                      {r.transitSegments.some((s) => s.kind === "metro") && (
+                        <span><i style={{ background: "#c084fc" }} /> Metro</span>
+                      )}
+                    </>
+                  ) : (
+                    <span><i style={{ background: "#c5f36a" }} /> Chosen route</span>
                   )}
-                </>
-              ) : (
-                <span><i style={{ background: "#c5f36a" }} /> Chosen route</span>
-              )}
-              {alternatives && routes.length > 1 && (
-                <span><i style={{ background: "#ed938a" }} /> Alt route</span>
-              )}
-            </div>
-          )}
-          <div className="map-quick-toggles" role="group" aria-label="Live map overlays">
-            {onToggleIntelPanel && (
-              <button
-                type="button"
-                className={`map-traffic-btn ${showIntelPanel ? "active" : ""}`}
-                aria-pressed={showIntelPanel}
-                onClick={onToggleIntelPanel}
-                title="Toggle environmental hazards, flood screening, road anomalies & acoustic activity layers"
-              >
-                Intel layers
-              </button>
-            )}
-            {onToggleAcousticPanel && (
-              <button
-                type="button"
-                className={`map-traffic-btn ${showAcousticPanel || intelligenceOverlay?.acousticActive ? "active" : ""}`}
-                aria-pressed={Boolean(showAcousticPanel || intelligenceOverlay?.acousticActive)}
-                onClick={onToggleAcousticPanel}
-                title="Acoustic street activity & privacy-safe ambient sensing"
-              >
-                Acoustic{intelligenceOverlay?.acousticActive ? " · On" : ""}
-              </button>
-            )}
+                  {alternatives && routes.length > 1 && (
+                    <span><i style={{ background: "#ed938a" }} /> Alt route</span>
+                  )}
+                </div>
+              </div>
+            </details>
+
             <button
               type="button"
               className={`map-traffic-btn ${weatherCardOpen ? "active" : ""}`}
@@ -1996,81 +2228,39 @@ export default function Atlas({
               onClick={toggleWeatherCard}
               title={routeWeather ? "Open route weather forecast" : "Load weather near the map centre"}
             >
-                {visibleWeather?.precipProbPct >= 40 ? (
-                  <CloudRain size={13} />
-                ) : (
-                  <CloudSun size={13} />
-                )}
-                {weatherLoading
-                  ? "Loading weather…"
-                  : visibleWeather?.temperatureC != null
-                    ? `${visibleWeather.temperatureC}°C · ${visibleWeather.condition}`
-                    : "Weather"}
+              {visibleWeather?.precipProbPct >= 40 ? (
+                <CloudRain size={13} />
+              ) : (
+                <CloudSun size={13} />
+              )}
+              {weatherLoading
+                ? "Weather…"
+                : visibleWeather?.temperatureC != null
+                  ? `${visibleWeather.temperatureC}°C`
+                  : "Weather"}
             </button>
-            {onToggleTraffic && (
-              <button
-                type="button"
-                className={`map-traffic-btn ${showTraffic ? "active" : ""} ${trafficError ? "warn" : ""}`}
-                aria-pressed={showTraffic}
-                disabled={!r}
-                onClick={onToggleTraffic}
-                title={
-                  trafficError ||
-                  (r
-                    ? "Overlay live Google Maps traffic on your chosen route"
-                    : "Select a route first")
-                }
-              >
-                <span className="traffic-dot" />
-                {trafficLoading
-                  ? "Loading traffic…"
-                  : showTraffic && trafficError
-                    ? /100\/day|quota/i.test(trafficError)
-                      ? "Traffic quota full"
-                      : "Traffic unavailable"
-                    : showTraffic && trafficData
-                      ? `Live Traffic · +${trafficData.delayMin}m · ${trafficData.provider || "Live"}`
-                      : "Live Traffic"}
-              </button>
-            )}
           </div>
-          <div className="maptools">
-            <button
-              disabled={!ready}
-              onClick={() => changeOrigin(mapRef.current.getCenter().toArray())}
-            >
-              Use map centre as start
-            </button>
-            <button
-              disabled={!ready || !origin}
-              onClick={() => mapRef.current.flyTo({ center: origin, zoom: 15 })}
-            >
-              Center on start
-            </button>
-            <button disabled={!ready || !r} onClick={() => fit(mapRef.current, r)}>
-              Fit route
-            </button>
-            {onOpenCctv && (
-              <button disabled={!ready || !r} onClick={onOpenCctv}>
-                CCTV spots
-              </button>
-            )}
-            {onTogglePickVia && (
-              <button
-                disabled={!ready || !r}
-                aria-pressed={pickingVia}
-                onClick={onTogglePickVia}
-              >
-                {pickingVia ? "Cancel road pick" : "Prefer road"}
-              </button>
-            )}
-            {customVias.length > 0 && onClearVias && (
-              <button disabled={!ready} onClick={onClearVias}>
-                Clear via ({customVias.length})
-              </button>
-            )}
-          </div>
-        </>
+        </div>
+      )}
+      {!navActive && (
+        <button
+          type="button"
+          className="map-recenter-btn"
+          title="Recenter map to your location"
+          aria-label="Recenter map to your location"
+          onClick={() => {
+            if (position?.coords && mapRef.current) {
+              mapRef.current.easeTo({
+                center: position.coords,
+                zoom: Math.max(mapRef.current.getZoom(), 15.5),
+                duration: 450,
+              });
+            }
+            onRecenter?.();
+          }}
+        >
+          <LocateFixed size={16} aria-hidden="true" />
+        </button>
       )}
       {navActive && navChildren}
       {weatherCardOpen && (
@@ -2123,7 +2313,7 @@ export default function Atlas({
                   ? "Unavailable"
                   : visibleWeather.precipProbPct === 0 &&
                       visibleWeather.precipitationMm === 0
-                    ? "Dry · 0% (0.0 mm/h)"
+                    ? `0% now${visibleWeather.next3hProbPct > 0 ? ` · ${visibleWeather.next3hProbPct}% next 3h` : visibleWeather.dailyMaxProbPct > 0 ? ` · ${visibleWeather.dailyMaxProbPct}% today` : " (Dry)"}`
                     : `${visibleWeather.precipProbPct}% (${Number(visibleWeather.precipitationMm || 0).toFixed(1)} mm/h)`}
               </strong>
             </div>

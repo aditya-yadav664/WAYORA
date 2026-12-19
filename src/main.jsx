@@ -44,6 +44,13 @@ import {
 import { loadSafetyConfig, saveSafetyConfig } from "./explore/safetyAlerts";
 import { loadFeatureSettings, saveFeatureSettings } from "./explore/featureSettings";
 import { SettingsModal } from "./SettingsModal";
+import { WavyDropMascot } from "./components/WavyDropMascot";
+import {
+  cacheGoogleProviderToken,
+  DRIVE_AUTH_PENDING_KEY,
+  verifyGoogleDriveTokenScope,
+} from "./explore/googleDriveSos";
+import { LiquidNavbar, NimbusIcons } from "./components/ui/liquid-glass-navbar.tsx";
 import { supabase } from "./supabase";
 import "./styles.css";
 import "./mobile-ui.css";
@@ -81,6 +88,22 @@ const nav = [
   ["Scoring", "formula"],
   ["How it works", "how"],
   ["Honest evidence", "community"],
+];
+
+const HOME_NAV_ITEMS = [
+  { label: "Overview", href: "#top", icon: NimbusIcons.home, fx: "glow" },
+  { label: "Features", href: "#launch-film", icon: NimbusIcons.drop, fx: "drop" },
+  { label: "Scoring", href: "#formula", icon: NimbusIcons.globe, fx: "spin" },
+  { label: "Community", href: "/community", icon: NimbusIcons.user, fx: "wave" },
+  { label: "Safety", href: "/safety", icon: NimbusIcons.shield, fx: "pop" },
+];
+
+const ROUTE_NAV_ITEMS = [
+  { label: "Overview", href: "/#top", icon: NimbusIcons.home, fx: "glow" },
+  { label: "Features", href: "/#launch-film", icon: NimbusIcons.drop, fx: "drop" },
+  { label: "Scoring", href: "/#formula", icon: NimbusIcons.globe, fx: "spin" },
+  { label: "Community", href: "/community", icon: NimbusIcons.user, fx: "wave" },
+  { label: "Safety", href: "/safety", icon: NimbusIcons.shield, fx: "pop" },
 ];
 function Brand() {
   const href = typeof window !== "undefined" && window.WayoraNative ? "/explore" : "/#top";
@@ -142,6 +165,8 @@ function App() {
         commuterTag: "Daily Commuter",
       };
     });
+  const [homeNavIdx, setHomeNavIdx] = useState(0);
+  const homeNavLockUntilRef = useRef(0);
   const dialog = useRef(null);
   const profileWrapRef = useRef(null);
 
@@ -340,7 +365,31 @@ function App() {
     }
   }
   useEffect(() => {
-    const sub = supabase?.auth.onAuthStateChange((_, s) => setUser(s?.user));
+    const sub = supabase?.auth.onAuthStateChange(async (_, s) => {
+      setUser(s?.user);
+      if (s?.provider_token) {
+        cacheGoogleProviderToken(s);
+        let pendingRaw = null;
+        try {
+          pendingRaw = localStorage.getItem(DRIVE_AUTH_PENDING_KEY);
+        } catch {
+          pendingRaw = null;
+        }
+        if (pendingRaw) {
+          try {
+            localStorage.removeItem(DRIVE_AUTH_PENDING_KEY);
+          } catch {
+            /* ignore */
+          }
+          const ok = await verifyGoogleDriveTokenScope(s.provider_token);
+          if (ok) {
+            const curr = loadFeatureSettings(s.user?.id || "");
+            saveFeatureSettings({ ...curr, enableGoogleDriveSosRecording: true }, s.user?.id || "");
+            setRemoteToast("Google Drive connected for SOS recordings.");
+          }
+        }
+      }
+    });
     const onScroll = () =>
       document.body.classList.toggle("scrolled", scrollY > 16);
     onScroll();
@@ -873,199 +922,74 @@ function App() {
     cls.toggle("route-safety", isSafety);
     cls.toggle("route-home", isHome);
     cls.toggle("route-traffic", isTrafficDemo);
-    cls.toggle("nav-locked", isHome && open);
+    cls.toggle("nav-locked", open);
   }, [isExplore, isTrack, isCommunity, isSafety, isHome, isTrafficDemo, open]);
+
+  useEffect(() => {
+    if (!isHome || typeof window === "undefined") return undefined;
+    let raf = 0;
+    const syncHomeNav = () => {
+      raf = 0;
+      if (Date.now() < homeNavLockUntilRef.current) return;
+      const mid = window.innerHeight * 0.42;
+      const formulaTrack = document.querySelector(".ci-scroll-track");
+      const launchTrack = document.getElementById("launch-film");
+      let next = 0;
+      if (formulaTrack && formulaTrack.getBoundingClientRect().top <= mid) {
+        next = 2;
+      } else if (launchTrack && launchTrack.getBoundingClientRect().top <= mid) {
+        next = 1;
+      }
+      setHomeNavIdx((cur) => (cur === next ? cur : next));
+    };
+    const onScroll = () => {
+      if (!raf) raf = window.requestAnimationFrame(syncHomeNav);
+    };
+    syncHomeNav();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [isHome]);
+
+  const activeNavItems = isHome ? HOME_NAV_ITEMS : ROUTE_NAV_ITEMS;
+  const activeNavIdx = isHome ? homeNavIdx : isCommunity ? 3 : isSafety ? 4 : -1;
+  const logoHref = isHome ? "#top" : isNativeApp ? "/explore" : "/#top";
 
   return (
     <>
-      {isHome ? (
-        <header className={`nav${open ? " is-open" : ""}`}>
-          <div className="wrap nav__bar">
-            <a className="skip-link" href="#top">Skip to content</a>
-            <a className="nav__logo" href="#top" aria-label="WAYORA home" onClick={() => menu(false)}>
-              <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
-                <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
-              </svg>
-              WAYORA
-            </a>
-            <nav className="nav__links" aria-label="Main" onClick={() => menu(false)}>
-              <div className="nav__item">
-                <a className="nav__link" href="#app-frame">Overview</a>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="#systems">
-                  Systems
-                  <svg className="chev" viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                </a>
-                <div className="nav__menu">
-                  <div className="wrap grid">
-                    <div className="menu-col span-4">
-                      <p className="t-label">Route engine</p>
-                      <a href="#systems-env">Environmental hazards<span>Open-Meteo rain, elevation screening, reports</span></a>
-                      <a href="#systems-sensors">2W road anomalies<span>Phone sensor pothole and speed-breaker clusters</span></a>
-                      <a href="#app-frame">Passing-time timeline<span>Hourly open-shop and acoustic schedule shifts</span></a>
-                    </div>
-                    <div className="menu-col span-4">
-                      <p className="t-label">Live protection</p>
-                      <a href="/safety">SafeTrack &amp; Vault<span>Offline GPS queue, encrypted timeline, Guardian mail</span></a>
-                      <a href="/community">Community Circle<span>Pinned street reports and Metro/BMTC companions</span></a>
-                      <a href="#wavy">Wavy voice &amp; Co-Ride<span>Hands-free wake word, plate OCR, QR shared cabs</span></a>
-                    </div>
-                    <div className="span-4">
-                      <a className="menu-card" href="/explore">
-                        <div className="panel" aria-hidden="true">
-                          <div className="stage">
-                            <div className="at-center" style={{ "--w": "240px", padding: "14px", background: "#141918", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.12)", color: "#f1f1ef", fontSize: "12px" }}>
-                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
-                                <strong style={{ color: "#c5f36a" }}>Indiranagar -&gt; MG Rd</strong>
-                                <span>84/100</span>
-                              </div>
-                              <div style={{ color: "#9a9b96" }}>22 min · 142 shops open now</div>
-                            </div>
-                          </div>
-                        </div>
-                        <strong>Open Route Explorer</strong>
-                        <span style={{ color: "var(--muted)", fontSize: "14px" }}>Inspect corridors, weather timing, and bus/metro transfers.</span>
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="#wavy">Wavy</a>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="#formula">Scoring</a>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="#launch-film">Android App Preview</a>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="/community">Community</a>
-              </div>
-              <div className="nav__item">
-                <a className="nav__link" href="/safety">Safety</a>
-              </div>
-            </nav>
-            <div className="nav__actions">
-              {user ? (
-                <div className="top-profile-wrap" ref={profileWrapRef}>
-                  <button
-                    type="button"
-                    className="top-profile-pill"
-                    aria-expanded={profileOpen}
-                    aria-label="Account profile and settings"
-                    onClick={() => setProfileOpen((v) => !v)}
-                  >
-                    {profileAvatar ? (
-                      <img src={profileAvatar} alt={profileDisplayName} className="top-avatar" />
-                    ) : (
-                      <span className="top-avatar-fallback">{profileDisplayName[0]?.toUpperCase()}</span>
-                    )}
-                    <span className="top-pill-meta">
-                      <strong>{profileDisplayName}</strong>
-                      <small>{profile.commuterTag}</small>
-                    </span>
-                    <ChevronDown size={14} />
-                  </button>
-                  {profileOpen && (
-                    <div className="top-profile-popover">
-                      <div className="top-pop-head">
-                        <div>
-                          <strong>{profileDisplayName}</strong>
-                          <small>{profile.email || user.email}</small>
-                        </div>
-                        <span className="top-verified-pill">
-                          <CheckCircle2 size={12} />{" "}
-                          {user.app_metadata?.provider === "google" ? "Google" : "Email"}
-                        </span>
-                      </div>
-                      <div className="profile-readonly-summary">
-                        <span>{profile.gender || "Prefer not to say"}</span>
-                        <span>{profile.commuterTag || "Daily Commuter"}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="profile-edit-action"
-                        onClick={() => openProfileEditor({ tab: "profile" })}
-                      >
-                        {profileSaved ? "Saved ✓" : "Edit profile"}
-                      </button>
-                      <button
-                        type="button"
-                        className="profile-edit-action"
-                        style={{ marginTop: 6 }}
-                        onClick={() => openProfileEditor({ tab: "monitoring" })}
-                      >
-                        Settings &amp; Permissions
-                      </button>
-                      <div className="profile-safety-control">
-                        <span>SafeTrack</span>
-                        <button
-                          type="button"
-                          className={`profile-safety-toggle${safetyEnabled ? " is-on" : ""}`}
-                          aria-pressed={safetyEnabled}
-                          onClick={toggleSafeTrack}
-                        >
-                          {safetyEnabled ? "On" : "Off"}
-                        </button>
-                      </div>
-                      <div className="top-pop-footer">
-                        <span className="profile-safety-caption">
-                          {safetyEnabled ? "Guardian alerts enabled" : "Guardian alerts paused"}
-                        </span>
-                        <button
-                          type="button"
-                          className="top-signout-btn"
-                          onClick={() => supabase?.auth.signOut().then(() => window.location.reload())}
-                        >
-                          <LogOut size={13} /> Sign out
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="nav__link"
-                  onClick={() => show("Log in")}
-                >
-                  Sign in
-                </button>
-              )}
-              <a className="btn btn--primary" href="/explore">
-                Open route map
-              </a>
-            </div>
-            <button
-              type="button"
-              className="nav__toggle"
-              aria-expanded={open}
-              aria-label={open ? "Close navigation menu" : "Open navigation menu"}
-              onClick={() => menu((v) => !v)}
-            >
-              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-                <path d="M2 5h14M2 13h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-            </button>
+      <header className={`nav wl-home-header wl-unified-header${isExplore ? " hdr-explore" : ""}${open ? " is-open" : ""}`}>
+        <div className="wrap nav__bar wl-home-bar">
+          {isHome && <a className="skip-link" href="#top">Skip to content</a>}
+          <a
+            className="nav__logo wl-header-logo"
+            href={logoHref}
+            aria-label="WAYORA home"
+            onClick={() => {
+              if (isHome) setHomeNavIdx(0);
+              menu(false);
+            }}
+          >
+            <svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true">
+              <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
+            </svg>
+            WAYORA
+          </a>
+          <div className="wl-home-nav-center">
+            <LiquidNavbar
+              items={activeNavItems}
+              active={activeNavIdx}
+              tone="dark"
+              onChange={(idx) => {
+                if (isHome) {
+                  homeNavLockUntilRef.current = Date.now() + 900;
+                  setHomeNavIdx(idx);
+                }
+              }}
+            />
           </div>
-        </header>
-      ) : (
-      <header className={isExplore ? "hdr-explore" : ""}>
-        <div className="bar">
-          <Brand />
-          <nav className={open ? "opened" : ""} aria-label="Main navigation" onClick={() => menu(false)}>
-            <NavLinks />
-          </nav>
-          <div className="actions">
-            {!isExplore && (
-              <a className="primary compact hdr-explore-cta" href="/explore">
-                Explore <span className="hdr-cta-suffix">WAYORA</span> <ArrowUpRight />
-              </a>
-            )}
+          <div className="nav__actions wl-header-actions">
             {user ? (
               <div className="top-profile-wrap" ref={profileWrapRef}>
                 <button
@@ -1144,23 +1068,34 @@ function App() {
                 )}
               </div>
             ) : (
-              <button className="login" onClick={() => show("Log in")}>
-                Log in
+              <button
+                type="button"
+                className="wl-signin-btn"
+                onClick={() => show("Log in")}
+              >
+                Sign in
               </button>
             )}
-            <button
-              className="hamb"
-              aria-label={open ? "Close navigation menu" : "Open navigation menu"}
-              aria-expanded={open}
-              onClick={() => menu(!open)}
+            <a
+              className={`btn btn--primary wl-home-cta${isExplore ? " is-current" : ""}`}
+              href="/explore"
+              aria-current={isExplore ? "page" : undefined}
             >
-              {open ? <X size={20} /> : <Menu size={20} />}
-            </button>
+              Route map
+            </a>
           </div>
+          <button
+            type="button"
+            className="wl-mobile-toggle"
+            aria-expanded={open}
+            aria-label={open ? "Close navigation menu" : "Open navigation menu"}
+            onClick={() => menu((v) => !v)}
+          >
+            {open ? <X size={18} /> : <Menu size={18} />}
+          </button>
         </div>
       </header>
-      )}
-      {!isHome && open && (
+      {open && (
         <>
           <div className="mobile-drawer-backdrop" onClick={() => menu(false)} aria-hidden="true" />
           <aside className="mobile-drawer" aria-label="Mobile navigation menu">
@@ -1198,14 +1133,71 @@ function App() {
             </div>
             {!isNativeApp && (
               <div className="mobile-drawer-section">
-                <small>Platform Overview</small>
-                {nav.map(([label, id]) => (
-                  <a key={id} href={"/#" + id} onClick={() => menu(false)}>
+                <small>{isHome ? "On This Page" : "Platform Overview"}</small>
+                {(isHome
+                  ? [
+                      ["Overview", "#top", 0],
+                      ["Features & Launch Film", "#launch-film", 1],
+                      ["Scoring Rubric", "#formula", 2],
+                      ["Core Corridor Engine", "#discover", 2],
+                      ["FAQs", "#faq", 2],
+                    ]
+                  : nav.map(([label, id], i) => [label, "/#" + id, i])
+                ).map(([label, href, idx]) => (
+                  <a
+                    key={href}
+                    href={href}
+                    onClick={() => {
+                      if (isHome && idx <= 2) {
+                        homeNavLockUntilRef.current = Date.now() + 900;
+                        setHomeNavIdx(idx);
+                      }
+                      menu(false);
+                    }}
+                  >
                     {label}
                   </a>
                 ))}
               </div>
             )}
+            <div className="mobile-drawer-section">
+              <small>Account</small>
+              {user ? (
+                <>
+                  <button
+                    type="button"
+                    className="mobile-drawer-link-btn"
+                    onClick={() => {
+                      menu(false);
+                      openProfileEditor({ tab: "profile" });
+                    }}
+                  >
+                    <Sparkles size={16} /> {profileDisplayName} · Profile
+                  </button>
+                  <button
+                    type="button"
+                    className="mobile-drawer-link-btn"
+                    onClick={() => {
+                      menu(false);
+                      supabase?.auth.signOut().then(() => window.location.reload());
+                    }}
+                  >
+                    <LogOut size={16} /> Sign out
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="mobile-drawer-link-btn"
+                  onClick={() => {
+                    menu(false);
+                    show("Log in");
+                  }}
+                >
+                  <Sparkles size={16} /> Sign in / Create account
+                </button>
+              )}
+            </div>
           </aside>
         </>
       )}
@@ -1359,7 +1351,11 @@ function App() {
         ) : modal === "Log in" || modal === "Join the community" ? (
           <section className="native-auth-shell">
             <div className="native-auth-brand">
-              <span className="native-auth-mark" aria-hidden="true">W/</span>
+              <span className="native-auth-mark" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 36 36">
+                  <path fill="#c5f36a" d="M2 6h7l3 15 5-10h6L12 32H7zm19 18L30 5h6L22 32h-6z" />
+                </svg>
+              </span>
               <span>WAYORA</span>
             </div>
             <p className="native-auth-kicker">YOUR NEXT JOURNEY STARTS HERE</p>
@@ -1420,9 +1416,6 @@ function App() {
             <p className="native-auth-status" role="status" aria-live="polite">
               {status}
             </p>
-            <p className="native-auth-note">
-              Your password is sent directly to Supabase over a secure connection.
-            </p>
           </section>
         ) : (
           <button
@@ -1436,16 +1429,22 @@ function App() {
         {!(modal === "Log in" || modal === "Join the community") && <p role="status">{status}</p>}
       </dialog>
       <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}${isNativeApp && isExplore ? " has-gemini" : ""}`} aria-label="Mobile bottom navigation">
+        {!isNativeApp && (
+          <a href="/" aria-current={isHome ? "page" : undefined}>
+            <Home size={16} />
+            <span>Overview</span>
+          </a>
+        )}
         <a href="/explore" aria-current={isExplore ? "page" : undefined}>
-          <Compass size={18} />
+          <Compass size={16} />
           <span>Explore</span>
         </a>
         <a href="/community" aria-current={isCommunity ? "page" : undefined}>
-          <Users size={18} />
+          <Users size={16} />
           <span>Community</span>
         </a>
         <a href="/safety" aria-current={isSafety || isTrack ? "page" : undefined}>
-          <ShieldCheck size={18} />
+          <ShieldCheck size={16} />
           <span>SafeTrack</span>
         </a>
         {isNativeApp && isExplore && (
@@ -1455,21 +1454,9 @@ function App() {
             onClick={() => window.dispatchEvent(new Event("wayora:open-gemini"))}
             aria-label="Open Wavy AI assistant"
           >
-            <svg width="19" height="19" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-              <line x1="14" y1="2.5" x2="14" y2="6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-              <circle cx="14" cy="2.2" r="1.8" fill="currentColor" />
-              <rect x="4" y="6.2" width="20" height="16.5" rx="6.5" stroke="currentColor" strokeWidth="2" />
-              <circle cx="11.2" cy="14" r="1.6" fill="currentColor" />
-              <circle cx="16.8" cy="14" r="1.6" fill="currentColor" />
-            </svg>
+            <WavyDropMascot size={19} state="idle" />
             <span>Wavy</span>
           </button>
-        )}
-        {!isNativeApp && (
-          <a href="/" aria-current={isHome ? "page" : undefined}>
-            <Home size={18} />
-            <span>Overview</span>
-          </a>
         )}
       </nav>
     </>

@@ -10,34 +10,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-
-function WavyBotIcon({ size = 20, state = "idle" }) {
-  const active = state === "listening" || state === "speaking" || state === "thinking";
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 28 28"
-      fill="none"
-      className={`wavy-robo-svg ${active ? `is-${state}` : ""}`}
-      aria-hidden="true"
-    >
-      <line x1="14" y1="2.5" x2="14" y2="6" stroke="#c5f36a" strokeWidth="2" strokeLinecap="round" />
-      <circle cx="14" cy="2.2" r="1.8" fill={state === "speaking" ? "#38bdf8" : "#c5f36a"} />
-      <rect x="4" y="6.2" width="20" height="16.5" rx="6.5" fill="#132629" stroke="#c5f36a" strokeWidth="1.8" />
-      <rect x="7" y="9.5" width="14" height="8.5" rx="3.5" fill="#091316" />
-      <circle className="wavy-eye" cx="11.2" cy="13.8" r="1.6" fill="#c5f36a" />
-      <circle className="wavy-eye" cx="16.8" cy="13.8" r="1.6" fill="#c5f36a" />
-      <path
-        d={state === "speaking" ? "M10.5 19.6 Q14 21.8 17.5 19.6" : "M11.5 19.8 Q14 21 16.5 19.8"}
-        stroke="#7dd3fc"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        fill="none"
-      />
-    </svg>
-  );
-}
+import { WavyDropMascot } from "../components/WavyDropMascot";
 import {
   GeminiLiveSession,
   prefetchGeminiLiveToken,
@@ -419,9 +392,7 @@ export function GeminiVoiceAssistant({
     sessionRef.current.setMuted(next);
   }
 
-  function sendPrompt(e) {
-    e.preventDefault();
-    const txt = textDraft.trim();
+  function sendQuickPrompt(txt) {
     if (!txt) return;
     if (!sessionRef.current) {
       startLiveSession().then(() => {
@@ -430,6 +401,13 @@ export function GeminiVoiceAssistant({
     } else {
       sessionRef.current.sendText(txt);
     }
+  }
+
+  function sendPrompt(e) {
+    e.preventDefault();
+    const txt = textDraft.trim();
+    if (!txt) return;
+    sendQuickPrompt(txt);
     setTextDraft("");
   }
 
@@ -468,9 +446,11 @@ export function GeminiVoiceAssistant({
             setOpen(true);
             if (!isLive) startLiveSession();
           }}
-          title="Talk to Wavy — WAYORA's hands-free robot co-pilot"
+          title="Talk to Wavy — WAYORA's hands-free street companion"
         >
-          <WavyBotIcon size={20} state={state} />
+          <span className="gva-fab-mascot" aria-hidden="true">
+            <WavyDropMascot size={24} state={state} withHalo />
+          </span>
           <span>{isLive ? statusLabel : "Ask Wavy"}</span>
         </button>
       ) : (
@@ -501,9 +481,11 @@ export function GeminiVoiceAssistant({
           )}
           <div className="gva-head">
             <div className="gva-title">
-              <WavyBotIcon size={24} state={state} />
+              <div className="gva-head-mascot" aria-hidden="true">
+                <WavyDropMascot size={30} state={state} withHalo />
+              </div>
               <div>
-                <strong>Wavy</strong>
+                <strong>Wavy · Street AI</strong>
                 <small>{statusLabel} · {gpsReady ? "GPS ready" : "GPS standby"}</small>
               </div>
             </div>
@@ -537,9 +519,45 @@ export function GeminiVoiceAssistant({
           <>
               <div className="gva-feed">
                 {messages.length === 0 ? (
-                  <div className="gva-empty">
-                    Hi, I&apos;m Wavy! Ask me in English, Hindi, or any language — routes, open shops,
-                    hazards ahead, Guardian controls, or live traffic.
+                  <div className="gva-empty-wrap">
+                    <div className="gva-empty">
+                      <div className="gva-empty-mascot">
+                        <WavyDropMascot
+                          size={58}
+                          state={state}
+                          fullBody
+                          withHalo
+                          interactive
+                          onTap={() => {
+                            if (!isLive) startLiveSession();
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <strong>Hi, I&apos;m Wavy!</strong>
+                        <p>
+                          Tap me or ask in English, Hindi, or any language — safe corridors, open shops,
+                          hazards ahead, Guardian SOS, or live traffic.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="gva-quick-chips" aria-label="Quick Wavy prompts">
+                      {[
+                        ["Safest lit route", "Which route ahead has the best lighting and open shops right now?"],
+                        ["Open medical", "Take me to the nearest open medical store or clinic."],
+                        ["Hazards ahead", "Are there any waterlogging, potholes, or road hazards along my route?"],
+                        ["Guardian SOS", "Start Guardian SOS live check and alert status."],
+                      ].map(([label, promptText]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          className="gva-quick-chip"
+                          onClick={() => sendQuickPrompt(promptText)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   messages.map((m) => (
