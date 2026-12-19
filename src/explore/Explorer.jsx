@@ -4714,7 +4714,7 @@ export default function Explorer({ user, login }) {
             <div className="floating-planner-card">
               <div className="floating-planner-head">
                 <div className="floating-planner-brand">
-                  <span className="kicker">WAYORA / EXPLORE</span>
+                  <span className="kicker">Select your route</span>
                 </div>
                 <div className="floating-planner-head-actions">
                   <button
