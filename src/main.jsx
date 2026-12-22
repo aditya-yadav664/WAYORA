@@ -382,39 +382,50 @@ function App() {
   }
   useEffect(() => {
     const sub = supabase?.auth.onAuthStateChange(async (_, s) => {
-      setUser(s?.user);
-      if (s?.provider_token) {
-        cacheGoogleProviderToken(s);
-        let pendingRaw = null;
-        try {
-          pendingRaw = localStorage.getItem(DRIVE_AUTH_PENDING_KEY);
-        } catch {
-          pendingRaw = null;
-        }
-        if (pendingRaw) {
+      try {
+        setUser(s?.user);
+        if (s?.provider_token) {
+          cacheGoogleProviderToken(s);
+          let pendingRaw = null;
           try {
-            localStorage.removeItem(DRIVE_AUTH_PENDING_KEY);
+            pendingRaw = localStorage.getItem(DRIVE_AUTH_PENDING_KEY);
           } catch {
-            /* ignore */
+            pendingRaw = null;
           }
-          const ok = await verifyGoogleDriveTokenScope(s.provider_token);
-          if (ok) {
+          if (pendingRaw) {
             try {
-              await getOrCreateWayoraDriveFolder(s.provider_token, { shareWithLink: true });
+              localStorage.removeItem(DRIVE_AUTH_PENDING_KEY);
             } catch {
-              /* folder will be ensured on first upload */
+              /* ignore */
             }
-            const curr = loadFeatureSettings(s.user?.id || "");
-            saveFeatureSettings({ ...curr, enableGoogleDriveSosRecording: true }, s.user?.id || "");
-            setRemoteToast("Google Drive connected & WAYORA SOS folder linked.");
+            const ok = await verifyGoogleDriveTokenScope(s.provider_token);
+            if (ok) {
+              try {
+                await getOrCreateWayoraDriveFolder(s.provider_token, { shareWithLink: true });
+              } catch {
+                /* folder will be ensured on first upload */
+              }
+              const curr = loadFeatureSettings(s.user?.id || "");
+              saveFeatureSettings({ ...curr, enableGoogleDriveSosRecording: true }, s.user?.id || "");
+              setRemoteToast("Google Drive connected & WAYORA SOS folder linked.");
+            }
           }
         }
+      } catch (err) {
+        console.warn("[Auth] Handled state sync error safely:", err?.message || err);
       }
     });
+    const onUnhandledRejection = (ev) => {
+      const msg = String(ev?.reason?.message || ev?.reason || "");
+      if (/AbortError|Failed to fetch|NetworkError|ChunkLoadError|ResizeObserver/i.test(msg)) {
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
     const onScroll = () =>
       document.body.classList.toggle("scrolled", scrollY > 16);
     onScroll();
-    window.addEventListener("scroll", onScroll);
+    window.addEventListener("scroll", onScroll, { passive: true });
     const observer = new IntersectionObserver((entries) =>
       entries.forEach((e) => {
         if (e.isIntersecting) {
@@ -428,6 +439,7 @@ function App() {
       sub?.data.subscription.unsubscribe();
       observer.disconnect();
       window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
     };
   }, []);
 
@@ -724,7 +736,7 @@ function App() {
             });
           },
           () => {},
-          { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+          { enableHighAccuracy: !lastBattery.isCritical, maximumAge: lastBattery.isCritical ? 15000 : 5000, timeout: 15000 },
         );
       }
     };
@@ -757,6 +769,7 @@ function App() {
     });
 
     const batInterval = setInterval(async () => {
+      if (typeof document !== "undefined" && document.hidden && watchId === null) return;
       await refreshBattery();
       presenceHandle?.updateState({
         batteryPct: lastBattery.level,

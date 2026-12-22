@@ -138,7 +138,10 @@ export function CoRideModal({
       }
     };
     void poll();
-    const id = setInterval(poll, 8000);
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void poll();
+    }, 8000);
     return () => {
       alive = false;
       clearInterval(id);

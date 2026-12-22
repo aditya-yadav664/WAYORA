@@ -1561,6 +1561,8 @@ export function DemoLanding({ user, theme = "light", onOpenDialog, onCommunityGo
   const [isDesktop, setIsDesktop] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [tabletTilt, setTabletTilt] = useState({ rx: 0, ry: 0, sx: 50, sy: 35, active: false });
   const filmTrackRef = useRef(null);
+  const filmInViewRef = useRef(false);
+  const lastScrollRawIdxRef = useRef(0);
   const phoneColRef = useRef(null);
   const activeIdxRef = useRef(0);
   const insightsTrackRef = useRef(null);
@@ -1625,19 +1627,40 @@ export function DemoLanding({ user, theme = "light", onOpenDialog, onCommunityGo
     if (reduced) return undefined;
 
     let raf = 0;
+    let wasInView = false;
     const updateFromScroll = () => {
       raf = 0;
       const track = filmTrackRef.current;
-      if (!track || window.innerWidth < 1024) return;
+      if (!track) return;
       const rect = track.getBoundingClientRect();
+      const inView = rect.top < window.innerHeight * 0.6 && rect.bottom > window.innerHeight * 0.35;
+      filmInViewRef.current = inView;
+
+      if (window.innerWidth < 1024) return;
       const scrollable = Math.max(1, rect.height - window.innerHeight);
       const raw = Math.max(0, Math.min(1, -rect.top / scrollable));
       setScrollProgress(raw);
       if (rect.top <= 40 && rect.bottom >= window.innerHeight - 40) {
-        const nextIdx = Math.min(PHONE_SCENES.length - 1, Math.floor(raw * PHONE_SCENES.length));
-        if (nextIdx !== activeIdxRef.current) {
-          selectPhoneChapter(nextIdx);
+        const rawIdx = Math.min(PHONE_SCENES.length - 1, Math.floor(raw * PHONE_SCENES.length));
+        if (!wasInView) {
+          // Just entered the Features section: anchor scroll tracking to whatever feature is already shown
+          lastScrollRawIdxRef.current = rawIdx;
+          wasInView = true;
+          return;
         }
+        const delta = rawIdx - lastScrollRawIdxRef.current;
+        if (delta !== 0) {
+          lastScrollRawIdxRef.current = rawIdx;
+          const nextIdx = Math.max(
+            0,
+            Math.min(PHONE_SCENES.length - 1, activeIdxRef.current + delta),
+          );
+          if (nextIdx !== activeIdxRef.current) {
+            selectPhoneChapter(nextIdx);
+          }
+        }
+      } else {
+        wasInView = false;
       }
     };
 
@@ -1654,10 +1677,11 @@ export function DemoLanding({ user, theme = "light", onOpenDialog, onCommunityGo
     };
   }, []);
 
-  // Auto-cycle showcase chapters every 5 seconds continuously
+  // Auto-cycle showcase chapters every 5 seconds ONLY while the Features section is in view
   useEffect(() => {
     if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return undefined;
     const id = window.setInterval(() => {
+      if (!filmInViewRef.current) return;
       selectPhoneChapter((activeIdxRef.current + 1) % PHONE_SCENES.length);
     }, 5000);
     return () => window.clearInterval(id);
@@ -1665,6 +1689,7 @@ export function DemoLanding({ user, theme = "light", onOpenDialog, onCommunityGo
 
   const jumpToPhoneStep = (idx) => {
     selectPhoneChapter(idx);
+    lastScrollRawIdxRef.current = idx;
     setPhoneManualNonce((n) => n + 1);
     const track = filmTrackRef.current;
     if (track && window.innerWidth >= 1024) {

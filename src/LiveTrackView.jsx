@@ -241,7 +241,10 @@ export function LiveTrackView() {
   }, [distressStream]);
 
   useEffect(() => {
-    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNowTick(Date.now());
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 

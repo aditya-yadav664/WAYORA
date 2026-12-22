@@ -212,6 +212,9 @@ export function startAccountDevicePresence({
   const handleIncomingCommand = (payload) => {
     if (!payload || stopped) return;
     if (normalizeOwnerEmail(payload.byEmail) !== email) return;
+    // Reject stale/replayed commands older than 60s
+    const ts = Number(payload.ts || 0);
+    if (ts > 0 && Math.abs(Date.now() - ts) > 60_000) return;
     if (payload.fromDeviceId === deviceId && payload.targetDeviceId !== deviceId) return;
     if (
       payload.targetDeviceId &&

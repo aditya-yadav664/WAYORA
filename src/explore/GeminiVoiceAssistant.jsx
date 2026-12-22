@@ -187,26 +187,25 @@ export function GeminiVoiceAssistant({
     }
   }
 
-  async function startLiveSession() {
+  async function startLiveSession({ enableMic = true } = {}) {
     setError("");
     setOpen(true);
     setState("connecting");
-    const permissionPromise = window.WayoraNative?.requestMicrophonePermission
-      ? requestNativeMicrophonePermission()
-      : Promise.resolve(true);
-    const microphoneGranted = await permissionPromise;
-
-    if (!microphoneGranted) {
-      setError("Microphone access is off. Allow it in Android app permissions, then try again.");
-      setState("idle");
-      return false;
+    let micAllowed = enableMic;
+    if (enableMic && window.WayoraNative?.requestMicrophonePermission) {
+      micAllowed = await requestNativeMicrophonePermission();
+      if (!micAllowed) {
+        setError("Microphone access is off — you can still type any message below.");
+      }
     }
 
     sessionRef.current?.stop();
-    setMuted(false);
-    window.WayoraNative?.prepareWebMediaCapture?.(true);
-    window.WayoraNative?.pauseWakeWordService?.();
-    await new Promise((r) => setTimeout(r, 240));
+    setMuted(!micAllowed);
+    if (micAllowed) {
+      window.WayoraNative?.prepareWebMediaCapture?.(true);
+      window.WayoraNative?.pauseWakeWordService?.();
+      await new Promise((r) => setTimeout(r, 240));
+    }
 
     if (!gpsReady && onRequestGps) {
       Promise.resolve(onRequestGps()).catch(() => {});
@@ -227,7 +226,17 @@ export function GeminiVoiceAssistant({
       onState: (nextState) => setState(nextState),
       onTranscript: appendTranscript,
       onMicLevel: (lvl) => setMicLevel((prev) => prev * 0.45 + lvl * 0.55),
-      onError: (msg) => setError(msg),
+      onError: (msg) => {
+        const text = String(msg || "");
+        if (!micAllowed && /permission|denied|not-allowed|microphone/i.test(text)) {
+          return;
+        }
+        setError(
+          /permission denied|not-allowed/i.test(text)
+            ? "Microphone access is off — you can still type any message below."
+            : text,
+        );
+      },
     };
 
     try {
@@ -241,7 +250,7 @@ export function GeminiVoiceAssistant({
         const liveSess = new GeminiLiveSession({ apiKey: cred, ...commonCallbacks });
         sessionRef.current = liveSess;
         try {
-          await liveSess.connect({ enableMic: true });
+          await liveSess.connect({ enableMic: micAllowed });
           return true;
         } catch {
           liveSess.stop();
@@ -249,13 +258,15 @@ export function GeminiVoiceAssistant({
       }
       const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
       sessionRef.current = fallbackSess;
-      await fallbackSess.connect({ enableMic: true });
+      await fallbackSess.connect({ enableMic: micAllowed });
       return true;
     } catch (err) {
-      setError(err?.message || "Could not start Wavy voice recognition.");
+      setError(err?.message || "Could not start Wavy right now.");
       setState("idle");
-      window.WayoraNative?.prepareWebMediaCapture?.(false);
-      window.WayoraNative?.resumeWakeWordService?.();
+      if (micAllowed) {
+        window.WayoraNative?.prepareWebMediaCapture?.(false);
+        window.WayoraNative?.resumeWakeWordService?.();
+      }
       return false;
     }
   }
@@ -432,13 +443,22 @@ export function GeminiVoiceAssistant({
   function sendQuickPrompt(promptText) {
     const clean = String(promptText || "").trim();
     if (!clean) return;
-    if (!sessionRef.current) {
-      startLiveSession().then((ok) => {
-        if (ok) setTimeout(() => sessionRef.current?.sendText(clean), 360);
-      });
-    } else {
-      sessionRef.current.sendText(clean);
+    setError("");
+    const trySend = () => {
+      if (sessionRef.current?.sendText?.(clean)) return true;
+      return false;
+    };
+    if (sessionRef.current && trySend()) {
+      return;
     }
+    // Text chat must NEVER require or fail on microphone permission.
+    startLiveSession({ enableMic: false }).then((ok) => {
+      if (ok) {
+        setTimeout(() => {
+          sessionRef.current?.sendText?.(clean);
+        }, 280);
+      }
+    });
   }
 
   function sendPrompt(e) {

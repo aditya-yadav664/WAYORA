@@ -215,6 +215,15 @@ export async function sendMissedUpdateGuardianAlert({
   });
 }
 
+function escapeHtml(raw) {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function buildAlertCopy({
   alertType = "deviation",
   isTest = false,
@@ -224,13 +233,15 @@ function buildAlertCopy({
   thresholdMeters = 500,
   missedMinutes = 5,
 }) {
+  const safeTraveler = escapeHtml(traveler);
+  const safeGuardian = escapeHtml(guardian);
   if (isTest || alertType === "test") {
     return {
       eyebrow: "WAYORA SAFETRACK · LIVE TRACK TEST",
       accent: "#22c55e",
       subject: `[Wayora SafeTrack Test] Live Location Check for ${traveler}`,
-      headline: `Live Map Stream Test from ${traveler}`,
-      intro: `Hi ${guardian}, this test shares <strong>${traveler}</strong>'s real-time live location stream on Wayora.`,
+      headline: `Live Map Stream Test from ${safeTraveler}`,
+      intro: `Hi ${safeGuardian}, this test shares <strong>${safeTraveler}</strong>'s real-time live location stream on Wayora.`,
       metricLabel: "Threshold Guideline",
       metricValue: `${thresholdMeters} m`,
       logType: "Test Alert",
