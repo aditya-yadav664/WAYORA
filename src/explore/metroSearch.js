@@ -347,6 +347,13 @@ export function traceMetroPath(stations = [], stationA, stationB) {
         coords: seg.map((s) => s.coords),
         linesUsed: [line],
         lineColor: LINE_COLORS[line] || "#c084fc",
+        segments: [
+          {
+            line,
+            color: LINE_COLORS[line] || "#c084fc",
+            coords: seg.map((s) => s.coords),
+          },
+        ],
         interchange: null,
         stopCount: seg.length - 1,
         distanceM: Math.round(distM),
@@ -377,6 +384,18 @@ export function traceMetroPath(stations = [], stationA, stationB) {
             coords: combined.map((s) => s.coords),
             linesUsed: [l1, l2],
             lineColor: LINE_COLORS[l1] || "#c084fc",
+            segments: [
+              {
+                line: l1,
+                color: LINE_COLORS[l1] || "#c084fc",
+                coords: p1.map((s) => s.coords),
+              },
+              {
+                line: l2,
+                color: LINE_COLORS[l2] || "#c084fc",
+                coords: p2.map((s) => s.coords),
+              },
+            ],
             interchange: hub.name,
             stopCount: combined.length - 1,
             distanceM: Math.round(distM),
@@ -405,16 +424,16 @@ export async function findMetroCorridors(from, to, passMillis = Date.now(), limi
   const nearestFrom = [...stations]
     .map((s) => ({ s, distM: approxMetres(from, s.coords) }))
     .sort((a, b) => a.distM - b.distM)
-    .slice(0, 7);
+    .slice(0, 10);
   const nearestToAll = [...stations]
     .map((s) => ({ s, distM: approxMetres(to, s.coords) }))
     .sort((a, b) => a.distM - b.distM);
   const minDestM = nearestToAll[0]?.distM ?? Infinity;
-  // Include top destination stations within ~950m of closest station so high-frequency bus hubs
-  // (e.g. Mysore Road Metro beside Pantharapalya/Deepanjali Nagar) are always compared directly
+  // Include top destination stations within ~1500m of closest station so high-frequency hubs
+  // and direct-line options are always compared
   const nearestTo = nearestToAll
-    .filter((b, idx) => idx === 0 || b.distM <= minDestM + 950)
-    .slice(0, 4);
+    .filter((b, idx) => idx === 0 || b.distM <= minDestM + 1500)
+    .slice(0, 5);
 
   const pairs = [];
   const seenPairs = new Set();
@@ -425,7 +444,7 @@ export async function findMetroCorridors(from, to, passMillis = Date.now(), limi
       if (seenPairs.has(pk)) continue;
       seenPairs.add(pk);
       const path = traceMetroPath(stations, a.s, b.s);
-      if (!path || path.distanceM < 850) continue;
+      if (!path || path.distanceM < 500) continue;
       // Score forward progress (path distance) + exit closeness + access distance
       const score =
         b.distM * 2.1 +

@@ -1441,6 +1441,15 @@ html[data-theme="dark"] .top-profile-popover {
   align-items: center;
   gap: 8px;
 }
+.top-profile-popover .profile-action-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.top-profile-popover .profile-edit-action {
+  margin: 0;
+  width: 100%;
+}
 .top-signout-btn {
   display: inline-flex;
   align-items: center;

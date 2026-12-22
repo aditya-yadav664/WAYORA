@@ -5,8 +5,13 @@ import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
 import {
   ArrowUpRight,
+  Battery,
+  BatteryCharging,
   Camera,
+  CameraOff,
   LocateFixed,
+  Mic,
+  MicOff,
   Radio,
   ShieldCheck,
   Volume2,
@@ -18,6 +23,7 @@ import { MobileBottomSheet } from "./MobileBottomSheet";
 import { mapStyle } from "./explore/style";
 import {
   getOrCreateSafetySessionId,
+  sendGuardianStreamCommand,
   subscribeDistressWebRtcViewer,
   subscribeLiveTrack,
 } from "./explore/liveTracking";
@@ -33,6 +39,7 @@ import {
   EVENT_TYPE_LABELS,
   evaluateGuardianConnectionState,
 } from "./explore/incidentVault";
+import { ConnectedDevicesSection } from "./components/ConnectedDevicesSection";
 import "./live-track.css";
 
 export function LiveTrackView() {
@@ -61,8 +68,11 @@ export function LiveTrackView() {
     thresholdMeters: Number(params.get("threshold")) || 500,
     speedMs: null,
     accuracyM: null,
-    batteryPct: null,
-    isCharging: false,
+    batteryPct: params.get("bat") != null && Number.isFinite(Number(params.get("bat")))
+      ? Number(params.get("bat"))
+      : null,
+    isCharging: params.get("chg") === "1",
+    ownerEmail: String(params.get("owner") || "").trim().toLowerCase(),
     driveFolderLink: params.get("drive") || "",
     updatedAt: hasQueryCoords ? Date.now() : null,
   }));
@@ -93,6 +103,47 @@ export function LiveTrackView() {
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveResult, setDriveResult] = useState(null);
   const [driveError, setDriveError] = useState("");
+  const [viewerEmail, setViewerEmail] = useState("");
+  const [remoteVideoOn, setRemoteVideoOn] = useState(true);
+  const [remoteAudioOn, setRemoteAudioOn] = useState(true);
+  const [ctrlBusy, setCtrlBusy] = useState(false);
+
+  useEffect(() => {
+    if (!supabase?.auth?.getUser) return undefined;
+    let alive = true;
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (alive) setViewerEmail(String(data?.user?.email || "").trim().toLowerCase());
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const ownerEmail = String(snapshot.ownerEmail || params.get("owner") || "").trim().toLowerCase();
+  const isSameGmailOwner = Boolean(viewerEmail && ownerEmail && viewerEmail === ownerEmail);
+
+  async function toggleRemoteMedia(kind) {
+    if (!isSameGmailOwner || ctrlBusy) return;
+    setCtrlBusy(true);
+    try {
+      const nextVideo = kind === "video" ? !remoteVideoOn : remoteVideoOn;
+      const nextAudio = kind === "audio" ? !remoteAudioOn : remoteAudioOn;
+      const ok = await sendGuardianStreamCommand(sid, {
+        shareVideo: nextVideo,
+        shareAudio: nextAudio,
+        byEmail: viewerEmail,
+      });
+      if (ok) {
+        setRemoteVideoOn(nextVideo);
+        setRemoteAudioOn(nextAudio);
+      }
+    } finally {
+      setCtrlBusy(false);
+    }
+  }
 
   async function toggleGuardianDriveRecording() {
     setDriveError("");
@@ -561,8 +612,79 @@ export function LiveTrackView() {
         <section className="lt-hud">
           <div className="lt-hud-head">
             {statusPillJsx}
-            <small className="lt-sid">Session {sid}</small>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {Number.isFinite(Number(snapshot.batteryPct)) && (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "3px 8px",
+                    borderRadius: 999,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    background:
+                      Number(snapshot.batteryPct) <= 20
+                        ? "rgba(239, 68, 68, 0.2)"
+                        : "rgba(34, 197, 94, 0.16)",
+                    color:
+                      Number(snapshot.batteryPct) <= 20 ? "#fca5a5" : "#86efac",
+                    border:
+                      Number(snapshot.batteryPct) <= 20
+                        ? "1px solid rgba(239, 68, 68, 0.45)"
+                        : "1px solid rgba(34, 197, 94, 0.35)",
+                  }}
+                >
+                  {snapshot.isCharging ? <BatteryCharging size={12} /> : <Battery size={12} />}
+                  {Math.round(Number(snapshot.batteryPct))}%
+                </span>
+              )}
+              <small className="lt-sid">Session {sid}</small>
+            </div>
           </div>
+          {isSameGmailOwner && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                margin: "6px 0 8px",
+                padding: "7px 10px",
+                borderRadius: 10,
+                background: "rgba(197, 243, 106, 0.08)",
+                border: "1px solid rgba(197, 243, 106, 0.26)",
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ opacity: 0.9 }}>
+                Same-account battery saver · <b>Location stays ON</b>
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="lt-btn"
+                  disabled={ctrlBusy}
+                  onClick={() => toggleRemoteMedia("video")}
+                  title="Remotely turn traveler video off/on to preserve battery"
+                >
+                  {remoteVideoOn ? <Camera size={12} /> : <CameraOff size={12} />}
+                  {remoteVideoOn ? " Video On" : " Video Off"}
+                </button>
+                <button
+                  type="button"
+                  className="lt-btn"
+                  disabled={ctrlBusy}
+                  onClick={() => toggleRemoteMedia("audio")}
+                  title="Remotely turn traveler mic off/on to preserve battery"
+                >
+                  {remoteAudioOn ? <Mic size={12} /> : <MicOff size={12} />}
+                  {remoteAudioOn ? " Mic On" : " Mic Off"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <h1>{snapshot.travelerName} — {connEval.isOutdated ? "Last Confirmed Feed" : "Live Location Feed"}</h1>
           <p className="lt-dest">
@@ -593,12 +715,61 @@ export function LiveTrackView() {
 
           {distressPanelJsx}
           {telemetryGridJsx}
+          {viewerEmail && (!ownerEmail || viewerEmail === ownerEmail) && (
+            <ConnectedDevicesSection
+              ownerEmail={viewerEmail}
+              compact={true}
+              darkSurface={true}
+              onSelectSession={(dev) => {
+                if (!dev?.activeSid) return;
+                const next = new URLSearchParams(window.location.search);
+                next.set("sid", dev.activeSid);
+                next.set("owner", viewerEmail);
+                if (dev.travelerName) next.set("name", dev.travelerName);
+                if (Number.isFinite(Number(dev.batteryPct))) {
+                  next.set("bat", String(Math.round(Number(dev.batteryPct))));
+                }
+                if (dev.isCharging) next.set("chg", "1");
+                else next.delete("chg");
+                window.location.assign(`/track?${next.toString()}`);
+              }}
+            />
+          )}
           {actionsJsx}
         </section>
       ) : (
         <>
           <div className="lt-mobile-top-badge">
-            {statusPillJsx}
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {statusPillJsx}
+              {Number.isFinite(Number(snapshot.batteryPct)) && (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "4px 8px",
+                    borderRadius: 999,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    backdropFilter: "blur(8px)",
+                    background:
+                      Number(snapshot.batteryPct) <= 20
+                        ? "rgba(239, 68, 68, 0.25)"
+                        : "rgba(16, 40, 28, 0.85)",
+                    color:
+                      Number(snapshot.batteryPct) <= 20 ? "#fecaca" : "#86efac",
+                    border:
+                      Number(snapshot.batteryPct) <= 20
+                        ? "1px solid rgba(239, 68, 68, 0.5)"
+                        : "1px solid rgba(34, 197, 94, 0.4)",
+                  }}
+                >
+                  {snapshot.isCharging ? <BatteryCharging size={12} /> : <Battery size={12} />}
+                  {Math.round(Number(snapshot.batteryPct))}%
+                </span>
+              )}
+            </div>
             <button
               type="button"
               className="lt-mobile-recenter"
@@ -619,6 +790,49 @@ export function LiveTrackView() {
             peekContent={
               <div className="lt-mobile-peek">
                 {distressPanelJsx}
+                {isSameGmailOwner && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      flexWrap: "wrap",
+                      margin: "0 0 8px",
+                      padding: "6px 9px",
+                      borderRadius: 10,
+                      background: "rgba(197, 243, 106, 0.08)",
+                      border: "1px solid rgba(197, 243, 106, 0.28)",
+                      fontSize: 11,
+                    }}
+                  >
+                    <span style={{ opacity: 0.9 }}>
+                      Battery saver · <b>Location ON</b>
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="lt-btn"
+                        style={{ padding: "4px 8px", fontSize: 11 }}
+                        disabled={ctrlBusy}
+                        onClick={() => toggleRemoteMedia("video")}
+                      >
+                        {remoteVideoOn ? <Camera size={12} /> : <CameraOff size={12} />}
+                        {remoteVideoOn ? " Video On" : " Video Off"}
+                      </button>
+                      <button
+                        type="button"
+                        className="lt-btn"
+                        style={{ padding: "4px 8px", fontSize: 11 }}
+                        disabled={ctrlBusy}
+                        onClick={() => toggleRemoteMedia("audio")}
+                      >
+                        {remoteAudioOn ? <Mic size={12} /> : <MicOff size={12} />}
+                        {remoteAudioOn ? " Mic On" : " Mic Off"}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="lt-mobile-kpis">
                   <span>
                     Drift:{" "}
@@ -648,6 +862,28 @@ export function LiveTrackView() {
               )}
             </p>
             {telemetryGridJsx}
+            {viewerEmail && (!ownerEmail || viewerEmail === ownerEmail) && (
+              <div style={{ marginTop: 10 }}>
+                <ConnectedDevicesSection
+                  ownerEmail={viewerEmail}
+                  compact={true}
+                  darkSurface={true}
+                  onSelectSession={(dev) => {
+                    if (!dev?.activeSid) return;
+                    const next = new URLSearchParams(window.location.search);
+                    next.set("sid", dev.activeSid);
+                    next.set("owner", viewerEmail);
+                    if (dev.travelerName) next.set("name", dev.travelerName);
+                    if (Number.isFinite(Number(dev.batteryPct))) {
+                      next.set("bat", String(Math.round(Number(dev.batteryPct))));
+                    }
+                    if (dev.isCharging) next.set("chg", "1");
+                    else next.delete("chg");
+                    window.location.assign(`/track?${next.toString()}`);
+                  }}
+                />
+              </div>
+            )}
           </MobileBottomSheet>
         </>
       )}

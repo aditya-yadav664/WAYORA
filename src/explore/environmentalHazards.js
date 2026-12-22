@@ -101,12 +101,130 @@ function makeTimeoutSignal(timeoutMs, outerSignal) {
   return { signal: ac.signal, cleanup: () => clearTimeout(tid) };
 }
 
+const WEATHERAPI_CACHE = new Map();
+
+function mapWeatherApiCodeToWmo(code) {
+  const c = Number(code) || 0;
+  if (c === 1000) return 0; // Clear / Sunny
+  if (c === 1003) return 2; // Partly cloudy
+  if (c === 1006 || c === 1009) return 3; // Cloudy / Overcast
+  if (c === 1030 || c === 1135 || c === 1147) return 45; // Mist / Fog
+  if (c === 1063 || c === 1150 || c === 1153 || c === 1180 || c === 1183) return 51; // Drizzle / Light rain
+  if (c === 1186 || c === 1189 || c === 1192 || c === 1195 || c === 1240 || c === 1243 || c === 1246) return 61; // Rain
+  if (c === 1087 || c === 1273 || c === 1276 || c === 1279 || c === 1282) return 95; // Thunderstorm
+  return 3;
+}
+
+async function fetchWeatherApiSegmentWeather(lon, lat, passMs, signal) {
+  const apiKey = String(import.meta.env?.VITE_WEATHERAPI_KEY || "").trim();
+  if (!apiKey) return null;
+  const targetMs = passMs || Date.now();
+  // Free WeatherAPI tier provides 3-day forecast; use Open-Meteo beyond ~2.8 days
+  if (targetMs - Date.now() > 2.8 * 24 * 60 * 60 * 1000) return null;
+
+  const cacheKey = `wapi_${roundKey(lon, lat, 2)}`;
+  let data = WEATHERAPI_CACHE.get(cacheKey);
+  if (!data || Date.now() - data.fetchedAt > 10 * 60 * 1000) {
+    const url =
+      `https://api.weatherapi.com/v1/forecast.json?key=${encodeURIComponent(apiKey)}` +
+      `&q=${lat.toFixed(4)},${lon.toFixed(4)}&days=3&aqi=no&alerts=no`;
+    const t = makeTimeoutSignal(6500, signal);
+    let res;
+    try {
+      res = await fetch(url, { signal: t.signal });
+    } finally {
+      t.cleanup();
+    }
+    if (!res.ok) throw new Error(`WeatherAPI HTTP ${res.status}`);
+    const json = await res.json();
+    data = { fetchedAt: Date.now(), json };
+    WEATHERAPI_CACHE.set(cacheKey, data);
+  }
+
+  const json = data.json;
+  const days = Array.isArray(json?.forecast?.forecastday) ? json.forecast.forecastday : [];
+  const allHours = [];
+  for (const d of days) {
+    for (const h of d?.hour || []) allHours.push({ ...h, _day: d?.day || null });
+  }
+  if (!allHours.length) return null;
+
+  const targetDt = DateTime.fromMillis(targetMs, { zone: "Asia/Kolkata" }).startOf("hour");
+  const targetStr = targetDt.toFormat("yyyy-LL-dd HH:00");
+  let idx = allHours.findIndex((h) => h.time === targetStr);
+  if (idx < 0) {
+    const targetEpoch = targetMs / 1000;
+    let bestDiff = Infinity;
+    for (let i = 0; i < allHours.length; i++) {
+      const diff = Math.abs(Number(allHours[i].time_epoch || 0) - targetEpoch);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        idx = i;
+      }
+    }
+    if (idx < 0) idx = 0;
+  }
+
+  const h = allHours[idx];
+  const cur = json?.current || null;
+  const isNearNow = Math.abs(targetMs - Date.now()) < 45 * 60 * 1000;
+  const precipMm = Math.max(
+    Number(h?.precip_mm ?? 0) || 0,
+    isNearNow && cur ? Number(cur.precip_mm ?? 0) || 0 : 0,
+  );
+  const rawProb = h?.chance_of_rain != null ? Number(h.chance_of_rain) : null;
+  let precipProbPct = rawProb != null && Number.isFinite(rawProb) ? Math.round(rawProb) : null;
+  if (precipMm > 0 && (precipProbPct == null || precipProbPct < 50)) {
+    precipProbPct = Math.max(precipProbPct || 0, 65);
+  }
+
+  let next3hProbPct = precipProbPct;
+  for (let k = idx; k < Math.min(allHours.length, idx + 4); k++) {
+    const p = Number(allHours[k]?.chance_of_rain);
+    if (Number.isFinite(p)) {
+      next3hProbPct = next3hProbPct == null ? Math.round(p) : Math.max(next3hProbPct, Math.round(p));
+    }
+  }
+  const dayProb = Number(h?._day?.daily_chance_of_rain);
+  const dailyMaxProbPct = Number.isFinite(dayProb) ? Math.round(dayProb) : null;
+
+  const condObj = (isNearNow && cur?.condition) ? cur.condition : h?.condition;
+  const wmoCode = mapWeatherApiCodeToWmo(condObj?.code);
+  const tempC = isNearNow && cur?.temp_c != null ? cur.temp_c : h?.temp_c;
+  const feelsLikeC = isNearNow && cur?.feelslike_c != null ? cur.feelslike_c : h?.feelslike_c;
+  const windKmh = isNearNow && cur?.wind_kph != null ? cur.wind_kph : h?.wind_kph;
+  const humidityPct = isNearNow && cur?.humidity != null ? cur.humidity : h?.humidity;
+
+  return {
+    timeIso: String(h?.time || targetStr).replace(" ", "T"),
+    temperatureC: Number.isFinite(Number(tempC)) ? Math.round(Number(tempC)) : null,
+    feelsLikeC: Number.isFinite(Number(feelsLikeC)) ? Math.round(Number(feelsLikeC)) : null,
+    windKmh: Number.isFinite(Number(windKmh)) ? Math.round(Number(windKmh)) : null,
+    humidityPct: Number.isFinite(Number(humidityPct)) ? Math.round(Number(humidityPct)) : null,
+    precipitationMm: precipMm,
+    precipProbPct,
+    next3hProbPct,
+    dailyMaxProbPct,
+    weatherCode: wmoCode,
+    condition: condObj?.text || describeWeatherCode(wmoCode),
+    source: "WeatherAPI.com",
+  };
+}
+
 /**
- * Fetches Open-Meteo hourly precipitation & weather forecast for a coordinate
- * and evaluates it at the target passing time (IST).
+ * Fetches hyperlocal weather for a coordinate and evaluates it at `passMs` (IST).
+ * Uses WeatherAPI.com when `VITE_WEATHERAPI_KEY` is configured (3-day window),
+ * and falls back seamlessly to Open-Meteo.
  */
 export async function fetchOpenMeteoSegmentWeather(lon, lat, passMs, signal) {
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+  try {
+    const wapi = await fetchWeatherApiSegmentWeather(lon, lat, passMs, signal);
+    if (wapi) return wapi;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    /* fall back to Open-Meteo */
+  }
   const dt = DateTime.fromMillis(passMs || Date.now(), { zone: "Asia/Kolkata" });
   const cacheKey = `v3_${roundKey(lon, lat, 2)}_${dt.toFormat("yyyy-LL-dd")}`;
 
@@ -338,7 +456,7 @@ export function detectLowLyingScreeningZones(points, elevations, weatherList = [
         precipProbPct: wx?.precipProbPct ?? 0,
         wetRisk,
         verification_status: "predicted",
-        source: "OpenTopography + Open-Meteo",
+        source: `OpenTopography + ${wx?.source || "Open-Meteo"}`,
         disclaimer: "Elevation & rainfall screening indicator — not proof of flooding.",
       });
     }

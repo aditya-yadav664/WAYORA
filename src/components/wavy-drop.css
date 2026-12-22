@@ -1,147 +1,208 @@
-/* Compositor-friendly ambient & reactive animations for Wavy Drop mascot */
+/* Multi-State Animated Wavy Drop Mascot CSS */
 .wavy-drop-svg {
   overflow: visible;
+  filter: drop-shadow(0 0 8px rgba(163, 230, 53, 0.28));
+  animation: wavyGentleFloat 3.8s ease-in-out infinite;
   transform-origin: center bottom;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.wavy-drop-svg.is-interactive {
-  cursor: pointer;
-}
-
-.wavy-drop-svg.is-interactive:hover {
-  transform: translateY(-2px) scale(1.06);
 }
 
 .wavy-drop-svg.is-muted {
   animation: none;
-  opacity: 0.78;
-}
-
-.wavy-drop-svg.is-listening,
-.wavy-drop-svg.is-hearing {
-  animation: wavyListenTilt 1.7s ease-in-out infinite;
+  opacity: 0.72;
+  filter: saturate(0.7);
 }
 
 .wavy-drop-svg.is-speaking {
-  animation: wavySpeakBob 0.5s ease-in-out infinite alternate;
+  animation: wavySpeakBob 0.52s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 13px rgba(197, 243, 106, 0.55));
 }
 
-.wavy-drop-svg.is-thinking {
-  animation: wavyThinkSway 1.5s ease-in-out infinite;
-}
-
-.wavy-drop-svg.is-happy {
-  animation: wavyHappyJump 0.58s cubic-bezier(0.34, 1.56, 0.64, 1) 2;
+.wavy-drop-svg.is-safe {
+  animation: wavyCelebrateJump 1.15s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 14px rgba(74, 222, 128, 0.52));
 }
 
 .wavy-drop-svg.is-alert {
-  animation: wavyAlertPulse 0.85s ease-in-out infinite;
+  animation: wavyAlertPulse 1.1s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 12px rgba(245, 158, 11, 0.55));
 }
 
-/* Keep idle eyes/arms/halo still so Android WebView does NOT repaint 60fps over MapLibre WebGL */
+.wavy-drop-svg.is-navigating {
+  animation: wavyNavGlide 1.4s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.45));
+}
+
 .wavy-drop-svg .wavy-eye {
   transform-box: fill-box;
   transform-origin: center;
+  animation: wavyNaturalBlink 4.2s ease-in-out infinite;
 }
 
 .wavy-drop-svg.is-listening .wavy-eye,
-.wavy-drop-svg.is-hearing .wavy-eye,
-.wavy-drop-svg.is-speaking .wavy-eye {
-  animation: wavyNaturalBlink 3.2s ease-in-out infinite;
+.wavy-drop-svg.is-searching .wavy-eye {
+  animation-duration: 2.6s;
 }
 
 .wavy-drop-svg .wavy-drop-arm-r {
   transform-box: fill-box;
   transform-origin: 18% 78%;
-}
-
-.wavy-drop-svg.is-speaking .wavy-drop-arm-r,
-.wavy-drop-svg.is-happy .wavy-drop-arm-r {
-  animation: wavyArmWaveFast 0.55s ease-in-out infinite alternate;
+  animation: wavyArmWaveR 2.8s ease-in-out infinite alternate;
 }
 
 .wavy-drop-svg .wavy-drop-arm-l {
   transform-box: fill-box;
   transform-origin: 82% 78%;
+  animation: wavyArmWaveL 3.2s ease-in-out infinite alternate;
+}
+
+.wavy-drop-svg.is-safe .wavy-drop-arm-r {
+  animation: wavyCelebrateArmR 0.55s ease-in-out infinite alternate;
+}
+
+.wavy-drop-svg.is-safe .wavy-drop-arm-l {
+  animation: wavyCelebrateArmL 0.55s ease-in-out infinite alternate;
 }
 
 .wavy-drop-svg .wavy-drop-halo {
   transform-box: fill-box;
   transform-origin: center;
+  animation: wavySoftHalo 2.6s ease-in-out infinite alternate;
 }
 
-.wavy-drop-svg.is-thinking .wavy-drop-halo,
-.wavy-drop-svg.is-listening .wavy-drop-halo,
-.wavy-drop-svg.is-speaking .wavy-drop-halo {
-  animation: wavySoftHalo 1.3s ease-in-out infinite alternate;
+/* Searching: sweeping radar beam & pinging radar dots */
+.wavy-radar-sweep {
+  transform-origin: 48px 48px;
+  animation: wavyRadarSpin 2.6s linear infinite;
 }
 
-.wavy-drop-svg.is-listening .wavy-drop-ripple,
-.wavy-drop-svg.is-hearing .wavy-drop-ripple,
-.wavy-drop-svg.is-speaking .wavy-drop-ripple {
+.wavy-radar-sweep-badge {
+  transform-origin: 32px 34px;
+  animation: wavyRadarSpin 2s linear infinite;
+}
+
+.wavy-radar-blip {
+  animation: wavyBlipPing 1.4s ease-in-out infinite alternate;
+}
+
+.wavy-radar-blip.is-d2 {
+  animation-delay: 0.4s;
+}
+
+.wavy-radar-blip.is-d3 {
+  animation-delay: 0.8s;
+}
+
+/* Safe: sparkles + checkmark badge pop */
+.wavy-safe-badge {
   transform-box: fill-box;
   transform-origin: center;
-  animation: wavySonarRipple 1.8s ease-out infinite;
+  animation: wavyBadgePop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.wavy-drop-ripple--delay {
-  animation-delay: 0.9s;
-}
-
-.wavy-drop-svg.is-happy .wavy-drop-sparkle,
-.wavy-drop-svg.is-speaking .wavy-drop-sparkle {
+.wavy-sparkle {
   transform-box: fill-box;
   transform-origin: center;
-  animation: wavySparkleFloat 2.4s ease-in-out infinite;
+  animation: wavyTwinkle 1.3s ease-in-out infinite alternate;
 }
 
-.wavy-drop-sparkle--b {
-  animation-delay: 1.1s;
+.wavy-sparkle.is-s2 {
+  animation-delay: 0.35s;
 }
 
-.wavy-drop-mouth-talk {
+.wavy-sparkle.is-s3 {
+  animation-delay: 0.7s;
+}
+
+/* Listening: equalizer waveform bars */
+.wavy-eq-bar {
   transform-box: fill-box;
-  transform-origin: center top;
-  animation: wavyMouthTalk 0.28s ease-in-out infinite alternate;
+  transform-origin: center;
+  animation: wavyEqBounce 0.62s ease-in-out infinite alternate;
+}
+
+.wavy-eq-bar.b2 {
+  animation-duration: 0.48s;
+  animation-delay: 0.14s;
+}
+
+.wavy-eq-bar.b3 {
+  animation-duration: 0.56s;
+  animation-delay: 0.28s;
+}
+
+/* Thinking: smooth orbiting nodes */
+.wavy-drop-svg.is-full .wavy-think-fx {
+  transform-origin: 48px 50px;
+  animation: wavyRadarSpin 2.4s linear infinite;
+}
+
+.wavy-drop-svg:not(.is-full) .wavy-think-fx {
+  transform-origin: 32px 34px;
+  animation: wavyRadarSpin 2.4s linear infinite;
+}
+
+/* Speaking: radiating vocal arcs */
+.wavy-speak-arc {
+  animation: wavySpeakPulse 0.7s ease-in-out infinite alternate;
+}
+
+.wavy-speak-arc.a2 {
+  animation-delay: 0.22s;
+}
+
+/* Alert: warning diamond bounce */
+.wavy-alert-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyAlertCrest 0.75s ease-in-out infinite alternate;
+}
+
+/* Acoustic: concentric dB wave rings */
+.wavy-ac-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyAcousticRing 1.5s ease-out infinite;
+}
+
+.wavy-ac-ring.r2 {
+  animation-delay: 0.65s;
+}
+
+/* Navigating: forward directional pulse */
+.wavy-nav-fx {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyNavArrow 1.1s ease-in-out infinite alternate;
 }
 
 @keyframes wavyGentleFloat {
-  0%, 100% { transform: translateY(0px) scale(1, 1); }
-  50% { transform: translateY(-3px) scale(0.985, 1.025); }
-}
-
-@keyframes wavyListenTilt {
-  0%, 100% { transform: translateY(0px) rotate(-2.5deg) scale(1.01); }
-  50% { transform: translateY(-2.5px) rotate(2.5deg) scale(1.03); }
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-2.5px) scale(1.018); }
 }
 
 @keyframes wavySpeakBob {
-  from { transform: translateY(0px) scale(1.01, 0.99); }
-  to { transform: translateY(-3.5px) scale(0.99, 1.05); }
+  from { transform: translateY(0px) scale(1); }
+  to { transform: translateY(-3.5px) scale(1.05); }
 }
 
-@keyframes wavyThinkSway {
-  0%, 100% { transform: rotate(-4deg) translateY(-1px); }
-  50% { transform: rotate(4deg) translateY(-3px); }
-}
-
-@keyframes wavyHappyJump {
-  0%, 100% { transform: translateY(0) scale(1, 1); }
-  45% { transform: translateY(-7px) scale(0.96, 1.07); }
-  75% { transform: translateY(1px) scale(1.05, 0.95); }
+@keyframes wavyCelebrateJump {
+  from { transform: translateY(0px) scale(1); }
+  to { transform: translateY(-4px) scale(1.06); }
 }
 
 @keyframes wavyAlertPulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.055); }
+  from { transform: translateY(0px) scale(1); }
+  to { transform: translateY(-2px) scale(1.03); }
+}
+
+@keyframes wavyNavGlide {
+  from { transform: translateY(0px) rotate(-2deg); }
+  to { transform: translateY(-3px) rotate(2deg); }
 }
 
 @keyframes wavyNaturalBlink {
-  0%, 88%, 100% { transform: scaleY(1); }
-  92% { transform: scaleY(0.1); }
-  96% { transform: scaleY(1); }
-  98% { transform: scaleY(0.12); }
+  0%, 90%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
 }
 
 @keyframes wavyArmWaveR {
@@ -149,45 +210,522 @@
   to { transform: rotate(9deg); }
 }
 
-@keyframes wavyArmWaveFast {
-  from { transform: rotate(-10deg); }
-  to { transform: rotate(22deg); }
-}
-
 @keyframes wavyArmWaveL {
-  from { transform: rotate(3deg); }
+  from { transform: rotate(4deg); }
   to { transform: rotate(-7deg); }
 }
 
+@keyframes wavyCelebrateArmR {
+  from { transform: rotate(4deg); }
+  to { transform: rotate(22deg); }
+}
+
+@keyframes wavyCelebrateArmL {
+  from { transform: rotate(-4deg); }
+  to { transform: rotate(-22deg); }
+}
+
 @keyframes wavySoftHalo {
-  from { opacity: 0.58; transform: scale(0.96); }
+  from { opacity: 0.62; transform: scale(0.96); }
   to { opacity: 1; transform: scale(1.05); }
 }
 
-@keyframes wavySonarRipple {
-  0% { opacity: 0.72; transform: scale(0.86); }
-  100% { opacity: 0; transform: scale(1.38); }
+@keyframes wavyRadarSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
-@keyframes wavySparkleFloat {
-  0%, 100% { opacity: 0.35; transform: translateY(0px) scale(0.8); }
-  50% { opacity: 1; transform: translateY(-4px) scale(1.15); }
+@keyframes wavyBlipPing {
+  from { opacity: 0.3; transform: scale(0.7); }
+  to { opacity: 1; transform: scale(1.25); }
+}
+
+@keyframes wavyBadgePop {
+  0% { opacity: 0; transform: scale(0.45); }
+  70% { opacity: 1; transform: scale(1.12); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes wavyTwinkle {
+  from { opacity: 0.35; transform: scale(0.75) rotate(0deg); }
+  to { opacity: 1; transform: scale(1.18) rotate(24deg); }
+}
+
+@keyframes wavyEqBounce {
+  from { transform: scaleY(0.42); opacity: 0.68; }
+  to { transform: scaleY(1.24); opacity: 1; }
+}
+
+@keyframes wavySpeakPulse {
+  from { opacity: 0.28; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes wavyAlertCrest {
+  from { transform: scale(0.94) translateY(0px); }
+  to { transform: scale(1.1) translateY(-2px); }
+}
+
+@keyframes wavyAcousticRing {
+  0% { opacity: 0.9; transform: scale(0.84); }
+  100% { opacity: 0; transform: scale(1.24); }
+}
+
+@keyframes wavyNavArrow {
+  from { opacity: 0.65; transform: translateY(1px); }
+  to { opacity: 1; transform: translateY(-3px); }
+}
+
+/* ── Upgraded Thinking & New Action State Animations ──────────────────── */
+.wavy-drop-svg.is-thinking {
+  animation: wavyThinkTilt 2.4s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 13px rgba(56, 189, 248, 0.45));
+}
+.wavy-drop-svg.is-routing {
+  animation: wavyRouteGlide 1.35s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 13px rgba(197, 243, 106, 0.5));
+}
+.wavy-drop-svg.is-analyzing {
+  animation: wavyAnalyzeHover 1.6s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 13px rgba(56, 189, 248, 0.48));
+}
+.wavy-drop-svg.is-comparing {
+  animation: wavyCompareSway 1.5s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 12px rgba(163, 230, 53, 0.42));
+}
+.wavy-drop-svg.is-weather {
+  animation: wavyGentleFloat 2.6s ease-in-out infinite;
+  filter: drop-shadow(0 0 13px rgba(56, 189, 248, 0.52));
+}
+.wavy-drop-svg.is-transit {
+  animation: wavyTransitHop 0.85s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.48));
+}
+.wavy-drop-svg.is-community {
+  animation: wavyCelebrateJump 1.25s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 14px rgba(74, 222, 128, 0.5));
+}
+.wavy-drop-svg.is-hazard {
+  animation: wavyHazardShake 0.9s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 15px rgba(249, 115, 22, 0.62));
+}
+
+.wavy-eye.is-glancing {
+  animation: wavyEyeGlance 2.2s ease-in-out infinite !important;
+}
+
+.wavy-think-inner-ring {
+  transform-origin: 48px 50px;
+  animation: wavyRadarSpinReverse 3.2s linear infinite;
+}
+.wavy-thought-bubble {
+  animation: wavyBubbleFloat 2.1s ease-in-out infinite alternate;
+}
+.wavy-tdot {
+  animation: wavyDotBounce 1.1s ease-in-out infinite;
+}
+.wavy-tdot.d2 { animation-delay: 0.18s; }
+.wavy-tdot.d3 { animation-delay: 0.36s; }
+
+.wavy-route-dash {
+  animation: wavyDashFlow 1.2s linear infinite;
+}
+.wavy-route-beacon {
+  animation: wavyRouteTravel 1.8s ease-in-out infinite alternate;
+}
+
+.wavy-scan-beam {
+  animation: wavyScanSweep 1.6s ease-in-out infinite alternate;
+}
+.wavy-scan-beam-sm {
+  animation: wavyScanSweepSm 1.4s ease-in-out infinite alternate;
+}
+.wavy-scan-brackets {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyBracketPulse 1.4s ease-in-out infinite alternate;
+}
+
+.wavy-card-a {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyWeighA 1.5s ease-in-out infinite alternate;
+}
+.wavy-card-b {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyWeighB 1.5s ease-in-out infinite alternate;
+}
+
+.wavy-cloud {
+  animation: wavyCloudDrift 2.8s ease-in-out infinite alternate;
+}
+.wavy-raindrop {
+  animation: wavyRainFall 0.95s ease-in infinite;
+}
+.wavy-raindrop.r2 { animation-delay: 0.32s; }
+.wavy-raindrop.r3 { animation-delay: 0.6s; }
+
+.wavy-track-line {
+  animation: wavyDashFlow 0.9s linear infinite;
+}
+.wavy-transit-runner {
+  animation: wavyTransitMove 1.4s ease-in-out infinite alternate;
+}
+
+.wavy-chat-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyChatRise 2s ease-in-out infinite alternate;
+}
+.wavy-chat-pop.c2 {
+  animation-delay: 0.45s;
+}
+
+.wavy-hazard-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyAcousticRing 1.25s ease-out infinite;
+}
+.wavy-hazard-wave.w2 {
+  animation-delay: 0.52s;
+}
+
+@keyframes wavyThinkTilt {
+  from { transform: translateY(0) rotate(-4deg); }
+  to { transform: translateY(-3px) rotate(4deg); }
+}
+@keyframes wavyRouteGlide {
+  from { transform: translate(-2px, 0) rotate(-2deg); }
+  to { transform: translate(2px, -3px) rotate(2deg); }
+}
+@keyframes wavyAnalyzeHover {
+  from { transform: translateY(0) scale(1); }
+  to { transform: translateY(-2.5px) scale(1.025); }
+}
+@keyframes wavyCompareSway {
+  from { transform: rotate(-3.5deg) translateX(-1.5px); }
+  to { transform: rotate(3.5deg) translateX(1.5px); }
+}
+@keyframes wavyTransitHop {
+  from { transform: translateY(0) scaleY(0.98); }
+  to { transform: translateY(-3.5px) scaleY(1.02); }
+}
+@keyframes wavyHazardShake {
+  0%, 100% { transform: translateX(0) scale(1); }
+  25% { transform: translateX(-1.8px) scale(1.03); }
+  75% { transform: translateX(1.8px) scale(1.03); }
+}
+@keyframes wavyEyeGlance {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-2px); }
+  70% { transform: translateX(2px); }
+}
+@keyframes wavyRadarSpinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+@keyframes wavyBubbleFloat {
+  from { transform: translate(72px, -11px); }
+  to { transform: translate(72px, -15px); }
+}
+@keyframes wavyDotBounce {
+  0%, 100% { transform: translateY(0); opacity: 0.45; }
+  50% { transform: translateY(-2.4px); opacity: 1; }
+}
+@keyframes wavyDashFlow {
+  from { stroke-dashoffset: 22; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes wavyRouteTravel {
+  0% { transform: translate(-36px, 24px); opacity: 0.7; }
+  50% { transform: translate(0, 0); opacity: 1; }
+  100% { transform: translate(38px, 10px); opacity: 0.9; }
+}
+@keyframes wavyScanSweep {
+  from { transform: translateY(-28px); opacity: 0.45; }
+  to { transform: translateY(28px); opacity: 1; }
+}
+@keyframes wavyScanSweepSm {
+  from { transform: translateY(-18px); opacity: 0.45; }
+  to { transform: translateY(18px); opacity: 1; }
+}
+@keyframes wavyBracketPulse {
+  from { opacity: 0.65; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1.04); }
+}
+@keyframes wavyWeighA {
+  from { transform: translate(-14px, 14px) rotate(-5deg); }
+  to { transform: translate(-14px, 24px) rotate(3deg); }
+}
+@keyframes wavyWeighB {
+  from { transform: translate(86px, 24px) rotate(5deg); }
+  to { transform: translate(86px, 14px) rotate(-3deg); }
+}
+@keyframes wavyCloudDrift {
+  from { transform: translate(64px, -6px); }
+  to { transform: translate(70px, -9px); }
+}
+@keyframes wavyRainFall {
+  0% { transform: translate(0, -3px); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(-6px, 14px); opacity: 0; }
+}
+@keyframes wavyTransitMove {
+  from { transform: translateX(0); }
+  to { transform: translateX(108px); }
+}
+@keyframes wavyChatRise {
+  from { transform: translateY(2px) scale(0.95); opacity: 0.85; }
+  to { transform: translateY(-4px) scale(1.04); opacity: 1; }
+}
+
+/* ===== Lively Squishy Character Rig, Tip-Tap Feet & Interactive Reactions ===== */
+.wavy-character-rig {
+  transform-box: fill-box;
+  transform-origin: 50% 92%;
+  animation: wavySquishIdle 3.2s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.wavy-drop-svg.is-routing .wavy-character-rig,
+.wavy-drop-svg.is-navigating .wavy-character-rig,
+.wavy-drop-svg.is-transit .wavy-character-rig {
+  animation: wavyWalkBounce 0.72s cubic-bezier(0.36, 0, 0.64, 1) infinite;
+}
+
+.wavy-drop-svg.is-thinking .wavy-character-rig,
+.wavy-drop-svg.is-comparing .wavy-character-rig {
+  animation: wavyCuriousTilt 2.6s ease-in-out infinite;
+}
+
+.wavy-drop-svg.is-speaking .wavy-character-rig {
+  animation: wavySpeakSquash 0.44s ease-in-out infinite alternate;
+}
+
+.wavy-drop-svg.is-safe .wavy-character-rig {
+  animation: wavyJoyHop 0.85s cubic-bezier(0.22, 1.38, 0.36, 1) infinite;
+}
+
+.wavy-drop-svg.is-alert .wavy-character-rig {
+  animation: wavyAlertWiggle 0.5s ease-in-out infinite;
+}
+
+/* Cute alternating feet */
+.wavy-foot-l,
+.wavy-foot-r {
+  transform-box: fill-box;
+  transform-origin: 50% 25%;
+}
+
+.wavy-foot-l {
+  animation: wavyFootIdleL 2.8s ease-in-out infinite;
+}
+
+.wavy-foot-r {
+  animation: wavyFootIdleR 2.8s ease-in-out infinite;
+}
+
+.wavy-drop-svg.is-routing .wavy-foot-l,
+.wavy-drop-svg.is-navigating .wavy-foot-l,
+.wavy-drop-svg.is-transit .wavy-foot-l {
+  animation: wavyFootWalkL 0.72s ease-in-out infinite;
+}
+
+.wavy-drop-svg.is-routing .wavy-foot-r,
+.wavy-drop-svg.is-navigating .wavy-foot-r,
+.wavy-drop-svg.is-transit .wavy-foot-r {
+  animation: wavyFootWalkR 0.72s ease-in-out infinite;
+}
+
+.wavy-drop-svg.is-safe .wavy-foot-l,
+.wavy-drop-svg.is-safe .wavy-foot-r {
+  animation: wavyFootJump 0.85s ease-in-out infinite;
+}
+
+/* Curious glancing eyes + talking mouth + blushing cheeks + glossy sheen */
+.wavy-drop-svg .wavy-eye.is-curious {
+  animation: wavyNaturalBlink 4.2s ease-in-out infinite, wavyEyeCuriosity 5.4s ease-in-out infinite;
+}
+
+.wavy-mouth-talk {
+  transform-box: fill-box;
+  transform-origin: 50% 15%;
+  animation: wavyMouthTalk 0.34s ease-in-out infinite alternate;
+}
+
+.wavy-cheek {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wavyCheekPulse 2.8s ease-in-out infinite alternate;
+}
+
+.wavy-drop-gloss {
+  animation: wavyGlossDrift 3.6s ease-in-out infinite alternate;
+}
+
+.wavy-pin-wave {
+  transform-box: fill-box;
+  transform-origin: 18% 82%;
+  animation: wavyPinWave 1.6s ease-in-out infinite alternate;
+}
+
+/* Interactive hover & tap/click reactions */
+.wavy-drop-svg {
+  cursor: pointer;
+  transition: transform 220ms cubic-bezier(0.22, 1.4, 0.36, 1), filter 220ms ease;
+}
+
+.wavy-drop-svg:hover .wavy-character-rig {
+  animation: wavyJoyHop 0.72s cubic-bezier(0.22, 1.38, 0.36, 1) infinite;
+}
+
+.wavy-drop-svg:hover .wavy-drop-arm-r {
+  animation: wavyCelebrateArmR 0.32s ease-in-out infinite alternate;
+}
+
+.wavy-drop-svg:hover .wavy-drop-arm-l {
+  animation: wavyCelebrateArmL 0.32s ease-in-out infinite alternate;
+}
+
+.wavy-drop-svg.is-hopping .wavy-character-rig {
+  animation: wavyTapHop 620ms cubic-bezier(0.22, 1.45, 0.36, 1) both !important;
+}
+
+@keyframes wavySquishIdle {
+  0%, 100% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+  25% { transform: translateY(-2.5px) scale(0.97, 1.03) rotate(-2.5deg); }
+  50% { transform: translateY(0.8px) scale(1.035, 0.965) rotate(0deg); }
+  75% { transform: translateY(-2.2px) scale(0.975, 1.025) rotate(2.5deg); }
+}
+
+@keyframes wavyWalkBounce {
+  0%, 100% { transform: translateY(0) scale(1.04, 0.95) rotate(-3deg); }
+  25% { transform: translateY(-4.5px) scale(0.96, 1.05) rotate(2deg); }
+  50% { transform: translateY(0) scale(1.04, 0.95) rotate(3deg); }
+  75% { transform: translateY(-4.5px) scale(0.96, 1.05) rotate(-2deg); }
+}
+
+@keyframes wavyCuriousTilt {
+  0%, 100% { transform: rotate(-6deg) translateX(-1.5px) scale(1, 1); }
+  50% { transform: rotate(6deg) translateX(1.5px) scale(0.98, 1.03); }
+}
+
+@keyframes wavySpeakSquash {
+  from { transform: translateY(0) scale(1.03, 0.97); }
+  to { transform: translateY(-3.5px) scale(0.97, 1.04); }
+}
+
+@keyframes wavyJoyHop {
+  0%, 100% { transform: translateY(0) scale(1.06, 0.93); }
+  38% { transform: translateY(-7.5px) scale(0.95, 1.07) rotate(-2deg); }
+  62% { transform: translateY(-4px) scale(0.98, 1.02) rotate(2deg); }
+  85% { transform: translateY(1px) scale(1.04, 0.96); }
+}
+
+@keyframes wavyTapHop {
+  0% { transform: translateY(0) scale(1, 1); }
+  18% { transform: translateY(2px) scale(1.12, 0.86); }
+  48% { transform: translateY(-11px) scale(0.92, 1.12) rotate(-5deg); }
+  70% { transform: translateY(1px) scale(1.08, 0.93) rotate(3deg); }
+  100% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+}
+
+@keyframes wavyAlertWiggle {
+  0%, 100% { transform: rotate(-4deg) translateX(-1px); }
+  50% { transform: rotate(4deg) translateX(1px); }
+}
+
+@keyframes wavyFootIdleL {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  50% { transform: rotate(-8deg) translateY(-1px); }
+}
+
+@keyframes wavyFootIdleR {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  50% { transform: rotate(8deg) translateY(-1px); }
+}
+
+@keyframes wavyFootWalkL {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-4px) rotate(-14deg); }
+}
+
+@keyframes wavyFootWalkR {
+  0%, 100% { transform: translateY(-4px) rotate(14deg); }
+  50% { transform: translateY(0) rotate(0deg); }
+}
+
+@keyframes wavyFootJump {
+  0%, 100% { transform: translateY(0) scale(1.05, 0.92); }
+  40% { transform: translateY(-5px) scale(0.92, 1.08); }
+}
+
+@keyframes wavyEyeCuriosity {
+  0%, 24%, 100% { transform: translate(0, 0); }
+  32%, 48% { transform: translate(-2.2px, -0.8px); }
+  62%, 78% { transform: translate(2.2px, -0.6px); }
 }
 
 @keyframes wavyMouthTalk {
-  from { transform: scaleY(0.55); }
-  to { transform: scaleY(1.15); }
+  from { transform: scaleY(0.55) scaleX(0.9); }
+  to { transform: scaleY(1.25) scaleX(1.08); }
+}
+
+@keyframes wavyCheekPulse {
+  from { opacity: 0.28; transform: scale(0.94); }
+  to { opacity: 0.56; transform: scale(1.14); }
+}
+
+@keyframes wavyGlossDrift {
+  from { opacity: 0.72; transform: rotate(-18deg) translateY(0); }
+  to { opacity: 0.96; transform: rotate(-14deg) translateY(-1.8px); }
+}
+
+@keyframes wavyPinWave {
+  from { transform: rotate(-4deg); }
+  to { transform: rotate(7deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .wavy-drop-svg,
+  .wavy-character-rig,
+  .wavy-foot-l,
+  .wavy-foot-r,
+  .wavy-pin-wave,
+  .wavy-drop-gloss,
+  .wavy-cheek,
+  .wavy-mouth-talk,
   .wavy-drop-svg .wavy-eye,
   .wavy-drop-svg .wavy-drop-arm-r,
   .wavy-drop-svg .wavy-drop-arm-l,
   .wavy-drop-svg .wavy-drop-halo,
-  .wavy-drop-ripple,
-  .wavy-drop-sparkle,
-  .wavy-drop-mouth-talk {
+  .wavy-radar-sweep,
+  .wavy-radar-sweep-badge,
+  .wavy-radar-blip,
+  .wavy-safe-badge,
+  .wavy-sparkle,
+  .wavy-eq-bar,
+  .wavy-think-fx,
+  .wavy-think-inner-ring,
+  .wavy-thought-bubble,
+  .wavy-tdot,
+  .wavy-route-dash,
+  .wavy-route-beacon,
+  .wavy-scan-beam,
+  .wavy-scan-beam-sm,
+  .wavy-scan-brackets,
+  .wavy-card-a,
+  .wavy-card-b,
+  .wavy-cloud,
+  .wavy-raindrop,
+  .wavy-track-line,
+  .wavy-transit-runner,
+  .wavy-chat-pop,
+  .wavy-hazard-wave,
+  .wavy-speak-arc,
+  .wavy-alert-badge,
+  .wavy-ac-ring,
+  .wavy-nav-fx {
     animation: none !important;
   }
 }

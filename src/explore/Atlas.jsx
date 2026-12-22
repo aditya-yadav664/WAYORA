@@ -14,6 +14,7 @@ import { lookupMetroSchedule } from "./metroSearch";
 import { fetchGoogleTransitDepartures } from "./googleTraffic";
 import { fetchOpenMeteoSegmentWeather } from "./environmentalHazards";
 import { mergeCatalogPlaces } from "./supabaseCatalog";
+import { WavyDropMascot } from "../components/WavyDropMascot";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
@@ -172,7 +173,27 @@ export default function Atlas({
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0),
+    [veilVisible, setVeilVisible] = useState(() => Boolean(isMobile)),
+    [veilFading, setVeilFading] = useState(false),
     [viewBox, setViewBox] = useState(null);
+
+  useEffect(() => {
+    if (!isMobile || !veilVisible) return undefined;
+    const safetyTimer = window.setTimeout(() => {
+      setVeilFading(true);
+      window.setTimeout(() => setVeilVisible(false), 320);
+    }, 4200);
+    return () => window.clearTimeout(safetyTimer);
+  }, [isMobile, veilVisible]);
+
+  useEffect(() => {
+    if (!isMobile || !veilVisible || !ready) return undefined;
+    const holdTimer = window.setTimeout(() => {
+      setVeilFading(true);
+      window.setTimeout(() => setVeilVisible(false), 320);
+    }, 450);
+    return () => window.clearTimeout(holdTimer);
+  }, [isMobile, veilVisible, ready]);
   useEffect(() => {
     const abort = new AbortController();
     let map, resize;
@@ -183,14 +204,21 @@ export default function Atlas({
       try {
         const style = await mapStyle(abort.signal, theme);
         if (abort.signal.aborted) return;
+        const isNativeWebView = Boolean(typeof window !== "undefined" && window.WayoraNative);
         map = new maplibregl.Map({
           container: el.current,
           style,
           center: [77.595, 12.974],
           zoom: 13,
-          pixelRatio: Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2),
-          fadeDuration: 120,
-          maxTileCacheSize: isMobile ? 48 : 96,
+          pixelRatio: isMobile
+            ? isNativeWebView
+              ? 1
+              : Math.min(window.devicePixelRatio || 1, 1.25)
+            : Math.min(window.devicePixelRatio || 1, 2),
+          antialias: !isMobile,
+          fadeDuration: isMobile ? 0 : 120,
+          maxTileCacheSize: isMobile ? 64 : 96,
+          renderWorldCopies: false,
           refreshExpiredTiles: false,
           collectResourceTiming: false,
           preserveDrawingBuffer: false,
@@ -389,8 +417,8 @@ export default function Atlas({
             layout: { "line-cap": "round", "line-join": "round" },
             paint: {
               "line-color": "#091114",
-              "line-width": 10,
-              "line-opacity": 0.9,
+              "line-width": 11.5,
+              "line-opacity": 0.94,
             },
           });
           map.addLayer({
@@ -400,8 +428,8 @@ export default function Atlas({
             layout: { "line-cap": "round", "line-join": "round" },
             paint: {
               "line-color": ["coalesce", ["get", "color"], "#c084fc"],
-              "line-width": 5.5,
-              "line-opacity": 0.96,
+              "line-width": 6.5,
+              "line-opacity": 1,
             },
           });
           map.addLayer({
@@ -654,15 +682,19 @@ export default function Atlas({
             kitHost.className = "popup-google-hours";
             const footerRow = document.createElement("div");
             footerRow.className = "popup-footer-row";
-            button.textContent = "View full details";
+            button.textContent = "More details →";
             button.className = "secondary";
+            button.style.width = "100%";
+            button.style.marginTop = "6px";
+            button.style.padding = "5px 10px";
+            button.style.fontSize = "12px";
             button.onclick = () => {
               latest.current.onPlace(p.id, p);
               popup.current?.remove();
             };
             footerRow.append(button);
             content.append(title, info, hours, kitHost, footerRow);
-            popup.current = new maplibregl.Popup({ maxWidth: "300px" })
+            popup.current = new maplibregl.Popup({ maxWidth: "236px", closeButton: true })
               .setLngLat(p.coords)
               .setDOMContent(content)
               .addTo(map);
@@ -1260,10 +1292,15 @@ export default function Atlas({
     m.easeTo({ center: community.draft });
     return () => marker.remove();
   }, [ready, community.draft]);
+  const isSignedIn = Boolean(user?.id);
   const r = routes.find((x) => x.id === selected);
-  const routeWeather = r?.environmentalHazards?.worstWeather || null;
-  const visibleWeather = routeWeather || mapWeather;
+  const routeWeather = isSignedIn ? r?.environmentalHazards?.worstWeather || null : null;
+  const visibleWeather = isSignedIn ? routeWeather || mapWeather : null;
   useEffect(() => {
+    if (!isSignedIn) {
+      setMapWeather(null);
+      return;
+    }
     if (!ready || routeWeather || mapWeather) return;
     const center = mapRef.current?.getCenter?.();
     if (!center) return;
@@ -1277,7 +1314,7 @@ export default function Atlas({
     return () => {
       alive = false;
     };
-  }, [ready, routeWeather, mapWeather]);
+  }, [ready, isSignedIn, routeWeather, mapWeather]);
   const toggleWeatherCard = async () => {
     setLayersOpen(false);
     if (weatherCardOpen) {
@@ -1286,6 +1323,7 @@ export default function Atlas({
     }
     setWeatherCardOpen(true);
     setWeatherError("");
+    if (!isSignedIn) return;
     if (routeWeather) return;
     const center = mapRef.current?.getCenter?.();
     if (!center) {
@@ -1461,7 +1499,8 @@ export default function Atlas({
     const m = mapRef.current;
     const activeGeom =
       navActive && navProgress?.remainingLine ? navProgress.remainingLine : r?.line;
-    const hasTransitSegs = !navActive && Array.isArray(r?.transitSegments) && r.transitSegments.length > 0;
+    const hasAnyTransitSegs = Array.isArray(r?.transitSegments) && r.transitSegments.length > 0;
+    const hasTransitSegs = !navActive && hasAnyTransitSegs;
     const chosenFeatures = hasTransitSegs
       ? r.transitSegments
           .filter((s) => s.kind === "bus" && s.coordinates?.length >= 2)
@@ -1529,7 +1568,7 @@ export default function Atlas({
     m.getSource("transit-stops")?.setData(fc(transitStopFeatures));
     m.getSource("transit-metro")?.setData(
       fc(
-        hasTransitSegs
+        hasAnyTransitSegs
           ? r.transitSegments
               .filter((s) => s.kind === "metro" && s.coordinates?.length >= 2)
               .map((s, idx) => ({
@@ -1697,7 +1736,11 @@ export default function Atlas({
   }, [ready, customVias]);
   useEffect(() => {
     if (!ready) return;
+    let cancelled = false;
+    const timers = [];
+    let idleId = null;
     const frame = requestAnimationFrame(() => {
+      if (cancelled) return;
       const strictRoutePlaces =
         poiScope === "none"
           ? []
@@ -1749,12 +1792,22 @@ export default function Atlas({
         }
       }
 
+      const toPlaceFeature = (p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: p.coords },
+        properties: {
+          group: p.displayGroup,
+          id: p.id,
+          name: p.p?.name || "",
+          icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
+        },
+      });
       const footprints =
         viewBox && viewBox.zoom < 14.5
           ? []
           : mapVisiblePlaces
               .filter((p) => ["Polygon", "MultiPolygon"].includes(p.geometry?.type))
-              .slice(0, 400)
+              .slice(0, 180)
               .map((p) => ({
                 type: "Feature",
                 properties: {
@@ -1763,23 +1816,47 @@ export default function Atlas({
                 },
                 geometry: p.geometry,
               }));
-      mapRef.current?.getSource("footprints")?.setData(fc(footprints));
-      mapRef.current?.getSource("places")?.setData(
-        fc(
-          mapVisiblePlaces.map((p) => ({
-            type: "Feature",
-            geometry: { type: "Point", coordinates: p.coords },
-            properties: {
-              group: p.displayGroup,
-              id: p.id,
-              name: p.p?.name || "",
-              icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
-            },
-          })),
-        ),
-      );
+
+      // Render route line FIRST with zero lag, then progressively load elements
+      const priorityPlaces = mapVisiblePlaces
+        .filter((p) => ["support", "hospital", "transport", "clinic", "fuel"].includes(p.group))
+        .slice(0, 60);
+      const isHeavyBatch = mapVisiblePlaces.length > 80 || footprints.length > 40;
+
+      if (!isHeavyBatch) {
+        mapRef.current?.getSource("footprints")?.setData(fc(footprints));
+        mapRef.current?.getSource("places")?.setData(fc(mapVisiblePlaces.map(toPlaceFeature)));
+        return;
+      }
+
+      // Stage 1: Clear old clutter and show essential safety/transit stops after the route draws
+      mapRef.current?.getSource("footprints")?.setData(fc([]));
+      mapRef.current?.getSource("places")?.setData(fc(priorityPlaces.map(toPlaceFeature)));
+
+      // Stage 2: Slowly hydrate full corridor places & footprints during idle time
+      const t2 = window.setTimeout(() => {
+        if (cancelled) return;
+        const hydrate = () => {
+          if (cancelled) return;
+          mapRef.current?.getSource("places")?.setData(fc(mapVisiblePlaces.map(toPlaceFeature)));
+          mapRef.current?.getSource("footprints")?.setData(fc(footprints));
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          idleId = window.requestIdleCallback(hydrate, { timeout: 600 });
+        } else {
+          hydrate();
+        }
+      }, 280);
+      timers.push(t2);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      timers.forEach((id) => window.clearTimeout(id));
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
   }, [r, filters, ready, poiScope, corridorWidth, viewBox]);
   useEffect(() => {
     if (!ready) return;
@@ -2609,7 +2686,7 @@ export default function Atlas({
                   minute: "2-digit",
                   })
                   : "Current hour"}{" "}
-                IST · Open-Meteo
+                IST · {visibleWeather?.source || "Open-Meteo"}
               </small>
             </div>
             <button
@@ -2621,9 +2698,14 @@ export default function Atlas({
               <X size={14} />
             </button>
           </div>
-          {weatherLoading && <div className="intel-empty-state">Loading local weather forecast…</div>}
-          {weatherError && <div className="intel-empty-state" role="alert">{weatherError}</div>}
-          {visibleWeather && <div className="intel-detail-grid">
+          {!isSignedIn && (
+            <div className="intel-empty-state">
+              Sign in to view live hyperlocal weather &amp; rain forecasts.
+            </div>
+          )}
+          {isSignedIn && weatherLoading && <div className="intel-empty-state">Loading local weather forecast…</div>}
+          {isSignedIn && weatherError && <div className="intel-empty-state" role="alert">{weatherError}</div>}
+          {isSignedIn && visibleWeather && <div className="intel-detail-grid">
             <div>
               <small>Condition</small>
               <strong>{visibleWeather.condition}</strong>
@@ -2660,6 +2742,26 @@ export default function Atlas({
               </strong>
             </div>
           </div>}
+        </div>
+      )}
+      {veilVisible && isMobile && !error && (
+        <div
+          className="wavy-route-loader"
+          role="status"
+          aria-label="Opening map"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 45,
+            opacity: veilFading ? 0 : 1,
+            transition: "opacity 320ms cubic-bezier(0.22, 1, 0.36, 1)",
+            pointerEvents: veilFading ? "none" : "auto",
+          }}
+        >
+          <div className="wavy-route-loader-ring" aria-hidden="true" />
+          <div className="wavy-route-loader-mascot">
+            <WavyDropMascot size={74} state="routing" fullBody withHalo />
+          </div>
         </div>
       )}
       {error && (

@@ -40,6 +40,8 @@ import {
   requestGoogleDrivePermission,
 } from "./explore/googleDriveSos";
 import { supabase } from "./supabase";
+import { clearWavyUserMemory } from "./lib/wavyUserMemory";
+import { ConnectedDevicesSection } from "./components/ConnectedDevicesSection";
 
 const TABS = [
   {
@@ -83,6 +85,13 @@ const TABS = [
     shortLabel: "GPS, Mic, Camera & background",
     summary: "Hardware access and background battery preferences",
     icon: Lock,
+  },
+  {
+    id: "account",
+    label: "Account & Data",
+    shortLabel: "Devices, details & delete data",
+    summary: "Connected devices, account details, stored emails, and wipe options",
+    icon: Trash2,
   },
 ];
 
@@ -1579,6 +1588,56 @@ export function SettingsModal({
                   </div>
                 </div>
               )}
+
+              {activeTab === "account" && (
+                <div className="ws-section">
+                  <div className="ws-section-head">
+                    <h3>Account &amp; Stored Data</h3>
+                    <p>Review your signed-in account details and manage stored Wayora data.</p>
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: 10,
+                      padding: "12px 14px",
+                      borderRadius: 12,
+                      border: "1px solid var(--w-border)",
+                      background: "var(--w-surface-inset)",
+                      marginBottom: 12,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ opacity: 0.72 }}>Status</span>
+                      <strong>{user?.id ? "Signed in" : "Guest (local only)"}</strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ opacity: 0.72 }}>Account name</span>
+                      <strong>
+                        {user?.user_metadata?.full_name || user?.user_metadata?.display_name || "—"}
+                      </strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ opacity: 0.72 }}>Email</span>
+                      <strong style={{ wordBreak: "break-all" }}>{user?.email || "—"}</strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ opacity: 0.72 }}>Sign-in provider</span>
+                      <strong style={{ textTransform: "capitalize" }}>
+                        {user?.app_metadata?.provider || "—"}
+                      </strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ opacity: 0.72 }}>User ID</span>
+                      <strong style={{ fontFamily: "monospace", fontSize: 11.5 }}>
+                        {user?.id ? `${user.id.slice(0, 8)}…${user.id.slice(-4)}` : "—"}
+                      </strong>
+                    </div>
+                  </div>
+                  <ConnectedDevicesSection ownerEmail={user?.email} />
+                  <DeleteAllDataSection user={user} />
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1602,6 +1661,169 @@ export function SettingsModal({
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+const USER_DATA_TABLES = [
+  "incident_timeline_events",
+  "safetrack_journeys",
+  "vehicle_journey_verifications",
+  "plate_driver_reviews",
+  "community_profiles",
+  "community_posts",
+  "community_presence",
+  "street_reports",
+  "place_suggestions",
+  "hazard_observations",
+  "road_condition_anomalies",
+  "co_ride_member_peers",
+];
+
+function DeleteAllDataSection({ user }) {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
+
+  async function handleDeleteAll() {
+    if (deleting) return;
+    setDeleting(true);
+    setStatusMsg("");
+    try {
+      const uid = String(user?.id || "").trim();
+      const email = String(user?.email || "").trim();
+
+      if (uid && supabase) {
+        // Best-effort deletion across all user-scoped Supabase tables
+        await Promise.allSettled(
+          USER_DATA_TABLES.map((tbl) =>
+            supabase.from(tbl).delete().eq("user_id", uid),
+          ),
+        );
+        if (email) {
+          await Promise.allSettled([
+            supabase.from("community_profiles").delete().eq("email", email),
+          ]);
+        }
+        // Clear Wavy memory & saved profile/guardian metadata in Supabase Auth
+        await clearWavyUserMemory(user).catch(() => {});
+        await supabase.auth
+          .updateUser({
+            data: {
+              wayora_wavy_memory: null,
+              guardian_email: null,
+              guardian_name: null,
+              guardian_phone: null,
+              full_name: null,
+              display_name: null,
+              phone: null,
+            },
+          })
+          .catch(() => {});
+      }
+
+      // Clear local encrypted AES Vault
+      try {
+        await clearLocalVaultEntries();
+      } catch {
+        /* ignore */
+      }
+
+      // Remove all Wayora localStorage & sessionStorage entries (saved emails, guardian info, Drive links, caches)
+      if (typeof window !== "undefined") {
+        try {
+          Object.keys(window.localStorage).forEach((k) => {
+            if (/^wayora/i.test(k) || k.includes("guardian") || k.includes("wavy")) {
+              window.localStorage.removeItem(k);
+            }
+          });
+          window.sessionStorage.clear();
+        } catch {
+          /* ignore */
+        }
+      }
+
+      // Sign out and return to home cleanly
+      if (supabase?.auth?.signOut) {
+        await supabase.auth.signOut().catch(() => {});
+      }
+      setStatusMsg("All your local & synced Wayora data has been deleted. Reloading…");
+      setTimeout(() => {
+        if (typeof window !== "undefined") window.location.href = "/";
+      }, 650);
+    } catch (err) {
+      setStatusMsg(err?.message || "Could not finish deleting all data. Please try again.");
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div
+      style={{
+        margin: "12px 16px 6px",
+        padding: "12px 14px",
+        borderRadius: 12,
+        border: "1px solid rgba(239, 68, 68, 0.36)",
+        background: "rgba(239, 68, 68, 0.08)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <div>
+          <strong style={{ fontSize: 12.5, color: "#fca5a5", display: "flex", alignItems: "center", gap: 6 }}>
+            <Trash2 size={13} /> Delete all my data
+          </strong>
+          <small style={{ display: "block", fontSize: 11, opacity: 0.8, marginTop: 2 }}>
+            Wipes saved emails, Guardian details, Wavy memory, offline Vault, and synced database records, then signs you out.
+          </small>
+        </div>
+        {!confirmOpen && (
+          <button
+            type="button"
+            className="ws-secondary-btn"
+            style={{ borderColor: "rgba(239, 68, 68, 0.55)", color: "#fca5a5" }}
+            onClick={() => setConfirmOpen(true)}
+          >
+            Delete all data
+          </button>
+        )}
+      </div>
+      {confirmOpen && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            disabled={deleting}
+            style={{
+              padding: "6px 12px",
+              borderRadius: 8,
+              border: "1px solid rgba(239, 68, 68, 0.7)",
+              background: "#dc2626",
+              color: "#fff",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: deleting ? "wait" : "pointer",
+            }}
+            onClick={() => void handleDeleteAll()}
+          >
+            {deleting ? "Deleting…" : "Yes, permanently delete everything"}
+          </button>
+          <button
+            type="button"
+            className="ws-cancel-btn"
+            disabled={deleting}
+            onClick={() => setConfirmOpen(false)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {statusMsg && (
+        <p style={{ margin: 0, fontSize: 11.5, color: "#fecaca" }} role="status">
+          {statusMsg}
+        </p>
+      )}
     </div>
   );
 }

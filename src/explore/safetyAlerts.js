@@ -325,6 +325,9 @@ export async function sendBrevoDeviationAlert({
   accuracyM = null,
   distressStreamActive = false,
   sessionId = "",
+  ownerEmail = "",
+  batteryPct = null,
+  isCharging = false,
   isTest = false,
 } = {}) {
   const cleanCfg = { ...DEFAULT_SAFETY_CONFIG, ...(config || {}) };
@@ -348,6 +351,11 @@ export async function sendBrevoDeviationAlert({
   const latStr = hasCoords ? coords[1].toFixed(6) : null;
   const lngStr = hasCoords ? coords[0].toFixed(6) : null;
   const sid = sessionId || getOrCreateSafetySessionId(userId);
+  const resolvedOwnerEmail =
+    ownerEmail ||
+    (typeof supabase?.auth?.getUser === "function"
+      ? await supabase.auth.getUser().then(({ data }) => data?.user?.email || "").catch(() => "")
+      : "");
   const wayoraLiveUrl = buildLiveTrackUrl({
     sessionId: sid,
     travelerName: traveler,
@@ -355,6 +363,9 @@ export async function sendBrevoDeviationAlert({
     coords: hasCoords ? coords : null,
     offRouteMetres,
     thresholdMeters: cleanCfg.deviationMeters,
+    ownerEmail: resolvedOwnerEmail,
+    batteryPct,
+    isCharging,
   });
   const googleMapsUrl = hasCoords
     ? `https://maps.google.com/?q=${latStr},${lngStr}`

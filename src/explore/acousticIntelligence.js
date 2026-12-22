@@ -85,6 +85,25 @@ export async function fetchAcousticObservations(timeWindow = "late_evening", sig
   }
 }
 
+/** Fetches active (non-expired) acoustic observations across ALL time windows as a fallback for Wavy. */
+export async function fetchAllActiveAcousticObservations(signal) {
+  if (!supabase) return { rows: [], error: "Supabase unavailable" };
+  try {
+    let query = supabase
+      .from("acoustic_segment_observations")
+      .select("*")
+      .gt("expires_at", new Date().toISOString())
+      .order("last_observed_at", { ascending: false })
+      .limit(300);
+    if (signal) query = query.abortSignal(AbortSignal.any([signal, AbortSignal.timeout(8000)]));
+    const { data, error } = await query;
+    if (error) return { rows: [], error: error.message };
+    return { rows: Array.isArray(data) ? data : [], error: "" };
+  } catch (err) {
+    return { rows: [], error: err?.message || "Failed to fetch all acoustic segments" };
+  }
+}
+
 export async function submitAggregatedAcousticObservation({
   coords,
   segmentCoords = null,

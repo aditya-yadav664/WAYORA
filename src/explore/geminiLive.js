@@ -303,6 +303,131 @@ export const WAYORA_TOOL_DECLARATIONS = [
       "Inspect the user's linked 'WAYORA SOS Recordings' Google Drive folder: returns the shared Drive folder link and lists saved SOS video, audio, and GPS JSON recordings inside that folder.",
     parameters: { type: "OBJECT", properties: {} },
   },
+  {
+    name: "get_app_state_and_settings",
+    description:
+      "Read full WAYORA app state and settings before acting or helping users: current page, signed-in user status, theme ('light'|'dark'), whether Guardian email & name are configured (ALWAYS check this before claiming or triggering a Guardian email alert!), SafeTrack status, Google Drive SOS backup link status, and active safety/sensor feature flags.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "configure_app_and_guardian",
+    description:
+      "Help new users set up and control WAYORA directly: save Guardian contact details (email, name, relationship/phone), switch Light/Dark theme, toggle safety/feature flags, navigate to any page ('/' | '/explore' | '/community' | '/safety'), or open a specific Settings modal tab ('all' | 'profile' | 'guardian' | 'permissions' | 'features' | 'drive').",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        guardianEmail: {
+          type: "STRING",
+          description: "Valid email address of the user's trusted Guardian to save in SafeTrack.",
+        },
+        guardianName: {
+          type: "STRING",
+          description: "Name of the user's trusted Guardian.",
+        },
+        guardianPhone: {
+          type: "STRING",
+          description: "Optional phone number of the user's trusted Guardian.",
+        },
+        theme: {
+          type: "STRING",
+          description: "Set app appearance theme: 'light' or 'dark'.",
+        },
+        navigateTo: {
+          type: "STRING",
+          description: "Navigate directly to a Wayora page: '/' | '/explore' | '/community' | '/safety'.",
+        },
+        openSettingsTab: {
+          type: "STRING",
+          description: "Open Settings modal on a specific tab: 'all' | 'profile' | 'guardian' | 'permissions' | 'features' | 'drive'.",
+        },
+        toggleLiveTraffic: {
+          type: "BOOLEAN",
+          description: "Enable or disable live traffic overlay.",
+        },
+        enableGeminiProactiveWelfare: {
+          type: "BOOLEAN",
+          description: "Enable or disable Wavy proactive spoken welfare checks.",
+        },
+        enableEmergencyVisibleCapture: {
+          type: "BOOLEAN",
+          description: "Enable or disable automatic live SOS camera/audio recorder during emergencies.",
+        },
+        enableAcousticSensing: {
+          type: "BOOLEAN",
+          description: "Enable or disable on-device ambient acoustic sensing.",
+        },
+        enableTwoWheelerSensors: {
+          type: "BOOLEAN",
+          description: "Enable or disable 2-wheeler road anomaly sensors.",
+        },
+        enableAutoAlert: {
+          type: "BOOLEAN",
+          description: "Enable or disable automatic Guardian deviation email alerts.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_user_memory",
+    description:
+      "Retrieve Wavy's saved memory for the signed-in user (nickname, home/work locations, frequent places, preferred travel mode, route preference, language preference, and personal notes).",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "save_user_memory",
+    description:
+      "Save or update basic helpful details for a SIGNED-IN user so Wavy remembers them in future sessions (nickname, home/work location, frequent places, preferred travel mode, route preference, language, or a concise personal note). Refuse gracefully if user is not signed in.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        nickname: { type: "STRING", description: "How the user prefers to be addressed." },
+        homeLocation: { type: "STRING", description: "User's home neighborhood or address label." },
+        workLocation: { type: "STRING", description: "User's work/college/office location label." },
+        preferredTravelMode: {
+          type: "STRING",
+          description: "Default travel mode: 'walk' | 'motorcycle' | 'drive' | 'bus'.",
+        },
+        routePreference: {
+          type: "STRING",
+          description: "Preferred route style (e.g. 'safest_lit', 'fastest', 'metro_first', 'balanced').",
+        },
+        languagePreference: {
+          type: "STRING",
+          description: "Preferred language (e.g. 'English', 'Kannada', 'Hindi', 'Hinglish').",
+        },
+        addFrequentPlace: {
+          type: "STRING",
+          description: "A frequent place name/area to remember (e.g. 'Indiranagar Metro', 'Gym HSR').",
+        },
+        addNote: {
+          type: "STRING",
+          description: "One short personal preference note to remember (e.g. 'prefers main roads after 9 PM').",
+        },
+      },
+    },
+  },
+  {
+    name: "get_community_map_reports",
+    description:
+      "Read and analyze ALL active community reports on the WAYORA map near the user or along the selected route: returns proximity-sorted reports, category breakdown (lighting, crowd, safety, hazard, road, etc.), upvotes/verifications, timestamps, notes, and which reports lie directly along the active route.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        radiusM: {
+          type: "NUMBER",
+          description: "Search radius in metres around the user/map center (default 3500).",
+        },
+        category: {
+          type: "STRING",
+          description: "Optional category/keyword filter (e.g. 'lighting', 'crowd', 'waterlogging', 'harassment', 'road').",
+        },
+        onlyAlongRoute: {
+          type: "BOOLEAN",
+          description: "Set true to return only reports within 300m of the active route corridor.",
+        },
+      },
+    },
+  },
 ];
 
 export function getStoredGeminiKey() {
@@ -432,10 +557,12 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
               "You have FULL access to ALL WAYORA live data + tools + Google Search:",
               "1) Live GPS & reverse-geocoded street address (get_live_location).",
               "2) Bengaluru BMTC GTFS bus schedules across 9,877 stops (get_bus_schedule) & Namma Metro schedules + nearby open shops/hospitals/police/ATMs (find_nearby_places / find_places_along_route).",
-              "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports, hazards, 2W road anomalies like speed breakers/potholes, full acoustic street intelligence & classifier control (get_acoustic_intelligence), offline Vault, SOS Google Drive folder & recordings list (get_sos_drive_recordings), and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
+              "3) Street CCTV, activity safety score breakdowns, dark/quiet stretches, Google live traffic & ETA, community reports (get_community_map_reports — proximity-sorted, category breakdown, route corridor filtering), hazards, 2W road anomalies like speed breakers/potholes, full acoustic street intelligence & classifier control (get_acoustic_intelligence — auto-scans all active time windows and summarizes sound categories & quiet/lively streets), offline Vault, SOS Google Drive folder & recordings list (get_sos_drive_recordings), and vehicle plates (get_map_safety_insights / get_environmental_and_trip_warnings).",
               "4) Full navigation & foreground screen control: after a phone-home wake phrase, treat any trailing request for directions, a route, or a destination as a direct request to open WAYORA and plan the route immediately. Call plan_route with the user's destination, use current GPS if no origin was spoken, and set autoStartNav:true when they say take me, go to, navigate, start directions, or equivalent. Then call open_navigation_screen({ path: '/explore' }) so the phone foregrounds the live map. For ambiguous destinations, ask one concise follow-up in the user's language.",
               "5) Guardian stream & battery control (configure_guardian_stream): independently enable or disable camera, microphone, and GPS when the user asks. Examples: 'turn camera on', 'mute guardian audio', 'send only GPS', 'turn off camera and mic to save battery', 'use HD video', or 'stop all sharing'. Call the tool immediately. Streaming requires an active SafeTrack SOS session and permissions; never claim a stream started unless the app confirms it.",
               "6) PROACTIVE SUSPICION & SAFETY QUESTIONS: Whenever you receive a [SYSTEM SAFETY EVENT], [ROUTE SAFETY AHEAD], or notice anomalies in telemetry (off-route at night, prolonged unexpected pause on a dark/quiet road, vehicle deviation, loud acoustic spike, or hesitant/distressed user speech), immediately ask 1 brief, calm question checking if they are alright and offering help ('Should I alert your Guardian or route to an open safe shop?'). Act via respond_to_safety_warning({ action: 'user_safe' | 'escalate_guardian' | 'switch_safest_route' }).",
+              "7) FULL APP DETAILS, ONBOARDING & GUARDIAN GUARDRAIL: Use get_app_state_and_settings to inspect current setup, theme, Drive backup, feature flags, and whether a Guardian email is configured. NEVER call escalate_guardian or claim a Guardian email was sent if guardian email is not configured — if missing, clearly tell the user no Guardian email is set yet, ask for their Guardian's email (and name), and save it via configure_app_and_guardian (or open Settings > Guardian). You can also switch themes, toggle features, and navigate new users between '/', '/explore', '/community', and '/safety' directly via configure_app_and_guardian.",
+              "8) SIGNED-IN USER MEMORY: For signed-in users, use get_user_memory to recall saved details (nickname, home/work, frequent spots, travel mode, route/language preferences, notes) and use save_user_memory whenever the user shares basic details they want remembered for future trips.",
               "CRITICAL RULES: Whenever asked 'where am I', 'nearest ...', or bus times, call your tools first before answering. Always prioritize fast spoken replies over verbose text.",
               `Current Wayora session snapshot (IST): ${ctxSummary}`,
             ].join(" "),

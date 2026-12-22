@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Copy, LogOut, QrCode, ShieldCheck, Users, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, CheckCircle2, Copy, LogOut, QrCode, Radio, Star, Users, X } from "lucide-react";
 import {
   buildInviteQrMatrix,
   createCoRideSession,
@@ -7,7 +7,23 @@ import {
   leaveCoRideSession,
   loadCoRideSessionState,
   markCoRideArrived,
+  subscribePlateCoRidePairing,
 } from "./coRide";
+import { getOrCreateSafetySessionId } from "./liveTracking";
+import { fetchPlateDriverReviews, normalizePlate } from "./vehicleVerification";
+
+function buildPeerTrackUrl(peer) {
+  if (!peer?.sharedJourneyId) return "";
+  const base = typeof window !== "undefined" ? window.location.origin : "https://wayora.ai.studio";
+  const params = new URLSearchParams({
+    sid: peer.sharedJourneyId,
+    name: String(peer.displayName || "Co-Rider").slice(0, 60),
+  });
+  if (peer.shareDestination && peer.destinationLabel) {
+    params.set("dest", String(peer.destinationLabel).slice(0, 80));
+  }
+  return `${base}/track?${params.toString()}`;
+}
 
 export function CoRideModal({
   open,
@@ -18,11 +34,12 @@ export function CoRideModal({
   destinationLabel = "",
   vehiclePlate = "",
 }) {
-  const [tab, setTab] = useState("create"); // create | join | active
+  const [tab, setTab] = useState(vehiclePlate ? "plate" : "create"); // plate | create | join | active
   const [title, setTitle] = useState("Shared Auto / Cab");
+  const [plateInput, setPlateInput] = useState(vehiclePlate || "");
   const [destInput, setDestInput] = useState(destinationLabel || "");
   const [shareDest, setShareDest] = useState(false);
-  const [shareLoc, setShareLoc] = useState(false);
+  const [shareLoc, setShareLoc] = useState(true);
 
   const [joinSessionId, setJoinSessionId] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -36,9 +53,78 @@ export function CoRideModal({
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
 
+  // Same-numberplate automatic live pairing
+  const [pairingActive, setPairingActive] = useState(Boolean(vehiclePlate));
+  const [platePeers, setPlatePeers] = useState([]);
+  const [myArrivalStatus, setMyArrivalStatus] = useState("en_route");
+  const [plateReviews, setPlateReviews] = useState(null);
+  const pairingRef = useRef(null);
+
+  const normPlate = normalizePlate(plateInput);
+
   useEffect(() => {
     if (destinationLabel && !destInput) setDestInput(destinationLabel);
   }, [destinationLabel, destInput]);
+
+  useEffect(() => {
+    if (vehiclePlate) {
+      setPlateInput(vehiclePlate.toUpperCase());
+      if (open) {
+        setTab("plate");
+        setPairingActive(true);
+      }
+    }
+  }, [vehiclePlate, open]);
+
+  useEffect(() => {
+    if (!open || normPlate.length < 4) {
+      setPlateReviews(null);
+      return undefined;
+    }
+    let alive = true;
+    fetchPlateDriverReviews(normPlate)
+      .then((res) => {
+        if (alive) setPlateReviews(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open, normPlate]);
+
+  useEffect(() => {
+    if (!open || !pairingActive || normPlate.length < 4) {
+      pairingRef.current?.leave?.();
+      pairingRef.current = null;
+      if (!pairingActive) setPlatePeers([]);
+      return undefined;
+    }
+    const handle = subscribePlateCoRidePairing({
+      plate: normPlate,
+      userId: user?.id || "",
+      displayName,
+      destinationLabel: destInput || "My destination",
+      journeyId: user?.id ? getOrCreateSafetySessionId(user.id) : "",
+      shareDestination: shareDest,
+      shareLiveLocation: shareLoc,
+      arrivalStatus: myArrivalStatus,
+      onPeersChange: (list) => setPlatePeers(list),
+    });
+    pairingRef.current = handle;
+    return () => {
+      handle.leave();
+      if (pairingRef.current === handle) pairingRef.current = null;
+    };
+  }, [open, pairingActive, normPlate, user?.id, displayName]);
+
+  useEffect(() => {
+    pairingRef.current?.update?.({
+      destinationLabel: destInput || "My destination",
+      shareDestination: shareDest,
+      shareLiveLocation: shareLoc,
+      arrivalStatus: myArrivalStatus,
+    });
+  }, [destInput, shareDest, shareLoc, myArrivalStatus]);
 
   useEffect(() => {
     if (!open || !activeSession?.id) return;
@@ -85,13 +171,14 @@ export function CoRideModal({
         userId: user.id,
         displayName,
         title,
-        vehiclePlate,
+        vehiclePlate: plateInput.trim().toUpperCase(),
         destinationLabel: destInput || "My destination",
         shareDestination: shareDest,
         shareLiveLocation: shareLoc,
       });
       setActiveSession(res.session);
       setInviteCode(res.inviteCode);
+      if (normPlate.length >= 4) setPairingActive(true);
       setTab("active");
       setStatus("Shared Co-Ride created. Your private Guardian remains separate and private.");
     } catch (err) {
@@ -121,6 +208,10 @@ export function CoRideModal({
         shareLiveLocation: shareLoc,
       });
       setActiveSession(sess);
+      if (sess?.vehicle_plate) {
+        setPlateInput(String(sess.vehicle_plate).toUpperCase());
+        setPairingActive(true);
+      }
       setTab("active");
       setStatus("Joined shared ride with your independent journey tracking intact.");
     } catch (err) {
@@ -128,6 +219,61 @@ export function CoRideModal({
     } finally {
       setBusy(false);
     }
+  }
+
+  function renderPeerCard(p) {
+    const trackUrl = buildPeerTrackUrl(p);
+    return (
+      <div
+        key={p.id || p.userId}
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 10,
+          padding: "8px 10px",
+          borderRadius: 10,
+          background: p.isSelf ? "rgba(197,243,106,0.08)" : "rgba(255,255,255,0.04)",
+          border: p.isSelf ? "1px solid rgba(197,243,106,0.28)" : "1px solid rgba(255,255,255,0.08)",
+          fontSize: 12,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <strong>{p.displayName} {p.isSelf ? "(You)" : ""}</strong>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: p.arrivalStatus === "arrived" ? "#c5f36a" : "#7dd3fc" }}>
+              {p.arrivalStatus === "arrived" ? "Arrived ✓" : "En route"}
+            </span>
+          </div>
+          <div style={{ fontSize: 11, color: "#93a7a0", marginTop: 2 }}>{p.destinationLabel}</div>
+        </div>
+        {!p.isSelf && trackUrl ? (
+          <a
+            href={trackUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "4px 9px",
+              borderRadius: 8,
+              border: "1px solid rgba(125,211,252,0.45)",
+              background: "rgba(56,189,248,0.12)",
+              color: "#bae6fd",
+              textDecoration: "none",
+              fontSize: 11,
+              fontWeight: 600,
+              flexShrink: 0,
+            }}
+          >
+            Track Live <ArrowUpRight size={11} />
+          </a>
+        ) : !p.isSelf ? (
+          <span style={{ fontSize: 10.5, color: "#93a7a0", flexShrink: 0 }}>Tracking private</span>
+        ) : null}
+      </div>
+    );
   }
 
   return (
@@ -138,14 +284,15 @@ export function CoRideModal({
         aria-modal={true}
         aria-label="Co-Ride Protection"
         onClick={(e) => e.stopPropagation()}
+        style={{ maxHeight: "90vh", overflowY: "auto" }}
       >
         <div className="profile-editor-heading">
           <div>
             <span className="profile-editor-eyebrow">CO-RIDE PROTECTION · PRIVACY FIRST</span>
             <h2>Shared Auto / Cab Safety</h2>
             <p>
-              Keep your own private Guardian &amp; arrival tracking while travelling together. Your
-              destination and live pin stay hidden from co-riders unless you opt in.
+              Pair automatically with Wayora commuters on the exact same numberplate or via QR invite.
+              Destinations &amp; live tracking are shared only when each rider opts in.
             </p>
           </div>
           <button type="button" className="profile-editor-close" onClick={onClose}>
@@ -153,7 +300,11 @@ export function CoRideModal({
           </button>
         </div>
 
-        <div className="intel-window-pills" style={{ marginBottom: 14 }}>
+        <div className="intel-window-pills" style={{ marginBottom: 14, flexWrap: "wrap" }}>
+          <button type="button" className={tab === "plate" ? "active" : ""} onClick={() => setTab("plate")}>
+            <Radio size={12} style={{ marginRight: 4 }} />
+            Pair by Plate{platePeers.length > 0 ? ` (${platePeers.length})` : ""}
+          </button>
           <button type="button" className={tab === "create" ? "active" : ""} onClick={() => setTab("create")}>
             Create Shared Ride
           </button>
@@ -162,10 +313,112 @@ export function CoRideModal({
           </button>
           {activeSession && (
             <button type="button" className={tab === "active" ? "active" : ""} onClick={() => setTab("active")}>
-              Active Session ({peers.length})
+              QR Session ({peers.length})
             </button>
           )}
         </div>
+
+        {tab === "plate" && (
+          <div style={{ display: "grid", gap: 12 }}>
+            <div className="profile-editor-fields">
+              <label>
+                Vehicle Numberplate
+                <input
+                  type="text"
+                  placeholder="e.g. KA 03 AB 4567"
+                  value={plateInput}
+                  onChange={(e) => {
+                    setPlateInput(e.target.value.toUpperCase());
+                    setPairingActive(false);
+                  }}
+                />
+              </label>
+              <label>
+                Your Private Destination
+                <input
+                  type="text"
+                  placeholder="Kept private unless opted in"
+                  value={destInput}
+                  onChange={(e) => setDestInput(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {plateReviews?.totalCount > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderRadius: 10, background: plateReviews.hasSafetyWarning ? "rgba(239,68,68,0.14)" : "rgba(197,243,106,0.08)", border: plateReviews.hasSafetyWarning ? "1px solid rgba(239,68,68,0.4)" : "1px solid rgba(197,243,106,0.24)", fontSize: 11.5 }}>
+                <Star size={13} color="#facc15" fill="#facc15" />
+                <span>
+                  Community rating for <strong>{normPlate}</strong>:{" "}
+                  <strong>{plateReviews.averageRating}/5</strong> ({plateReviews.totalCount}{" "}
+                  {plateReviews.totalCount === 1 ? "review" : "reviews"})
+                  {plateReviews.hasSafetyWarning ? " · Safety/fare warning flagged" : ""}
+                </span>
+              </div>
+            )}
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#cbd5e1" }}>
+              <input type="checkbox" checked={shareDest} onChange={(e) => setShareDest(e.target.checked)} />
+              Allow paired co-riders to see my destination
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#cbd5e1" }}>
+              <input type="checkbox" checked={shareLoc} onChange={(e) => setShareLoc(e.target.checked)} />
+              Allow paired co-riders to open my live tracking map
+            </label>
+
+            <div className="profile-editor-actions" style={{ justifyContent: "space-between" }}>
+              {pairingActive ? (
+                <>
+                  <button
+                    type="button"
+                    className="profile-editor-cancel"
+                    onClick={() => {
+                      setPairingActive(false);
+                      setStatus("Stopped plate pairing.");
+                    }}
+                  >
+                    <LogOut size={13} /> Leave Plate Pairing
+                  </button>
+                  <button
+                    type="button"
+                    className="profile-editor-save"
+                    onClick={() => {
+                      const next = myArrivalStatus === "arrived" ? "en_route" : "arrived";
+                      setMyArrivalStatus(next);
+                      setStatus(next === "arrived" ? "Marked arrived for paired co-riders." : "Status set back to en route.");
+                    }}
+                  >
+                    <CheckCircle2 size={14} /> {myArrivalStatus === "arrived" ? "Mark En Route" : "Mark My Arrival"}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="profile-editor-save"
+                  disabled={normPlate.length < 4}
+                  onClick={() => {
+                    if (!user?.id) {
+                      onLogin?.();
+                      return;
+                    }
+                    setPairingActive(true);
+                    setStatus(`Auto-pairing with Wayora riders on ${normPlate}…`);
+                  }}
+                >
+                  <Users size={14} /> Pair with Riders on {normPlate || "Plate"}
+                </button>
+              )}
+            </div>
+
+            {pairingActive && (
+              <div style={{ display: "grid", gap: 6 }}>
+                <small className="intel-kicker">
+                  Paired Riders on {normPlate} ({platePeers.length})
+                </small>
+                {platePeers.map(renderPeerCard)}
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === "create" && (
           <form onSubmit={handleCreate} style={{ display: "grid", gap: 12 }}>
@@ -174,6 +427,17 @@ export function CoRideModal({
                 Shared Ride Label
                 <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
               </label>
+              <label>
+                Vehicle Numberplate (auto-pairs riders)
+                <input
+                  type="text"
+                  placeholder="e.g. KA 03 AB 4567"
+                  value={plateInput}
+                  onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
+                />
+              </label>
+            </div>
+            <div className="profile-editor-fields" style={{ gridTemplateColumns: "1fr" }}>
               <label>
                 Your Private Destination
                 <input
@@ -190,7 +454,7 @@ export function CoRideModal({
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#cbd5e1" }}>
               <input type="checkbox" checked={shareLoc} onChange={(e) => setShareLoc(e.target.checked)} />
-              Allow co-riders to view my live journey status link
+              Allow co-riders to view my live journey tracking link
             </label>
             <div className="profile-editor-actions">
               <button type="submit" className="profile-editor-save" disabled={busy}>
@@ -243,6 +507,10 @@ export function CoRideModal({
               <input type="checkbox" checked={shareDest} onChange={(e) => setShareDest(e.target.checked)} />
               Share my destination with co-riders
             </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#cbd5e1" }}>
+              <input type="checkbox" checked={shareLoc} onChange={(e) => setShareLoc(e.target.checked)} />
+              Allow co-riders to open my live tracking link
+            </label>
             <div className="profile-editor-actions">
               <button type="submit" className="profile-editor-save" disabled={busy || !consentChecked}>
                 <Users size={14} /> {busy ? "Joining…" : "Join Co-Ride Session"}
@@ -281,29 +549,7 @@ export function CoRideModal({
 
             <div style={{ display: "grid", gap: 6 }}>
               <small className="intel-kicker">Participants ({peers.length}) — Private Guardians stay separate</small>
-              {peers.map((p) => (
-                <div
-                  key={p.id || p.userId}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    padding: "8px 10px",
-                    borderRadius: 10,
-                    background: p.isSelf ? "rgba(197,243,106,0.08)" : "rgba(255,255,255,0.04)",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    fontSize: 12,
-                  }}
-                >
-                  <div>
-                    <strong>{p.displayName} {p.isSelf ? "(You)" : ""}</strong>
-                    <div style={{ fontSize: 11, color: "#93a7a0" }}>{p.destinationLabel}</div>
-                  </div>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: p.arrivalStatus === "arrived" ? "#c5f36a" : "#7dd3fc" }}>
-                    {p.arrivalStatus === "arrived" ? "Arrived ✓" : "En route"}
-                  </span>
-                </div>
-              ))}
+              {peers.map(renderPeerCard)}
             </div>
 
             <div className="profile-editor-actions" style={{ justifyContent: "space-between" }}>

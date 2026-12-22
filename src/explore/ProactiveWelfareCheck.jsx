@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { buildLiveTrackUrl, startDistressWebRtcHost } from "./liveTracking";
+import { createSmartCameraMonitor } from "./smartCameraSwitch";
 import { speakNativeText } from "./nativeTts";
 import {
   SosDriveRecorder,
@@ -186,6 +187,8 @@ export function ProactiveWelfareCheck({
   const streamRef = useRef(null);
   const stopWebRtcRef = useRef(null);
   const nativeMicStreamIdRef = useRef(null);
+  const smartCamFacingRef = useRef("environment");
+  const smartCamMonitorRef = useRef(null);
   const chunksRef = useRef([]);
   const [recordingSec, setRecordingSec] = useState(0);
   const [captureError, setCaptureError] = useState("");
@@ -429,6 +432,43 @@ export function ProactiveWelfareCheck({
       if (videoRef.current && stream.getVideoTracks().length > 0) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => {});
+        smartCamMonitorRef.current?.stop();
+        smartCamMonitorRef.current = createSmartCameraMonitor({
+          getVideoEl: () => videoRef.current,
+          getCurrentFacing: () => smartCamFacingRef.current,
+          getVideoQuality: () => videoQuality,
+          onSwitchStream: (nextFacing, newVideoStream, info) => {
+            if (!active) {
+              newVideoStream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            const newTrack = newVideoStream.getVideoTracks()[0];
+            const oldStream = streamRef.current;
+            if (!newTrack || !oldStream) {
+              newVideoStream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            const oldVideoTracks = oldStream.getVideoTracks();
+            oldStream.addTrack(newTrack);
+            oldVideoTracks.forEach((t) => {
+              try {
+                oldStream.removeTrack(t);
+                t.stop();
+              } catch {
+                /* ignore */
+              }
+            });
+            smartCamFacingRef.current = nextFacing;
+            if (videoRef.current) {
+              videoRef.current.srcObject = oldStream;
+              videoRef.current.play().catch(() => {});
+            }
+            setCaptureNotice(
+              `Auto-switched to clearer ${nextFacing === "user" ? "front" : "rear"} camera (clarity ${info.fromScore} → ${info.toScore}).`,
+            );
+          },
+        });
+        smartCamMonitorRef.current.start();
       }
       if (typeof MediaRecorder !== "undefined") {
         try {
@@ -455,6 +495,8 @@ export function ProactiveWelfareCheck({
   }, [captureOpen, sessionId, captureRetrySeq]);
 
   function stopMediaTracks() {
+    smartCamMonitorRef.current?.stop();
+    smartCamMonitorRef.current = null;
     if (nativeMicStreamIdRef.current !== null) {
       const mid = nativeMicStreamIdRef.current;
       nativeMicStreamIdRef.current = null;

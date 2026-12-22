@@ -1,5 +1,6 @@
 import { supabase } from "../supabase.js";
 import { getOrCreateSafetySessionId } from "./liveTracking.js";
+import { normalizePlate } from "./vehicleVerification.js";
 
 export async function hashInviteToken(rawToken) {
   const clean = String(rawToken || "").trim();
@@ -140,6 +141,192 @@ export async function leaveCoRideSession(sessionId) {
     p_action: "leave",
   });
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Automatically pairs active Wayora riders who entered/scanned the EXACT same
+ * vehicle numberplate via Supabase Realtime Presence (no SQL migration required).
+ * Exposes each rider's details and live tracking link strictly according to their opt-in flags.
+ */
+export function subscribePlateCoRidePairing({
+  plate,
+  userId = "",
+  displayName = "Commuter",
+  destinationLabel = "",
+  journeyId = "",
+  shareDestination = false,
+  shareLiveLocation = false,
+  arrivalStatus = "en_route",
+  previewOnly = false,
+  onPeersChange,
+} = {}) {
+  const plateNorm = normalizePlate(plate);
+  if (plateNorm.length < 4 || typeof onPeersChange !== "function") {
+    return { update: () => {}, leave: () => {} };
+  }
+
+  const peerKey = previewOnly
+    ? `preview-${Math.random().toString(36).slice(2, 8)}`
+    : userId || `guest-${Math.random().toString(36).slice(2, 8)}`;
+  let current = {
+    peerKey,
+    userId: userId || null,
+    displayName: displayName || "Wayora Commuter",
+    plateNormalized: plateNorm,
+    plateDisplay: String(plate || plateNorm).toUpperCase().trim(),
+    destinationLabel: destinationLabel || "Destination",
+    sharedJourneyId: journeyId || (userId ? getOrCreateSafetySessionId(userId) : ""),
+    shareDestination: Boolean(shareDestination),
+    shareLiveLocation: Boolean(shareLiveLocation),
+    arrivalStatus: arrivalStatus || "en_route",
+    joinedAt: Date.now(),
+  };
+
+  let channel = null;
+  let bc = null;
+  let stopped = false;
+  const bcPeers = new Map();
+
+  const projectPeer = (m) => {
+    const isSelf = !previewOnly && m.peerKey === peerKey;
+    return {
+      id: m.peerKey,
+      userId: m.userId || null,
+      isSelf,
+      displayName: m.displayName || "Wayora Commuter",
+      arrivalStatus: m.arrivalStatus || "en_route",
+      joinedAt: m.joinedAt || Date.now(),
+      shareDestination: Boolean(m.shareDestination),
+      shareLiveLocation: Boolean(m.shareLiveLocation),
+      destinationLabel:
+        isSelf || m.shareDestination
+          ? m.destinationLabel || "Destination"
+          : "Private destination (hidden)",
+      sharedJourneyId:
+        isSelf || m.shareLiveLocation ? m.sharedJourneyId || null : null,
+    };
+  };
+
+  const emit = () => {
+    if (stopped) return;
+    const byKey = new Map();
+    if (channel?.presenceState) {
+      const state = channel.presenceState() || {};
+      for (const [k, list] of Object.entries(state)) {
+        if (String(k).startsWith("preview-")) continue;
+        if (!Array.isArray(list) || !list.length) continue;
+        const newest = list.reduce((best, item) =>
+          Number(item?.updatedAt || item?.joinedAt || 0) >=
+          Number(best?.updatedAt || best?.joinedAt || 0)
+            ? item
+            : best,
+        );
+        byKey.set(k, { ...newest, peerKey: newest.peerKey || k });
+      }
+    }
+    for (const [k, val] of bcPeers.entries()) {
+      if (String(k).startsWith("preview-")) continue;
+      if (Date.now() - Number(val?.updatedAt || val?.joinedAt || 0) < 120_000) {
+        byKey.set(k, val);
+      }
+    }
+    if (!previewOnly) {
+      byKey.set(peerKey, { ...current, updatedAt: Date.now() });
+    }
+    const peers = Array.from(byKey.values()).map(projectPeer);
+    peers.sort((a, b) => {
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      return Number(b.joinedAt || 0) - Number(a.joinedAt || 0);
+    });
+    onPeersChange(peers);
+  };
+
+  const broadcastLocal = (type = "state") => {
+    if (previewOnly) return;
+    try {
+      bc?.postMessage({ type, peer: { ...current, updatedAt: Date.now() } });
+    } catch {
+      /* ignore */
+    }
+  };
+
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      bc = new BroadcastChannel(`wayora-plate-pair-${plateNorm}`);
+      bc.onmessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg?.peer?.peerKey) return;
+        if (msg.type === "leave") {
+          bcPeers.delete(msg.peer.peerKey);
+        } else {
+          bcPeers.set(msg.peer.peerKey, msg.peer);
+          if (msg.type === "hello") broadcastLocal("state");
+        }
+        emit();
+      };
+      if (!previewOnly) {
+        broadcastLocal("hello");
+      } else {
+        bc.postMessage({ type: "hello", peer: { peerKey } });
+      }
+    } catch {
+      bc = null;
+    }
+  }
+
+  if (supabase) {
+    try {
+      channel = supabase.channel(`wayora-plate-pair-${plateNorm}`, {
+        config: { presence: { key: peerKey } },
+      });
+      channel
+        .on("presence", { event: "sync" }, emit)
+        .on("presence", { event: "join" }, emit)
+        .on("presence", { event: "leave" }, emit)
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED" && !stopped) {
+            if (!previewOnly) {
+              channel.track({ ...current, updatedAt: Date.now() }).catch(() => {});
+            }
+            emit();
+          }
+        });
+    } catch {
+      channel = null;
+    }
+  }
+
+  emit();
+
+  return {
+    update(partial = {}) {
+      if (stopped || previewOnly) return;
+      current = {
+        ...current,
+        ...partial,
+        sharedJourneyId:
+          partial.journeyId !== undefined ? partial.journeyId : current.sharedJourneyId,
+      };
+      broadcastLocal("state");
+      if (channel) {
+        channel.track({ ...current, updatedAt: Date.now() }).catch(() => {});
+      }
+      emit();
+    },
+    leave() {
+      if (stopped) return;
+      stopped = true;
+      if (!previewOnly) broadcastLocal("leave");
+      try {
+        bc?.close();
+      } catch {
+        /* ignore */
+      }
+      if (channel && supabase) {
+        supabase.removeChannel(channel).catch(() => {});
+      }
+    },
+  };
 }
 
 // Compact pure-JS ISO/IEC 18004 QR Code encoder (Byte mode, EC Level L, Versions 1-6).

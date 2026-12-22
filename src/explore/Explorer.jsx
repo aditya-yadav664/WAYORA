@@ -82,12 +82,16 @@ import { findNearbyCameras, loadCameraEvidence } from "./cameraEvidence";
 import { createNavVoiceSpeaker, formatSpokenDirection } from "./navVoice";
 import {
   loadSafetyConfig,
+  saveSafetyConfig,
   sendBrevoDeviationAlert,
   shouldTriggerDeviationAlert,
 } from "./safetyAlerts";
+import { loadThemePreference, setThemePreference } from "../theme";
+import { loadWavyUserMemory, saveWavyUserMemory } from "../lib/wavyUserMemory";
 import {
   createLiveTrackBroadcaster,
   getOrCreateSafetySessionId,
+  subscribeGuardianStreamCommands,
 } from "./liveTracking";
 import { readDeviceBatteryStatus, shouldUseBatterySaver } from "./batteryStatus";
 import {
@@ -127,6 +131,7 @@ import {
   classifyActivityVisualBand,
   evaluateAcousticRouteSupport,
   fetchAcousticObservations,
+  fetchAllActiveAcousticObservations,
   submitAggregatedAcousticObservation,
 } from "./acousticIntelligence";
 import { AcousticIntelligencePanel } from "./AcousticPanel";
@@ -2185,6 +2190,15 @@ export default function Explorer({ user, login }) {
     if (shouldCapture) {
       setSosCaptureOpen(true);
     }
+    const safetyCfg = loadSafetyConfig(user?.id || "") || {};
+    const gEmail = String(safetyCfg.guardianEmail || "").trim();
+    const hasValidGuardianEmail = Boolean(gEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gEmail));
+    if (!hasValidGuardianEmail) {
+      speakSafetyCheckPrompt(
+        "No Guardian email is set yet. Tell me your Guardian's email or add it in Settings.",
+      );
+      return { ok: false, error: "guardian_email_missing" };
+    }
     const mailRes = await dispatchGuardianSosEmail({
       alertType: isTimeout ? "welfare_timeout" : "manual_sos",
       reason: isTimeout
@@ -2199,6 +2213,7 @@ export default function Explorer({ user, login }) {
         ? "Guardian email warning sent and logged in your SafeTrack Vault."
         : "Safety escalation logged in your SafeTrack Vault.",
     );
+    return mailRes;
   }
 
   // Automatic spoken welfare trigger during navigation when off-route in a dark/low-activity stretch or severe vehicle deviation
@@ -2251,10 +2266,39 @@ export default function Explorer({ user, login }) {
         pendingQueueCount: vaultQueueCount,
         batteryPct: deviceBattery.level,
         isCharging: deviceBattery.charging,
+        ownerEmail: String(user?.email || "").trim().toLowerCase(),
         driveFolderLink: getLinkedWayoraDriveFolder()?.webViewLink || "",
       });
     }
+    const unsubGuardianCtrl = subscribeGuardianStreamCommands(safetySessionId, (cmd) => {
+      const ownerEmail = String(user?.email || "").trim().toLowerCase();
+      if (!ownerEmail || !cmd?.byEmail || cmd.byEmail !== ownerEmail) return;
+      // Remote control may ONLY toggle video/mic to save battery — never live GPS location
+      setFeaturePrefs((prev) => {
+        const nextVideo =
+          typeof cmd.shareVideo === "boolean" ? cmd.shareVideo : prev.sosShareVideo !== false;
+        const nextAudio =
+          typeof cmd.shareAudio === "boolean" ? cmd.shareAudio : prev.sosShareAudio !== false;
+        const next = saveFeatureSettings(
+          {
+            ...prev,
+            sosShareVideo: nextVideo,
+            sosShareAudio: nextAudio,
+            sosShareGps: true,
+          },
+          user?.id || "",
+        );
+        window.WayoraNative?.updateNativeDistressChannels?.(
+          nextVideo,
+          nextAudio,
+          true,
+          next.sosVideoQuality || "battery",
+        );
+        return next;
+      });
+    });
     return () => {
+      unsubGuardianCtrl();
       broadcaster.stop();
       liveBroadcasterRef.current = null;
     };
@@ -2301,6 +2345,7 @@ export default function Explorer({ user, login }) {
         pendingQueueCount: vaultQueueCount,
         batteryPct: deviceBattery.level,
         isCharging: deviceBattery.charging,
+        ownerEmail: String(user?.email || "").trim().toLowerCase(),
         driveFolderLink: getLinkedWayoraDriveFolder()?.webViewLink || "",
         vehicleInfo: verifiedVehicle
           ? {
@@ -2694,6 +2739,7 @@ export default function Explorer({ user, login }) {
         longestDarkGapM: r?.longest ? Math.round(r.longest) : null,
         quietDarkStretches,
         routeCctvCamerasCount: routeCamsList.length,
+        acousticObservationsCount: acousticObservations?.length || 0,
         communityReportsCount: community.reports?.length || 0,
         recentCommunityReports: (community.reports || []).slice(0, 8).map((rep) => ({
           kind: rep.kind || rep.type || "report",
@@ -3241,12 +3287,26 @@ export default function Explorer({ user, login }) {
         window.WayoraNative?.stopAcousticSensing?.();
       }
       let obsList = acousticObservations;
+      let usedFallbackAllWindows = false;
       if (!obsList.length || (args.timeWindow && args.timeWindow !== acousticWindow)) {
         try {
           const fetched = await fetchAcousticObservations(targetWindow);
-          if (Array.isArray(fetched?.rows)) obsList = fetched.rows;
+          if (Array.isArray(fetched?.rows) && fetched.rows.length) {
+            obsList = fetched.rows;
+          }
         } catch {
           /* use cached observations */
+        }
+      }
+      if (!obsList.length) {
+        try {
+          const allFetched = await fetchAllActiveAcousticObservations();
+          if (Array.isArray(allFetched?.rows) && allFetched.rows.length) {
+            obsList = allFetched.rows;
+            usedFallbackAllWindows = true;
+          }
+        } catch {
+          /* ignore */
         }
       }
       let nativeStatus = null;
@@ -3257,7 +3317,9 @@ export default function Explorer({ user, login }) {
       } catch {
         nativeStatus = null;
       }
-      const center = navGps?.coords || position?.coords || from?.coords || null;
+      const { center, centerSource } = await resolveVoiceCenter();
+      const catCounts = {};
+      const bandCounts = {};
       const formattedObs = obsList
         .map((o) => {
           const coords = Array.isArray(o.coords)
@@ -3267,20 +3329,33 @@ export default function Explorer({ user, login }) {
               : null;
           const distM =
             center && coords ? Math.round(haversineMetres(center, coords)) : null;
+          const band = o.activity_band || "moderate";
+          const catLabel = ACOUSTIC_CATEGORIES[o.sound_category] || o.sound_category || "mixed";
+          catCounts[catLabel] = (catCounts[catLabel] || 0) + 1;
+          bandCounts[band] = (bandCounts[band] || 0) + 1;
           return {
             segmentName: o.segment_name || o.street_name || o.segment_id || "Street segment",
-            band: o.activity_band || "moderate",
-            soundCategory: ACOUSTIC_CATEGORIES[o.sound_category] || o.sound_category || "mixed",
+            band,
+            soundCategory: catLabel,
             confidence: o.confidence ?? null,
             sampleCount: o.sample_count ?? 1,
             timeWindow: o.time_window || targetWindow,
+            avgDb: o.avg_db ?? o.mean_db ?? null,
             distanceM: distM,
+            coords,
           };
         })
         .sort((a, b) => (a.distanceM ?? 999999) - (b.distanceM ?? 999999))
-        .slice(0, 12);
+        .slice(0, 15);
+      const dominantSoundCategory =
+        Object.entries(catCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+      const dominantActivityBand =
+        Object.entries(bandCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
       return {
         timeWindow: targetWindow,
+        usedFallbackAllWindows,
+        centerCoords: center,
+        centerSource,
         layerEnabled: Boolean(intelLayers.acoustic),
         sensingState: {
           running: Boolean(acousticSensing.running),
@@ -3292,7 +3367,78 @@ export default function Explorer({ user, login }) {
         nativeClassifierStatus: nativeStatus,
         routeAcousticSummary: r?.acousticIntelligence || null,
         observationsCount: obsList.length,
+        summary: {
+          dominantSoundCategory,
+          dominantActivityBand,
+          categoryCounts: catCounts,
+          activityBandCounts: bandCounts,
+        },
         nearbyObservations: formattedObs,
+      };
+    }
+    if (name === "get_community_map_reports") {
+      const { center, centerSource } = await resolveVoiceCenter();
+      const radiusM = Math.min(25000, Math.max(250, Number(args.radiusM) || 3500));
+      const catFilter = String(args.category || "").trim().toLowerCase();
+      const onlyAlongRoute = Boolean(args.onlyAlongRoute);
+      const allReports = Array.isArray(community.reports) ? community.reports : [];
+      const categoryCounts = {};
+      const enriched = allReports
+        .map((rep) => {
+          const coords = Array.isArray(rep.coords)
+            ? rep.coords
+            : Number.isFinite(Number(rep.lng)) && Number.isFinite(Number(rep.lat))
+              ? [Number(rep.lng), Number(rep.lat)]
+              : null;
+          const distM = center && coords ? Math.round(haversineMetres(center, coords)) : null;
+          let distToRouteM = null;
+          if (r?.line && coords) {
+            try {
+              distToRouteM = Math.round(
+                nearest(r.line, { type: "Point", coordinates: coords }).properties.dist * 1000,
+              );
+            } catch {
+              distToRouteM = null;
+            }
+          }
+          const category = String(rep.category || rep.kind || rep.type || "general").toLowerCase();
+          const note = String(rep.note || rep.description || rep.title || "").trim();
+          return {
+            id: rep.id || null,
+            category,
+            kind: rep.kind || rep.type || category,
+            note,
+            coords,
+            distanceM: distM,
+            alongActiveRoute: distToRouteM != null && distToRouteM <= 300,
+            distToRouteM,
+            upvotes: rep.upvotes ?? rep.confirmations ?? rep.votes ?? 0,
+            verified: Boolean(rep.verified || rep.status === "verified"),
+            createdAt: rep.created_at || rep.createdAt || null,
+          };
+        })
+        .filter((rep) => {
+          if (onlyAlongRoute && !rep.alongActiveRoute) return false;
+          if (catFilter && !`${rep.category} ${rep.kind} ${rep.note}`.toLowerCase().includes(catFilter)) {
+            return false;
+          }
+          if (!onlyAlongRoute && rep.distanceM != null && rep.distanceM > radiusM) return false;
+          return true;
+        })
+        .sort((a, b) => (a.distanceM ?? 999999) - (b.distanceM ?? 999999));
+
+      for (const rep of enriched) {
+        categoryCounts[rep.category] = (categoryCounts[rep.category] || 0) + 1;
+      }
+      return {
+        centerCoords: center,
+        centerSource,
+        radiusM,
+        totalMapReportsCount: allReports.length,
+        matchedCount: enriched.length,
+        alongActiveRouteCount: enriched.filter((x) => x.alongActiveRoute).length,
+        categoryCounts,
+        reports: enriched.slice(0, 20),
       };
     }
     if (name === "get_sos_drive_recordings") {
@@ -3332,6 +3478,133 @@ export default function Explorer({ user, login }) {
         };
       }
     }
+    if (name === "get_app_state_and_settings") {
+      const safetyCfg = loadSafetyConfig(user?.id || "");
+      const gEmail = String(safetyCfg?.guardianEmail || "").trim();
+      const validEmail = Boolean(gEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gEmail));
+      const driveFolder = getLinkedWayoraDriveFolder?.(user?.id || "") || null;
+      return {
+        currentPath: typeof window !== "undefined" ? window.location.pathname : "/explore",
+        signedIn: Boolean(user?.id),
+        userName: user?.user_metadata?.full_name || user?.email?.split("@")[0] || null,
+        theme: loadThemePreference(),
+        guardianConfigured: validEmail,
+        guardianEmail: validEmail ? gEmail : null,
+        guardianName: String(safetyCfg?.guardianName || "").trim() || null,
+        guardianPhone: String(safetyCfg?.guardianPhone || "").trim() || null,
+        autoGuardianAlertEnabled: Boolean(safetyCfg?.autoAlert),
+        googleDriveConnected: Boolean(driveFolder?.folderId),
+        googleDriveFolderUrl: driveFolder?.webViewLink || null,
+        originSet: Boolean(from?.coords),
+        originLabel: from?.label || null,
+        destinationSet: Boolean(to?.coords),
+        destinationLabel: to?.label || null,
+        travelMode: mode,
+        routeCount: routes.length,
+        liveTrafficEnabled: Boolean(liveTraffic),
+        featureFlags: {
+          enableGeminiProactiveWelfare: Boolean(featurePrefs.enableGeminiProactiveWelfare),
+          enableEmergencyVisibleCapture: Boolean(featurePrefs.enableEmergencyVisibleCapture),
+          enableAcousticSensing: Boolean(featurePrefs.enableAcousticSensing),
+          enableTwoWheelerSensors: Boolean(featurePrefs.enableTwoWheelerSensors),
+        },
+        offlineVaultQueueCount: getOfflineQueueCount(),
+        savedUserMemory: loadWavyUserMemory(user),
+      };
+    }
+    if (name === "get_user_memory") {
+      if (!user?.id) {
+        return { ok: false, error: "not_signed_in", message: "User is not signed in. Invite them to sign in so Wavy can save and recall their preferences." };
+      }
+      return { ok: true, memory: loadWavyUserMemory(user) };
+    }
+    if (name === "save_user_memory") {
+      const patch = {};
+      if (args.nickname !== undefined) patch.nickname = args.nickname;
+      if (args.homeLocation !== undefined) patch.homeLocation = args.homeLocation;
+      if (args.workLocation !== undefined) patch.workLocation = args.workLocation;
+      if (args.preferredTravelMode !== undefined) patch.preferredTravelMode = args.preferredTravelMode;
+      if (args.routePreference !== undefined) patch.routePreference = args.routePreference;
+      if (args.languagePreference !== undefined) patch.languagePreference = args.languagePreference;
+      if (args.addFrequentPlace) patch.addFrequentPlace = { label: String(args.addFrequentPlace), kind: "saved" };
+      if (args.addNote) patch.addNote = String(args.addNote);
+      return saveWavyUserMemory(user, patch);
+    }
+    if (name === "configure_app_and_guardian") {
+      const updates = [];
+      if (args.guardianEmail !== undefined || args.guardianName !== undefined || args.guardianPhone !== undefined || args.enableAutoAlert !== undefined) {
+        const currCfg = loadSafetyConfig(user?.id || "") || {};
+        const nextEmail =
+          args.guardianEmail !== undefined
+            ? String(args.guardianEmail || "").trim()
+            : String(currCfg.guardianEmail || "").trim();
+        if (args.guardianEmail !== undefined && nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          return {
+            ok: false,
+            error: "invalid_guardian_email",
+            message: `"${nextEmail}" does not look like a valid email address. Ask the user to repeat it.`,
+          };
+        }
+        saveSafetyConfig(
+          {
+            ...currCfg,
+            guardianEmail: nextEmail,
+            guardianName:
+              args.guardianName !== undefined
+                ? String(args.guardianName || "").trim()
+                : currCfg.guardianName || "",
+            guardianPhone:
+              args.guardianPhone !== undefined
+                ? String(args.guardianPhone || "").trim()
+                : currCfg.guardianPhone || "",
+            ...(typeof args.enableAutoAlert === "boolean" ? { autoAlert: args.enableAutoAlert } : {}),
+          },
+          user?.id || "",
+        );
+        updates.push("guardian_config_saved");
+      }
+      if (args.theme === "light" || args.theme === "dark") {
+        setThemePreference(args.theme);
+        updates.push(`theme:${args.theme}`);
+      }
+      if (typeof args.toggleLiveTraffic === "boolean") {
+        setLiveTraffic(args.toggleLiveTraffic);
+        updates.push(`liveTraffic:${args.toggleLiveTraffic}`);
+      }
+      const featPatch = {};
+      if (typeof args.enableGeminiProactiveWelfare === "boolean") {
+        featPatch.enableGeminiProactiveWelfare = args.enableGeminiProactiveWelfare;
+      }
+      if (typeof args.enableEmergencyVisibleCapture === "boolean") {
+        featPatch.enableEmergencyVisibleCapture = args.enableEmergencyVisibleCapture;
+      }
+      if (typeof args.enableAcousticSensing === "boolean") {
+        featPatch.enableAcousticSensing = args.enableAcousticSensing;
+      }
+      if (typeof args.enableTwoWheelerSensors === "boolean") {
+        featPatch.enableTwoWheelerSensors = args.enableTwoWheelerSensors;
+      }
+      if (Object.keys(featPatch).length > 0) {
+        const nextPrefs = saveFeatureSettings({ ...featurePrefs, ...featPatch }, user?.id || "");
+        setFeaturePrefs(nextPrefs);
+        updates.push("feature_flags_updated");
+      }
+      if (args.openSettingsTab && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("wayora:open-settings", { detail: { tab: String(args.openSettingsTab) } }),
+        );
+        updates.push(`opened_settings:${args.openSettingsTab}`);
+      }
+      if (args.navigateTo && typeof window !== "undefined") {
+        const allowed = ["/", "/explore", "/community", "/safety"];
+        const target = String(args.navigateTo).trim();
+        if (allowed.includes(target)) {
+          window.location.href = target;
+          updates.push(`navigating:${target}`);
+        }
+      }
+      return { ok: true, applied: updates };
+    }
     if (name === "respond_to_safety_warning") {
       const act = String(args.action || "");
       if (act === "user_safe") {
@@ -3339,10 +3612,22 @@ export default function Explorer({ user, login }) {
         return { resolved: true, status: "user_safe" };
       }
       if (act === "escalate_guardian") {
+        const safetyCfg = loadSafetyConfig(user?.id || "") || {};
+        const gEmail = String(safetyCfg.guardianEmail || "").trim();
+        const hasValidGuardianEmail = Boolean(gEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gEmail));
+        if (!hasValidGuardianEmail) {
+          return {
+            escalated: false,
+            guardianNotified: false,
+            error: "guardian_email_missing",
+            message:
+              "No Guardian email is configured yet. Do NOT tell the user an email was sent. Ask them for their Guardian's email address (and optional name), then save it with configure_app_and_guardian or open Settings > Guardian.",
+          };
+        }
         const wantCapture = Boolean(
           args.includeLiveCapture || featurePrefs.enableEmergencyVisibleCapture,
         );
-        await handleWelfareEscalateNow(
+        const mailRes = await handleWelfareEscalateNow(
           {
             ...(welfareAlert || {
               reason: args.note || "Traveler requested emergency Guardian alert via Gemini Live",
@@ -3354,8 +3639,10 @@ export default function Explorer({ user, login }) {
         );
         return {
           escalated: true,
-          guardianNotified: true,
+          guardianNotified: Boolean(mailRes?.ok),
+          guardianEmail: gEmail,
           liveCameraAndMicStarted: wantCapture,
+          ...(mailRes?.ok ? {} : { error: mailRes?.error || "email_send_failed" }),
         };
       }
       if (act === "open_visible_sos_capture") {
@@ -4099,11 +4386,31 @@ export default function Explorer({ user, login }) {
               <span className="route-badge active">Best activity</span>
             )}
             {x.busMeta ? (
-              <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
-                {x.busMeta.isMetroCombo
-                  ? "Metro + Bus"
-                  : `BMTC ${altBusesText || x.busMeta.routeNos.join(" → ")}`}
-              </span>
+              <>
+                <span className={`route-badge ${x.busMeta.isMetroCombo ? "metro" : "active"}`}>
+                  {x.busMeta.isMetroCombo
+                    ? "Metro + Bus"
+                    : `BMTC ${altBusesText || x.busMeta.routeNos.join(" → ")}`}
+                </span>
+                {x.busMeta.isMetroCombo && x.busMeta.metroActiveNow === false && (
+                  <span
+                    className="route-badge"
+                    style={{ background: "rgba(239, 68, 68, 0.2)", color: "#fca5a5", border: "1px solid rgba(239, 68, 68, 0.48)" }}
+                  >
+                    Metro closed
+                  </span>
+                )}
+                {((x.busMeta.isMetroCombo &&
+                  (x.busMeta.accessBusActiveNow === false || x.busMeta.egressBusActiveNow === false)) ||
+                  (!x.busMeta.isMetroCombo && x.busMeta.activeNow === false)) && (
+                  <span
+                    className="route-badge"
+                    style={{ background: "rgba(245, 158, 11, 0.2)", color: "#fcd34d", border: "1px solid rgba(245, 158, 11, 0.48)" }}
+                  >
+                    Bus closed
+                  </span>
+                )}
+              </>
             ) : x.isNoClosingFallback ? (
               <span className="route-badge custom">{x.fallbackLabel}</span>
             ) : x.id === "custom_path" ? (
@@ -4490,6 +4797,24 @@ export default function Explorer({ user, login }) {
       </div>
 
       <div className="floating-popup-body">
+        {r?.busMeta?.lateNightWarning && (
+          <div
+            role="alert"
+            style={{
+              margin: "0 0 10px",
+              padding: "9px 11px",
+              borderRadius: 10,
+              fontSize: 12,
+              lineHeight: 1.4,
+              fontWeight: 600,
+              background: "rgba(239, 68, 68, 0.16)",
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              color: "#fecaca",
+            }}
+          >
+            ⚠ {r.busMeta.lateNightWarning}
+          </div>
+        )}
         <div className="insights-pill-strip" role="group" aria-label="Route analysis tools">
           <button
             type="button"
@@ -4775,6 +5100,46 @@ export default function Explorer({ user, login }) {
               <span className="reopen-cta">View details</span>
             </button>
           )}
+        </aside>
+      )}
+
+      {isMobile && !navActive && routes.length > 0 && (
+        <aside className="mobile-left-route-rail" aria-label="Choose route">
+          {routes.map((x, i) => {
+            const sc =
+              x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
+            const band = sc >= 70 ? "high" : sc >= 50 ? "mid" : "low";
+            const isClosed = Boolean(
+              x.busMeta?.lateNightWarning ||
+                x.busMeta?.metroActiveNow === false ||
+                x.busMeta?.activeNow === false,
+            );
+            return (
+              <button
+                key={x.id}
+                type="button"
+                className="mobile-rail-chip"
+                aria-pressed={selected === x.id}
+                data-band={band}
+                title={`Route ${String.fromCharCode(65 + i)} · ${Math.ceil(x.time / 60)} min${isClosed ? " (closed)" : ""}`}
+                onClick={() => {
+                  stopNavigation();
+                  setSegment(null);
+                  select(x.id);
+                  setMobileSheet("routes");
+                  setMobileSnap("half");
+                  pick("");
+                }}
+              >
+                <span className="m-rail-letter">{String.fromCharCode(65 + i)}</span>
+                <span className="m-rail-min">{Math.ceil(x.time / 60)}m</span>
+                <span className="m-rail-score" data-band={band}>
+                  {x.scoringPending && !x.places.length ? "…" : sc}
+                </span>
+                {isClosed && <span className="m-rail-closed" title="Service closed at this time">!</span>}
+              </button>
+            );
+          })}
         </aside>
       )}
 
@@ -5309,10 +5674,19 @@ export default function Explorer({ user, login }) {
                       const sc =
                         x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
                       const band = sc >= 70 ? "high" : sc >= 50 ? "mid" : "low";
+                      const closedLabel = x.busMeta?.isMetroCombo
+                        ? x.busMeta.metroActiveNow === false
+                          ? " · Metro closed"
+                          : x.busMeta.accessBusActiveNow === false || x.busMeta.egressBusActiveNow === false
+                            ? " · Bus closed"
+                            : ""
+                        : x.busMeta?.activeNow === false
+                          ? " · Bus closed"
+                          : "";
                       const tag = x.busMeta?.isMetroCombo
-                        ? "Metro+Bus"
+                        ? `Metro+Bus${closedLabel}`
                         : x.busMeta
-                          ? `BMTC ${x.busMeta.routeNos[0] || ""}`
+                          ? `BMTC ${x.busMeta.routeNos[0] || ""}${closedLabel}`
                           : x.id === "custom_path"
                             ? "Preferred"
                             : x.time === Math.min(...routes.map((y) => y.time))
@@ -5407,20 +5781,8 @@ export default function Explorer({ user, login }) {
             {r && renderRouteCard(r, selectedRouteIdx)}
             {r && (
               <>
-                <div className="mobile-route-tools-row">
-                  <button
-                    type="button"
-                    className="journey-chip-btn"
-                    aria-pressed={pickingVia}
-                    onClick={() => {
-                      community.pick(false);
-                      setMapPickMode(null);
-                      setPickingVia((v) => !v);
-                    }}
-                  >
-                    <GitBranch size={12} /> {pickingVia ? "Cancel road pick" : "Prefer road"}
-                  </button>
-                  {customVias.length > 0 && (
+                {customVias.length > 0 && (
+                  <div className="mobile-route-tools-row">
                     <button
                       type="button"
                       className="journey-chip-btn danger"
@@ -5436,42 +5798,8 @@ export default function Explorer({ user, login }) {
                     >
                       Clear via ({customVias.length})
                     </button>
-                  )}
-                </div>
-                <div className="insights-pill-strip" role="group" aria-label="Route analysis tools">
-                  <button
-                    type="button"
-                    className="insights-mini-btn"
-                    onClick={() => setInsightsTab("score")}
-                  >
-                    <ShieldCheck size={14} />
-                    <span>Score · {r.score ?? "Partial"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="insights-mini-btn"
-                    onClick={() => setInsightsTab("compare")}
-                  >
-                    <GitCompareArrows size={14} />
-                    <span>Compare ({routes.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="insights-mini-btn cctv"
-                    onClick={() => setInsightsTab("cctv")}
-                  >
-                    <Camera size={14} />
-                    <span>CCTV</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="insights-mini-btn"
-                    onClick={() => openDiscovery({ routeId: r.id })}
-                  >
-                    <MapPin size={14} />
-                    <span>Places ↗</span>
-                  </button>
-                </div>
+                  </div>
+                )}
                 <div className="sidebar-inspector-tabs" role="tablist" aria-label="Route workspace sections">
                   <button
                     type="button"
@@ -5491,7 +5819,26 @@ export default function Explorer({ user, login }) {
                   </button>
                 </div>
                 {sidebarTab === "summary" ? (
-                  <Overview
+                  <>
+                    {r?.busMeta?.lateNightWarning && (
+                      <div
+                        role="alert"
+                        style={{
+                          margin: "0 0 10px",
+                          padding: "9px 11px",
+                          borderRadius: 10,
+                          fontSize: 12,
+                          lineHeight: 1.4,
+                          fontWeight: 600,
+                          background: "rgba(239, 68, 68, 0.16)",
+                          border: "1px solid rgba(239, 68, 68, 0.45)",
+                          color: "#fecaca",
+                        }}
+                      >
+                        ⚠ {r.busMeta.lateNightWarning}
+                      </div>
+                    )}
+                    <Overview
                     r={r}
                     reports={community.reports}
                     sections={sections}
@@ -5501,6 +5848,7 @@ export default function Explorer({ user, login }) {
                       setMobileSnap("peek");
                     }}
                   />
+                  </>
                 ) : (
                   <div className="sidebar-places-pane">
                     <PlaceList
@@ -6091,10 +6439,17 @@ export default function Explorer({ user, login }) {
         onClose={() => setVehicleVerifyOpen(false)}
         journeyId={safetySessionId || `trip-${Date.now()}`}
         userId={user?.id || ""}
+        displayName={user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Wayora Commuter"}
         coords={activeNavSample?.coords || position?.coords || from.coords || null}
         onConfirmed={(saved) => {
           setVerifiedVehicle(saved);
           setVaultQueueCount(getOfflineQueueCount());
+        }}
+        onOpenCoRide={(plateText) => {
+          if (plateText) {
+            setVerifiedVehicle((prev) => ({ ...(prev || {}), confirmed_registration: plateText }));
+          }
+          setCoRideOpen(true);
         }}
       />
       <AcousticIntelligencePanel

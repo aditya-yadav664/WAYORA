@@ -485,14 +485,24 @@ async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, si
       busPlan: null,
     };
   }
-  const [busPlan] = await planBmtcBusRoutes({
+  let [busPlan] = await planBmtcBusRoutes({
     from: startPt,
     to: endPt,
     passMillis,
-    maxWalkM: isEgress ? 800 : 1000,
+    maxWalkM: isEgress ? 850 : 1050,
     limit: 1,
     signal,
   }).catch(() => []);
+  if (!busPlan) {
+    [busPlan] = await planBmtcBusRoutes({
+      from: startPt,
+      to: endPt,
+      passMillis,
+      maxWalkM: 1450,
+      limit: 1,
+      signal,
+    }).catch(() => []);
+  }
   if (busPlan) {
     const built = await buildBusCandidate(busPlan, startPt, endPt, signal).catch(() => null);
     if (built?.transitSegments?.length) {
@@ -506,7 +516,7 @@ async function resolveAccessOrEgress(startPt, endPt, directDistM, passMillis, si
       };
     }
   }
-  if (directDistM <= (isEgress ? 1850 : 2400)) {
+  if (directDistM <= 3500) {
     const leg = await safeSegmentLeg(startPt, endPt, "walk", signal);
     return {
       kind: "walk",
@@ -560,22 +570,46 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
   const accessRoutesList = (access.busPlan?.altRouteNos?.length ? access.busPlan.altRouteNos : access.busPlan?.routeNos || []).slice(0, 3);
   const egressRoutesList = (egress.busPlan?.altRouteNos?.length ? egress.busPlan.altRouteNos : egress.busPlan?.routeNos || []).slice(0, 3);
 
-  let lateNightWarning = null;
-  if (access.busPlan && access.busPlan.activeNow === false) {
-    lateNightWarning = `Feeder BMTC service at ${access.busPlan.boardStop.name} has closed for the night (next ${access.busPlan.departureIst}).`;
-  } else if (schedAtStationA && !schedAtStationA.activeAtPass) {
-    lateNightWarning = `By the time you reach ${corridor.stationA.name} Metro, trains have ended (last train ${schedAtStationA.todayLast} IST).`;
-  } else if (egress.busPlan && egress.busPlan.activeNow === false) {
-    lateNightWarning = `By arrival at ${corridor.stationB.name} Metro, last-mile buses to destination have closed for the night.`;
-  }
+  const metroActiveNow = schedAtStationA ? Boolean(schedAtStationA.activeAtPass) : true;
+  const accessBusActiveNow = access.busPlan ? access.busPlan.activeNow !== false : null;
+  const egressBusActiveNow = egress.busPlan ? egress.busPlan.activeNow !== false : null;
 
+  const closedParts = [];
+  if (!metroActiveNow) {
+    closedParts.push(
+      `Namma Metro is CLOSED at this time at ${corridor.stationA.name} (runs ${schedAtStationA.todayWindow} IST, first train ${schedAtStationA.todayFirst})`,
+    );
+  }
+  if (accessBusActiveNow === false) {
+    closedParts.push(
+      `Feeder BMTC service at ${access.busPlan.boardStop.name} is CLOSED (next ${access.busPlan.departureIst})`,
+    );
+  }
+  if (egressBusActiveNow === false) {
+    closedParts.push(
+      `Last-mile BMTC buses from ${corridor.stationB.name} Metro are CLOSED for the night`,
+    );
+  }
+  const lateNightWarning = closedParts.length ? closedParts.join(" · ") + "." : null;
+
+  const metroLegs =
+    Array.isArray(corridor.path.segments) && corridor.path.segments.length
+      ? corridor.path.segments.map((seg) => ({
+          kind: "metro",
+          line: seg.line,
+          color: seg.color || corridor.path.lineColor || "#c084fc",
+          coordinates: seg.coords,
+        }))
+      : [
+          {
+            kind: "metro",
+            color: corridor.path.lineColor || "#c084fc",
+            coordinates: corridor.path.coords,
+          },
+        ];
   const transitSegments = [
     ...access.segments,
-    {
-      kind: "metro",
-      color: corridor.path.lineColor,
-      coordinates: corridor.path.coords,
-    },
+    ...metroLegs,
     ...egress.segments,
   ];
   const { line, km, distance } = stitchSegments(transitSegments);
@@ -725,6 +759,12 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
         totalWalkM,
         estTotalMin: totalMin,
         activeNow: !lateNightWarning,
+        metroActiveNow,
+        accessBusActiveNow,
+        egressBusActiveNow,
+        metroWindow: schedAtStationA?.todayWindow || null,
+        metroFirst: schedAtStationA?.todayFirst || null,
+        metroLast: schedAtStationA?.todayLast || null,
         lateNightWarning,
       },
     },
@@ -732,12 +772,12 @@ async function buildSingleMetroCorridor(corridor, from, to, passMillis, signal) 
 }
 
 async function planMetroTransitCandidates(from, to, passMillis, signal, maxResults = 3) {
-  if (distM(from, to) < 1800) return [];
+  if (distM(from, to) < 900) return [];
   const corridors = await findMetroCorridors(from, to, passMillis, 12);
   if (!corridors.length) return [];
   const built = (
     await Promise.all(
-      corridors.slice(0, 9).map((c) =>
+      corridors.slice(0, 10).map((c) =>
         buildSingleMetroCorridor(c, from, to, passMillis, signal).catch(() => null),
       ),
     )
@@ -1051,9 +1091,83 @@ export function hasViaUturn(coords, viaPoint) {
   const n2 = Math.hypot(v2[0], v2[1]);
   if (n1 > 0 && n2 > 0) {
     const cosA = (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2);
-    if (cosA <= -0.88) return true; // >= ~152 deg U-turn
+    if (cosA <= -0.78) return true; // >= ~141 deg U-turn / sharp reversal
   }
   return false;
+}
+
+/**
+ * Checks if a route visits `viaPoint` and then backtracks away from `to`
+ * (e.g. looping back toward the previous arterial when `to` is just ahead).
+ */
+function hasPostViaBacktrack(coords, viaPoint, to) {
+  if (!Array.isArray(coords) || coords.length < 4 || !viaPoint || !to) return false;
+  let bestIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const d = distM(coords[i], viaPoint);
+    if (d < bestD) {
+      bestD = d;
+      bestIdx = i;
+    }
+  }
+  const directRem = distM(coords[bestIdx], to);
+  if (directRem < 40) return false;
+  // Walk forward from via and check if the route jumps sharply farther from `to`
+  let maxAway = directRem;
+  let walked = 0;
+  for (let i = bestIdx + 1; i < coords.length; i++) {
+    walked += distM(coords[i - 1], coords[i]);
+    const dTo = distM(coords[i], to);
+    if (dTo > maxAway) maxAway = dTo;
+    if (walked > Math.max(900, directRem * 2.5)) break;
+  }
+  const awayJump = maxAway - directRem;
+  // When destination is close ahead (<700m), moving >120m further away is a bad detour
+  if (directRem < 700 && awayJump > Math.max(120, directRem * 0.45)) return true;
+  if (awayJump > Math.max(320, directRem * 0.6)) return true;
+  return false;
+}
+
+function minDistToPoint(coords, pt) {
+  if (!Array.isArray(coords) || !coords.length || !pt) return Infinity;
+  let best = Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const d = distM(coords[i], pt);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function sortViasAlongCorridor(from, vias, to) {
+  if (!Array.isArray(vias) || vias.length <= 1) return vias || [];
+  const cx = to[0] - from[0];
+  const cy = to[1] - from[1];
+  const len2 = cx * cx + cy * cy || 1;
+  return [...vias].sort((a, b) => {
+    const ta = ((a[0] - from[0]) * cx + (a[1] - from[1]) * cy) / len2;
+    const tb = ((b[0] - from[0]) * cx + (b[1] - from[1]) * cy) / len2;
+    return ta - tb;
+  });
+}
+
+function mergeTwoLegRoutes(leg1, leg2, id = "custom_path") {
+  if (!leg1?.line?.coordinates?.length || !leg2?.line?.coordinates?.length) return null;
+  const c1 = leg1.line.coordinates;
+  const c2 = leg2.line.coordinates;
+  const coords = [...c1, ...(distM(c1[c1.length - 1], c2[0]) < 8 ? c2.slice(1) : c2)];
+  const mergedLine = { type: "LineString", coordinates: coords };
+  const totalKm = (leg1.km || 0) + (leg2.km || 0);
+  return {
+    ...leg1,
+    id,
+    line: mergedLine,
+    sourceGeometry: mergedLine,
+    km: totalKm,
+    distance: Math.round((leg1.distance || 0) + (leg2.distance || 0)),
+    time: (leg1.time || 0) + (leg2.time || 0),
+    steps: [...(leg1.steps || []), ...(leg2.steps || [])],
+  };
 }
 
 /**
@@ -1104,81 +1218,99 @@ export function routeHasUturn(route, viaPoint = null) {
 
 export async function customCandidate(from, viaPoints, to, mode, signal) {
   const geoMode = mode === "bus" ? "drive" : mode;
-  const lastVia = viaPoints[viaPoints.length - 1];
-  const prefix = viaPoints.slice(0, -1);
+  const orderedVias = sortViasAlongCorridor(from, viaPoints, to);
+  const lastVia = orderedVias[orderedVias.length - 1];
+  const prefix = orderedVias.slice(0, -1);
 
-  const [directBalanced, directLess] = await Promise.all([
-    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "balanced", signal),
-    fetchCandidateRoute([from, ...viaPoints, to], "custom_path", geoMode, "less_maneuvers", signal).catch(
+  const [directBalanced, directLess, directShort, splitLeg1, splitLeg2] = await Promise.all([
+    fetchCandidateRoute([from, ...orderedVias, to], "custom_path", geoMode, "balanced", signal),
+    fetchCandidateRoute([from, ...orderedVias, to], "custom_path", geoMode, "less_maneuvers", signal).catch(
       () => null,
     ),
+    fetchCandidateRoute([from, ...orderedVias, to], "custom_path", geoMode, "short", signal).catch(
+      () => null,
+    ),
+    lastVia
+      ? fetchCandidateRoute([from, ...prefix, lastVia], "custom_path_l1", geoMode, "short", signal).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+    lastVia
+      ? fetchCandidateRoute([lastVia, to], "custom_path_l2", geoMode, "short", signal).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  // Honor user's preferred road: if less_maneuvers avoids a U-turn that balanced made, pick it immediately
-  if (lastVia && directLess && !routeHasUturn(directLess, lastVia)) {
-    if (routeHasUturn(directBalanced, lastVia)) return directLess;
-  }
-  if (!lastVia || !routeHasUturn(directBalanced, lastVia)) {
-    return directBalanced;
-  }
+  const splitMerged = mergeTwoLegRoutes(splitLeg1, splitLeg2, "custom_path");
 
-  // Unit vector from origin -> chosen via (to continue *along* the preferred road)
-  const prevOrigin = prefix.length ? prefix[prefix.length - 1] : from;
-  const fx = lastVia[0] - prevOrigin[0];
-  const fy = lastVia[1] - prevOrigin[1];
-  const flen = Math.hypot(fx, fy) || 1;
-  const fux = fx / flen;
-  const fuy = fy / flen;
+  const scoreCand = (cand, targetVias = orderedVias) => {
+    if (!cand?.line?.coordinates?.length) return Infinity;
+    const coords = cand.line.coordinates;
+    const hasUturn = Boolean(lastVia && routeHasUturn(cand, lastVia));
+    const hasBacktrack = Boolean(lastVia && hasPostViaBacktrack(coords, lastVia, to));
+    let maxViaGap = 0;
+    for (const v of targetVias) {
+      const gap = minDistToPoint(coords, v);
+      if (gap > maxViaGap) maxViaGap = gap;
+    }
+    let penalty = cand.distance || 0;
+    if (hasUturn) penalty += 15000;
+    if (hasBacktrack) penalty += 12000;
+    if (maxViaGap > 120) penalty += (maxViaGap - 120) * 18;
+    return penalty;
+  };
 
-  // Perpendicular unit vector across divided dual-carriageway roads
-  const px = -fuy;
-  const py = fux;
+  const baseCandidates = [directBalanced, directLess, directShort, splitMerged].filter(Boolean);
+  baseCandidates.sort((a, b) => scoreCand(a) - scoreCand(b));
+  const bestBase = baseCandidates[0];
 
-  // Direction toward destination
+  const baseClean =
+    bestBase &&
+    (!lastVia ||
+      (!routeHasUturn(bestBase, lastVia) &&
+        !hasPostViaBacktrack(bestBase.line?.coordinates, lastVia, to)));
+  if (baseClean) return bestBase;
+
+  // Direction toward destination (clamped so we never overshoot past `to`)
+  const distToDestM = lastVia ? distM(lastVia, to) : 0;
   const dx = to[0] - lastVia[0];
   const dy = to[1] - lastVia[1];
   const dlen = Math.hypot(dx, dy) || 1;
   const dux = dx / dlen;
   const duy = dy / dlen;
 
+  // Perpendicular unit vector across divided dual-carriageway roads
+  const px = -duy;
+  const py = dux;
+
   // 1) Opposite carriageway snaps (±22m, ±45m)
-  // 2) Forward continuation anchors (+250m, +500m) along the chosen street so router continues forward instead of U-turning back
+  // 2) Safe forward anchors clamped to <= 45% of remaining distance toward destination
   const probeConfigs = [
-    { v: viaPoints, type: "short" },
-    { v: [...prefix, [lastVia[0] + px * 0.00022, lastVia[1] + py * 0.00022]], type: "less_maneuvers" },
-    { v: [...prefix, [lastVia[0] - px * 0.00022, lastVia[1] - py * 0.00022]], type: "less_maneuvers" },
+    { v: [...prefix, [lastVia[0] + px * 0.00022, lastVia[1] + py * 0.00022]], type: "short" },
+    { v: [...prefix, [lastVia[0] - px * 0.00022, lastVia[1] - py * 0.00022]], type: "short" },
     { v: [...prefix, [lastVia[0] + px * 0.00045, lastVia[1] + py * 0.00045]], type: "balanced" },
     { v: [...prefix, [lastVia[0] - px * 0.00045, lastVia[1] - py * 0.00045]], type: "balanced" },
-    {
-      v: [...prefix, lastVia, [lastVia[0] + fux * 0.0024, lastVia[1] + fuy * 0.0024]],
-      type: "less_maneuvers",
-    },
-    {
-      v: [...prefix, lastVia, [lastVia[0] + fux * 0.0045, lastVia[1] + fuy * 0.0045]],
-      type: "balanced",
-    },
-    {
-      v: [...prefix, [lastVia[0] + dux * 0.0012, lastVia[1] + duy * 0.0012]],
-      type: "less_maneuvers",
-    },
   ];
+  if (distToDestM > 350) {
+    const stepDeg1 = Math.min(0.0012, (distToDestM * 0.3) / 111195);
+    const stepDeg2 = Math.min(0.0022, (distToDestM * 0.45) / 111195);
+    probeConfigs.push(
+      { v: [...prefix, lastVia, [lastVia[0] + dux * stepDeg1, lastVia[1] + duy * stepDeg1]], type: "short" },
+      { v: [...prefix, [lastVia[0] + dux * stepDeg2, lastVia[1] + duy * stepDeg2]], type: "less_maneuvers" },
+    );
+  }
 
   const probes = await Promise.allSettled(
     probeConfigs.map((cfg) =>
-      fetchCandidateRoute([from, ...cfg.v, to], "custom_path", geoMode, cfg.type, signal).then(
-        (cand) => ({ cand, anchor: cfg.v[viaPoints.length - 1] || lastVia }),
-      ),
+      fetchCandidateRoute([from, ...cfg.v, to], "custom_path", geoMode, cfg.type, signal),
     ),
   );
 
-  const clean = probes
-    .filter((p) => p.status === "fulfilled")
-    .map((p) => p.value)
-    .filter(({ cand, anchor }) => !routeHasUturn(cand, anchor))
-    .map(({ cand }) => cand)
-    .sort((a, b) => a.distance - b.distance);
-
-  return clean[0] || directLess || directBalanced;
+  const all = [
+    ...baseCandidates,
+    ...probes.filter((p) => p.status === "fulfilled").map((p) => p.value),
+  ].filter(Boolean);
+  all.sort((a, b) => scoreCand(a, orderedVias) - scoreCand(b, orderedVias));
+  return all[0] || directBalanced;
 }
 
 /**

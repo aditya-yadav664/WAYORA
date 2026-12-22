@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { WavyDropMascot } from "../components/WavyDropMascot";
+import { emitWavyState, inferWavyStateFromTool } from "../lib/wavyStateBus";
 import {
   GeminiLiveSession,
   prefetchGeminiLiveToken,
@@ -62,27 +63,17 @@ export function GeminiVoiceAssistant({
   isMobile = false,
   bottomOffset,
   obscured = false,
+  hideFab = false,
+  subtitleTag = "Street AI",
+  starterPrompts = null,
   onOpenChange,
   wakeEnabled = true,
 }) {
-  const [open, setOpen] = useState(() => {
-    if (typeof sessionStorage === "undefined") return false;
-    try {
-      return sessionStorage.getItem("wayora_wavy_open") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [kbOpen, setKbOpen] = useState(false);
 
   useEffect(() => {
-    try {
-      if (open) sessionStorage.setItem("wayora_wavy_open", "1");
-      else sessionStorage.removeItem("wayora_wavy_open");
-    } catch {
-      /* ignore */
-    }
     onOpenChange?.(open);
     if (!open) {
       setExpanded(false);
@@ -109,6 +100,17 @@ export function GeminiVoiceAssistant({
 
   const touchStartYRef = useRef(null);
   const [state, setState] = useState("idle"); // idle | connecting | listening | muted | thinking | speaking | ready
+  const [toolAnimState, setToolAnimState] = useState(null);
+  const toolAnimTimerRef = useRef(null);
+
+  useEffect(() => {
+    const effective = toolAnimState || (state === "connecting" ? "searching" : state);
+    emitWavyState(effective);
+  }, [state, toolAnimState]);
+
+  useEffect(() => () => {
+    if (toolAnimTimerRef.current) clearTimeout(toolAnimTimerRef.current);
+  }, []);
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -118,8 +120,6 @@ export function GeminiVoiceAssistant({
   const sessionRef = useRef(null);
   const latestRef = useRef({ getContext, onToolCall });
   const feedEndRef = useRef(null);
-  const fallbackInFlightRef = useRef(false);
-  const lastUserPromptRef = useRef("");
 
   latestRef.current = { getContext, onToolCall };
 
@@ -214,38 +214,20 @@ export function GeminiVoiceAssistant({
 
     const commonCallbacks = {
       getContext: () => latestRef.current.getContext?.(),
-      onToolCall: (name, args) => latestRef.current.onToolCall?.(name, args),
-      onState: (nextState) => {
-        if (nextState === "idle" && !fallbackInFlightRef.current) {
-          sessionRef.current = null;
-        }
-        setState(nextState);
+      onToolCall: (name, args) => {
+        const inferred = inferWavyStateFromTool(name);
+        setToolAnimState(inferred);
+        if (toolAnimTimerRef.current) clearTimeout(toolAnimTimerRef.current);
+        toolAnimTimerRef.current = setTimeout(() => {
+          setToolAnimState(null);
+          toolAnimTimerRef.current = null;
+        }, 2800);
+        return latestRef.current.onToolCall?.(name, args);
       },
+      onState: (nextState) => setState(nextState),
       onTranscript: appendTranscript,
       onMicLevel: (lvl) => setMicLevel((prev) => prev * 0.45 + lvl * 0.55),
       onError: (msg) => setError(msg),
-    };
-
-    const switchToFallbackSession = async (pendingText = "") => {
-      if (fallbackInFlightRef.current) return false;
-      fallbackInFlightRef.current = true;
-      try {
-        sessionRef.current?.stop();
-        const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
-        sessionRef.current = fallbackSess;
-        setError("");
-        await fallbackSess.connect({ enableMic: true });
-        if (pendingText) {
-          await fallbackSess.sendText(pendingText);
-        }
-        return true;
-      } catch (err) {
-        setError(err?.message || "Could not start Wavy voice recognition.");
-        setState("idle");
-        return false;
-      } finally {
-        fallbackInFlightRef.current = false;
-      }
     };
 
     try {
@@ -256,27 +238,19 @@ export function GeminiVoiceAssistant({
       const token = await requestGeminiLiveToken();
       const credentials = [envKey, token].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
       for (const cred of credentials) {
-        const liveSess = new GeminiLiveSession({
-          apiKey: cred,
-          ...commonCallbacks,
-          onUnexpectedClose: () => {
-            // Seamlessly fall back to Flash Lite turn session on Live WebSocket internal/1011 drops
-            const retryText =
-              state === "thinking" && lastUserPromptRef.current ? lastUserPromptRef.current : "";
-            lastUserPromptRef.current = "";
-            void switchToFallbackSession(retryText);
-          },
-        });
+        const liveSess = new GeminiLiveSession({ apiKey: cred, ...commonCallbacks });
         sessionRef.current = liveSess;
         try {
           await liveSess.connect({ enableMic: true });
           return true;
         } catch {
           liveSess.stop();
-          sessionRef.current = null;
         }
       }
-      return await switchToFallbackSession();
+      const fallbackSess = new GeminiFlashLiteSession(commonCallbacks);
+      sessionRef.current = fallbackSess;
+      await fallbackSess.connect({ enableMic: true });
+      return true;
     } catch (err) {
       setError(err?.message || "Could not start Wavy voice recognition.");
       setState("idle");
@@ -287,9 +261,22 @@ export function GeminiVoiceAssistant({
   }
 
   useEffect(() => {
-    const openAssistant = () => {
+    const openAssistant = (ev) => {
+      const customPrompt = String(ev?.detail?.prompt || "").trim();
+      const autoSend = Boolean(ev?.detail?.autoSend);
       setOpen(true);
-      if (state === "idle") void startLiveSession();
+      if (customPrompt && !autoSend) {
+        setTextDraft(customPrompt);
+      }
+      if (state === "idle") {
+        void startLiveSession().then((ok) => {
+          if (ok && customPrompt && autoSend) {
+            setTimeout(() => sessionRef.current?.sendText(customPrompt), 420);
+          }
+        });
+      } else if (customPrompt && autoSend && sessionRef.current) {
+        sessionRef.current.sendText(customPrompt);
+      }
     };
     const onWarningPrompt = (ev) => {
       const promptText = String(ev?.detail?.prompt || "").trim();
@@ -442,36 +429,15 @@ export function GeminiVoiceAssistant({
     sessionRef.current.setMuted(next);
   }
 
-  function isSessionAlive(sess) {
-    if (!sess || sess.closed) return false;
-    if (typeof WebSocket !== "undefined" && "ws" in sess) {
-      return Boolean(sess.ws && sess.ws.readyState === WebSocket.OPEN && sess.setupDone);
-    }
-    return Boolean(sess.active);
-  }
-
-  async function sendQuickPrompt(txt) {
-    if (!txt) return;
-    lastUserPromptRef.current = txt;
-    setError("");
-    const current = sessionRef.current;
-    if (!isSessionAlive(current)) {
-      const ok = await startLiveSession();
-      if (ok && sessionRef.current) {
-        const sent = await sessionRef.current.sendText(txt);
-        if (sent === false) {
-          sessionRef.current?.stop();
-          sessionRef.current = null;
-        }
-      }
-      return;
-    }
-    const sent = await current.sendText(txt);
-    if (sent === false) {
-      const ok = await startLiveSession();
-      if (ok && sessionRef.current) {
-        await sessionRef.current.sendText(txt);
-      }
+  function sendQuickPrompt(promptText) {
+    const clean = String(promptText || "").trim();
+    if (!clean) return;
+    if (!sessionRef.current) {
+      startLiveSession().then((ok) => {
+        if (ok) setTimeout(() => sessionRef.current?.sendText(clean), 360);
+      });
+    } else {
+      sessionRef.current.sendText(clean);
     }
   }
 
@@ -484,26 +450,70 @@ export function GeminiVoiceAssistant({
   }
 
   const isLive = state !== "idle";
+  const mascotState = toolAnimState || (state === "connecting" ? "searching" : state === "ready" ? "safe" : state);
   const statusLabel =
-    state === "connecting"
-      ? "Waking Wavy…"
-      : state === "hearing"
-        ? "Hearing you…"
-        : state === "listening"
-          ? "Wavy listening…"
-          : state === "speaking"
-            ? "Wavy speaking…"
-            : state === "thinking"
-              ? "Thinking…"
-              : state === "muted"
-                ? "Mic muted · Wavy"
-                : state === "ready"
-                  ? "Wavy ready"
-                  : "Wavy";
+    toolAnimState === "routing"
+      ? "Mapping route…"
+      : toolAnimState === "analyzing"
+        ? "Scanning safety…"
+        : toolAnimState === "comparing"
+          ? "Comparing A / B…"
+          : toolAnimState === "weather"
+            ? "Checking weather…"
+            : toolAnimState === "transit"
+              ? "Checking transit…"
+              : toolAnimState === "community"
+                ? "Checking reports…"
+                : toolAnimState === "hazard"
+                  ? "Checking alerts…"
+                  : state === "connecting"
+                    ? "Waking Wavy…"
+                    : state === "hearing"
+                      ? "Hearing you…"
+                      : state === "listening"
+                        ? "Listening"
+                        : state === "speaking"
+                          ? "Speaking"
+                          : state === "thinking"
+                            ? "Thinking…"
+                            : state === "muted"
+                              ? "Mic muted"
+                              : state === "ready"
+                                ? "Wavy ready"
+                                : "Ask Wavy";
+
+  const stageCaption =
+    toolAnimState === "routing"
+      ? "Tracing safest paths and comparing street corridors…"
+      : toolAnimState === "analyzing"
+        ? "Reviewing CCTV, lighting & open shops along your route…"
+        : toolAnimState === "comparing"
+          ? "Weighing travel time, crowd density & route safety…"
+          : toolAnimState === "weather"
+            ? "Checking rain, temperature & low-lying waterlogging…"
+            : toolAnimState === "transit"
+              ? "Looking up live Namma Metro & BMTC connections…"
+              : toolAnimState === "community"
+                ? "Scanning recent local street & safety reports…"
+                : toolAnimState === "hazard"
+                  ? "Checking active roadblocks & hazard warnings…"
+                  : state === "connecting"
+                    ? "Scanning nearby streets & activating live voice…"
+                    : state === "listening" || state === "hearing"
+                      ? "Speak naturally in English, Hindi, or any language"
+                      : state === "thinking"
+                        ? "Checking live crowd pulses, lighting & corridors…"
+                        : state === "speaking"
+                          ? "Answering live — tap Interrupt anytime"
+                          : state === "ready"
+                            ? "Connected! Ask about routes, shops, or safety"
+                            : "Tap below or say anything about streets, shops & safety";
+
+  if (!open && hideFab) return null;
 
   return (
     <div
-      className={`gva-root ${navActive ? "in-nav" : ""} ${isMobile ? "is-mobile" : ""} ${open ? "is-open" : ""} ${expanded ? "is-expanded" : ""} ${kbOpen ? "is-kb-open" : ""} ${obscured && !open ? "is-obscured" : ""}`}
+      className={`gva-root state-${mascotState} ${navActive ? "in-nav" : ""} ${isMobile ? "is-mobile" : ""} ${open ? "is-open" : ""} ${expanded ? "is-expanded" : ""} ${kbOpen ? "is-kb-open" : ""} ${obscured && !open ? "is-obscured" : ""}`}
       style={
         isMobile && !open && typeof bottomOffset === "number"
           ? { bottom: `${bottomOffset}px` }
@@ -521,12 +531,12 @@ export function GeminiVoiceAssistant({
           title="Talk to Wavy — WAYORA's hands-free street companion"
         >
           <span className="gva-fab-mascot" aria-hidden="true">
-            <WavyDropMascot size={24} state={state} withHalo />
+            <WavyDropMascot size={24} state={mascotState} withHalo />
           </span>
           <span>{isLive ? statusLabel : "Ask Wavy"}</span>
         </button>
       ) : (
-        <section className="gva-panel" aria-label="Wavy Voice Assistant">
+        <section className={`gva-panel state-${mascotState}`} aria-label="Wavy Voice Assistant">
           {isMobile && (
             <div
               className="gva-swipe-handle"
@@ -554,11 +564,13 @@ export function GeminiVoiceAssistant({
           <div className="gva-head">
             <div className="gva-title">
               <div className="gva-head-mascot" aria-hidden="true">
-                <WavyDropMascot size={30} state={state} withHalo />
+                <WavyDropMascot size={28} state={mascotState} withHalo />
               </div>
               <div>
-                <strong>Wavy · Street AI</strong>
-                <small>{statusLabel} · {gpsReady ? "GPS ready" : "GPS standby"}</small>
+                <strong>Wavy · {subtitleTag}</strong>
+                <small>
+                  <span className={`gva-dot ${state}`} /> {statusLabel} · {gpsReady ? "GPS active" : "GPS standby"}
+                </small>
               </div>
             </div>
             <div className="gva-head-btns">
@@ -575,6 +587,7 @@ export function GeminiVoiceAssistant({
               {onRequestGps && (
                 <button
                   type="button"
+                  className={gpsReady ? "is-gps-ok" : ""}
                   title={gpsReady ? "Refresh live GPS" : "Grant / lock live GPS"}
                   onClick={() => Promise.resolve(onRequestGps({ forceRefresh: true })).catch(() => {})}
                   aria-label="Lock live GPS"
@@ -588,153 +601,172 @@ export function GeminiVoiceAssistant({
             </div>
           </div>
 
-          <>
-              <div className="gva-feed">
-                {messages.length === 0 ? (
-                  <div className="gva-empty-wrap">
-                    <div className="gva-empty">
-                      <div className="gva-empty-mascot">
-                        <WavyDropMascot
-                          size={58}
-                          state={state}
-                          fullBody
-                          withHalo
-                          interactive
-                          onTap={() => {
-                            if (!isLive) startLiveSession();
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <strong>Hi, I&apos;m Wavy!</strong>
-                        <p>
-                          Tap me or ask in English, Hindi, or any language — safe corridors, open shops,
-                          hazards ahead, Guardian SOS, or live traffic.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="gva-quick-chips" aria-label="Quick Wavy prompts">
-                      {[
-                        ["Safest lit route", "Which route ahead has the best lighting and open shops right now?"],
-                        ["Open medical", "Take me to the nearest open medical store or clinic."],
-                        ["Hazards ahead", "Are there any waterlogging, potholes, or road hazards along my route?"],
-                        ["Guardian SOS", "Start Guardian SOS live check and alert status."],
-                      ].map(([label, promptText]) => (
-                        <button
-                          key={label}
-                          type="button"
-                          className="gva-quick-chip"
-                          onClick={() => sendQuickPrompt(promptText)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+          <div className="gva-feed">
+            {messages.length === 0 ? (
+              <div className="gva-empty-wrap">
+                <div className={`gva-hero-stage is-${mascotState}`}>
+                  <div className="gva-stage-orbit" aria-hidden="true" />
+                  <div className="gva-stage-floor" aria-hidden="true" />
+                  <div className="gva-hero-mascot" aria-hidden="true">
+                    <WavyDropMascot
+                      size={136}
+                      state={mascotState}
+                      fullBody
+                      withHalo
+                    />
                   </div>
-                ) : (
-                  messages.map((m) => (
-                    <div key={m.id} className={`gva-msg gva-msg-${m.role}`}>
-                      {m.role !== "tool" && (
-                        <small>{m.role === "user" ? "You" : "Wavy"}</small>
-                      )}
-                      <span>{m.text}</span>
+                  <div className="gva-stage-meta">
+                    <span className={`gva-stage-pill is-${mascotState}`}>
+                      <i /> {statusLabel}
+                    </span>
+                    <p>{stageCaption}</p>
+                  </div>
+                  {(isLive && !muted) && (
+                    <div className="gva-stage-bars" aria-hidden="true">
+                      {[0.25, 0.55, 0.85, 1, 0.72, 0.95, 0.6, 0.35].map((scale, i) => {
+                        const lvl = state === "speaking" ? 0.65 : Math.max(0.22, micLevel);
+                        return (
+                          <span
+                            key={i}
+                            className="gva-stage-bar"
+                            style={{
+                              height: `${Math.round(8 + scale * lvl * 22)}px`,
+                              animationDelay: `${i * 0.08}s`,
+                            }}
+                          />
+                        );
+                      })}
                     </div>
-                  ))
+                  )}
+                </div>
+
+                {Array.isArray(starterPrompts) && starterPrompts.length > 0 && (
+                  <div className="gva-starter-chips">
+                    {starterPrompts.map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        className="gva-starter-chip"
+                        onClick={() => sendQuickPrompt(chip.prompt)}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
-                <div ref={feedEndRef} />
               </div>
+            ) : (
+              <>
+                <div className={`gva-mini-stage is-${mascotState}`}>
+                  <WavyDropMascot size={64} state={mascotState} fullBody withHalo />
+                  <div className="gva-mini-stage-copy">
+                    <strong>{statusLabel}</strong>
+                    <span>{stageCaption}</span>
+                  </div>
+                </div>
+                {messages.map((m) => (
+                  <div key={m.id} className={`gva-msg gva-msg-${m.role}`}>
+                    {m.role !== "tool" && (
+                      <small>{m.role === "user" ? "You" : "Wavy"}</small>
+                    )}
+                    <span>{m.text}</span>
+                  </div>
+                ))}
+              </>
+            )}
+            <div ref={feedEndRef} />
+          </div>
 
-              {error && <div className="gva-err">{error}</div>}
+          {error && <div className="gva-err">{error}</div>}
 
-              <div className="gva-controls">
-                {!isLive ? (
+          <div className="gva-controls">
+            {!isLive ? (
+              <button
+                type="button"
+                className="gva-start-btn"
+                onClick={() => startLiveSession()}
+              >
+                <Mic size={15} /> Start Live Voice
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`gva-ctrl-btn ${muted ? "muted" : "active"}`}
+                  onClick={toggleMute}
+                  disabled={state === "speaking"}
+                  title={
+                    muted
+                      ? "Unmute mic"
+                      : state === "speaking"
+                        ? "Mic paused while Wavy speaks"
+                        : "Mute mic"
+                  }
+                >
+                  {muted || state === "speaking" ? <MicOff size={15} /> : <Mic size={15} />}
+                  <span>
+                    {muted ? "Unmute" : state === "speaking" ? "Paused" : "Mic on"}
+                  </span>
+                  {!muted && state !== "speaking" && (
+                    <span className="gva-meter" aria-hidden="true">
+                      {[0.12, 0.28, 0.52, 0.78].map((thr, idx) => (
+                        <i
+                          key={idx}
+                          className={micLevel >= thr ? "on" : ""}
+                          style={{ height: `${5 + idx * 3}px` }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </button>
+                {!muted && state !== "speaking" && (
                   <button
                     type="button"
-                    className="primary gva-start-btn"
-                    onClick={() => startLiveSession()}
+                    className="gva-ctrl-btn"
+                    onClick={() => sessionRef.current?.commitAudioTurn()}
+                    title="Finish voice turn and answer now"
                   >
-                    <Mic size={15} /> Start Hands-Free Voice
+                    <Send size={14} />
+                    <span>Done</span>
                   </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className={`gva-ctrl-btn ${muted ? "muted" : "active"}`}
-                      onClick={toggleMute}
-                      disabled={state === "speaking"}
-                      title={
-                        muted
-                          ? "Unmute mic"
-                          : state === "speaking"
-                            ? "Mic paused while Wavy speaks"
-                            : "Mute mic"
-                      }
-                    >
-                      {muted || state === "speaking" ? <MicOff size={15} /> : <Mic size={15} />}
-                      <span>
-                        {muted ? "Unmute" : state === "speaking" ? "Mic paused" : "Mic on"}
-                      </span>
-                      {!muted && state !== "speaking" && (
-                        <span className="gva-meter" aria-hidden="true">
-                          {[0.12, 0.28, 0.52, 0.78].map((thr, idx) => (
-                            <i
-                              key={idx}
-                              className={micLevel >= thr ? "on" : ""}
-                              style={{ height: `${5 + idx * 3}px` }}
-                            />
-                          ))}
-                        </span>
-                      )}
-                    </button>
-                    {!muted && state !== "speaking" && (
-                      <button
-                        type="button"
-                        className="gva-ctrl-btn"
-                        onClick={() => sessionRef.current?.commitAudioTurn()}
-                        title="Finish voice turn and answer now"
-                      >
-                        <Send size={14} />
-                        <span>Done</span>
-                      </button>
-                    )}
-                    {state === "speaking" && (
-                      <button
-                        type="button"
-                        className="gva-ctrl-btn"
-                        onClick={() => sessionRef.current?.interruptPlayback()}
-                        title="Stop speaking"
-                      >
-                        <VolumeX size={15} />
-                        <span>Interrupt</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="gva-ctrl-btn end"
-                      onClick={stopSession}
-                      title="End voice session"
-                    >
-                      <PhoneOff size={15} />
-                      <span>End</span>
-                    </button>
-                  </>
                 )}
-              </div>
-
-              <form className="gva-text-row" onSubmit={sendPrompt}>
-                <input
-                  type="text"
-                  value={textDraft}
-                  onFocus={() => setKbOpen(true)}
-                  onBlur={() => setTimeout(() => setKbOpen(false), 180)}
-                  onChange={(e) => setTextDraft(e.target.value)}
-                  placeholder="Or type any question…"
-                />
-                <button type="submit" disabled={!textDraft.trim()} aria-label="Send message">
-                  <Send size={14} />
+                {state === "speaking" && (
+                  <button
+                    type="button"
+                    className="gva-ctrl-btn"
+                    onClick={() => sessionRef.current?.interruptPlayback()}
+                    title="Stop speaking"
+                  >
+                    <VolumeX size={15} />
+                    <span>Interrupt</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gva-ctrl-btn end"
+                  onClick={stopSession}
+                  title="End voice session"
+                >
+                  <PhoneOff size={15} />
+                  <span>End</span>
                 </button>
-              </form>
-          </>
+              </>
+            )}
+          </div>
+
+          <form className="gva-text-row" onSubmit={sendPrompt}>
+            <input
+              type="text"
+              value={textDraft}
+              onFocus={() => setKbOpen(true)}
+              onBlur={() => setTimeout(() => setKbOpen(false), 180)}
+              onChange={(e) => setTextDraft(e.target.value)}
+              placeholder="Ask Wavy anything…"
+            />
+            <button type="submit" disabled={!textDraft.trim()} aria-label="Send message">
+              <Send size={14} />
+            </button>
+          </form>
         </section>
       )}
     </div>

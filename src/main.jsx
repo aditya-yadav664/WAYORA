@@ -7,8 +7,10 @@ import {
   Compass,
   Home,
   LogOut,
+  Map,
   Menu,
   Moon,
+  Settings,
   Sparkles,
   ShieldCheck,
   Sun,
@@ -50,6 +52,10 @@ import { loadSafetyConfig, saveSafetyConfig } from "./explore/safetyAlerts";
 import { loadFeatureSettings, saveFeatureSettings } from "./explore/featureSettings";
 import { SettingsModal } from "./SettingsModal";
 import { WavyDropMascot } from "./components/WavyDropMascot";
+import { WavyAppSplash, WavyRouteLoader } from "./components/WavyAppSplash";
+import { openAskWavy, useGlobalWavyState } from "./lib/wavyStateBus";
+import { startAccountDevicePresence } from "./lib/connectedDevices";
+import { readDeviceBatteryStatus } from "./explore/batteryStatus";
 import {
   cacheGoogleProviderToken,
   DRIVE_AUTH_PENDING_KEY,
@@ -153,6 +159,7 @@ function App() {
     [profileSaved, setProfileSaved] = useState(false),
     [safetyConfig, setSafetyConfig] = useState(() => loadSafetyConfig("")),
     [profileEditorOpen, setProfileEditorOpen] = useState(false),
+    wavyGlobalState = useGlobalWavyState(),
     [profileDraft, setProfileDraft] = useState(null),
     [enableSafeTrackAfterSave, setEnableSafeTrackAfterSave] = useState(false),
     [profileError, setProfileError] = useState(""),
@@ -598,6 +605,172 @@ function App() {
       stopStream();
     };
   }, [user?.id]);
+  const [remoteGpsBanner, setRemoteGpsBanner] = useState(null);
+  const stopRemoteGpsRef = useRef(null);
+  useEffect(() => {
+    if (!user?.id || !user?.email || window.location.pathname === "/lab-remote") {
+      return undefined;
+    }
+    let watchId = null;
+    let broadcaster = null;
+    let activeSid = "";
+    let activeNative = false;
+    let lastBattery = { level: null, charging: false };
+    let lastCoords = null;
+    let presenceHandle = null;
+
+    const refreshBattery = async () => {
+      try {
+        lastBattery = await readDeviceBatteryStatus();
+      } catch {
+        /* ignore */
+      }
+    };
+    refreshBattery();
+
+    const stopRemoteGps = () => {
+      if (watchId !== null && typeof navigator !== "undefined" && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      broadcaster?.stop();
+      broadcaster = null;
+      if (activeNative && typeof window !== "undefined" && window.WayoraNative?.stopNativeDistressStream) {
+        try {
+          window.WayoraNative.stopNativeDistressStream();
+        } catch {
+          /* ignore */
+        }
+      }
+      activeNative = false;
+      activeSid = "";
+      setRemoteGpsBanner(null);
+      presenceHandle?.updateState({ gpsActive: false, remoteGpsActive: false });
+    };
+    stopRemoteGpsRef.current = stopRemoteGps;
+
+    const startRemoteGps = async (requestedSid = "") => {
+      const sid = requestedSid || getOrCreateSafetySessionId(user.id);
+      activeSid = sid;
+      await refreshBattery();
+      const travelerName =
+        loadSafetyConfig(user.id).senderName?.trim() ||
+        user.user_metadata?.full_name ||
+        user.email.split("@")[0] ||
+        "Wayora Commuter";
+      setRemoteGpsBanner({ sid, startedAt: Date.now() });
+      presenceHandle?.updateState({
+        gpsActive: true,
+        remoteGpsActive: true,
+        activeSid: sid,
+        batteryPct: lastBattery.level,
+        isCharging: lastBattery.charging,
+      });
+
+      // On Android native app, spin up GPS-only foreground service so tracking stays alive in background
+      const sbUrl = import.meta.env?.VITE_SUPABASE_URL || "";
+      const sbKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "";
+      if (
+        !activeNative &&
+        sbUrl &&
+        sbKey &&
+        typeof window !== "undefined" &&
+        typeof window.WayoraNative?.startNativeDistressStream === "function"
+      ) {
+        try {
+          window.WayoraNative.startNativeDistressStream(
+            sid,
+            sbUrl,
+            sbKey,
+            false,
+            false,
+            true,
+            "battery",
+          );
+          activeNative = true;
+        } catch {
+          activeNative = false;
+        }
+      }
+
+      if (!broadcaster) {
+        broadcaster = createLiveTrackBroadcaster(sid);
+      }
+      if (typeof navigator !== "undefined" && navigator.geolocation && watchId === null) {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (!pos?.coords) return;
+            const coords = [pos.coords.longitude, pos.coords.latitude];
+            lastCoords = coords;
+            broadcaster?.push({
+              travelerName,
+              destinationLabel: "Remote GPS Activated",
+              ownerEmail: user.email,
+              coords,
+              offRouteMetres: 0,
+              thresholdMeters: loadSafetyConfig(user.id).deviationMeters || 500,
+              speedMs: pos.coords.speed,
+              accuracyM: pos.coords.accuracy,
+              batteryPct: lastBattery.level,
+              isCharging: lastBattery.charging,
+            });
+            presenceHandle?.updateState({
+              gpsActive: true,
+              remoteGpsActive: true,
+              activeSid: sid,
+              lastCoords: coords,
+              batteryPct: lastBattery.level,
+              isCharging: lastBattery.charging,
+            });
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+        );
+      }
+    };
+
+    presenceHandle = startAccountDevicePresence({
+      user,
+      getState: () => {
+        const cfg = loadSafetyConfig(user.id);
+        return {
+          travelerName:
+            cfg.senderName?.trim() ||
+            user.user_metadata?.full_name ||
+            user.email.split("@")[0] ||
+            "Wayora Commuter",
+          activeSid: activeSid || getOrCreateSafetySessionId(user.id),
+          gpsActive: Boolean(watchId !== null || (cfg.enabled && cfg.includeLiveLocation)),
+          remoteGpsActive: Boolean(watchId !== null),
+          batteryPct: lastBattery.level,
+          isCharging: lastBattery.charging,
+          lastCoords,
+        };
+      },
+      onCommand: (cmd) => {
+        if (cmd?.action === "start_gps") {
+          startRemoteGps(cmd.sessionId || "");
+        } else if (cmd?.action === "stop_gps") {
+          stopRemoteGps();
+        }
+      },
+    });
+
+    const batInterval = setInterval(async () => {
+      await refreshBattery();
+      presenceHandle?.updateState({
+        batteryPct: lastBattery.level,
+        isCharging: lastBattery.charging,
+      });
+    }, 60_000);
+
+    return () => {
+      clearInterval(batInterval);
+      stopRemoteGpsRef.current = null;
+      stopRemoteGps();
+      presenceHandle?.stop();
+    };
+  }, [user?.id, user?.email]);
   const [remoteToast, setRemoteToast] = useState(null);
   useEffect(() => {
     if (!user?.id || window.location.pathname === "/lab-remote" || window.location.pathname === "/track") {
@@ -1042,21 +1215,22 @@ function App() {
                 <span>{profile.gender || "Prefer not to say"}</span>
                 <span>{profile.commuterTag || "Daily Commuter"}</span>
               </div>
-              <button
-                type="button"
-                className="profile-edit-action"
-                onClick={() => openProfileEditor({ tab: "profile" })}
-              >
-                {profileSaved ? "Saved ✓" : "Edit profile"}
-              </button>
-              <button
-                type="button"
-                className="profile-edit-action"
-                style={{ marginTop: 6 }}
-                onClick={() => openProfileEditor({ tab: "monitoring" })}
-              >
-                Settings &amp; Permissions
-              </button>
+              <div className="profile-action-row">
+                <button
+                  type="button"
+                  className="profile-edit-action"
+                  onClick={() => openProfileEditor({ tab: "profile" })}
+                >
+                  {profileSaved ? "Saved ✓" : "Edit profile"}
+                </button>
+                <button
+                  type="button"
+                  className="profile-edit-action"
+                  onClick={() => openProfileEditor({ tab: "monitoring" })}
+                >
+                  Settings
+                </button>
+              </div>
               <div className="profile-safety-control">
                 <span>SafeTrack</span>
                 <button
@@ -1137,6 +1311,7 @@ function App() {
 
   return (
     <>
+      {!isTrack && <WavyAppSplash />}
       {useFloatingChrome ? (
         <div
           className={`explore-floating-chrome${isHome ? " is-home-scrolled" : ""}${open ? " is-open" : ""}`}
@@ -1319,15 +1494,15 @@ function App() {
       )}
       <RouteErrorBoundary>
         {isExplore ? (
-          <React.Suspense fallback={<p>Loading route explorer…</p>}>
+          <React.Suspense fallback={<WavyRouteLoader state="routing" />}>
             <Explorer user={user} login={() => show("Log in")} />
           </React.Suspense>
         ) : isTrafficDemo ? (
-          <React.Suspense fallback={<p>Loading traffic sandbox…</p>}>
+          <React.Suspense fallback={<WavyRouteLoader state="comparing" />}>
             <TrafficDemo />
           </React.Suspense>
         ) : isCommunity ? (
-          <React.Suspense fallback={<p>Loading community hub…</p>}>
+          <React.Suspense fallback={<WavyRouteLoader state="community" />}>
             <CommunityHub
               user={user}
               sharedProfile={profile}
@@ -1336,7 +1511,7 @@ function App() {
             />
           </React.Suspense>
         ) : isSafety ? (
-          <React.Suspense fallback={<p>Loading Guardian Shield…</p>}>
+          <React.Suspense fallback={<WavyRouteLoader state="safe" />}>
             <SafetyGuard
               user={user}
               sharedProfile={profile}
@@ -1344,18 +1519,18 @@ function App() {
             />
           </React.Suspense>
         ) : isTrack ? (
-          <React.Suspense fallback={<p>Connecting live map tracker…</p>}>
+          <React.Suspense fallback={<WavyRouteLoader state="navigating" />}>
             <LiveTrackView />
           </React.Suspense>
         ) : isLabRemote ? (
-          <React.Suspense fallback={<div className="native-startup" role="status">Loading remote demo console…</div>}>
+          <React.Suspense fallback={<WavyRouteLoader state="analyzing" />}>
             <RemoteDemoPage
               user={user}
               onSignIn={() => show("Log in")}
             />
           </React.Suspense>
         ) : isLandingTest ? (
-          <React.Suspense fallback={<div className="native-startup" role="status">Loading animated preview…</div>}>
+          <React.Suspense fallback={<WavyRouteLoader state="searching" />}>
             <AnimatedDemoLanding
               user={user}
               theme={theme}
@@ -1390,6 +1565,48 @@ function App() {
             }}
           />
         </React.Suspense>
+      )}
+      {remoteGpsBanner && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            top: 14,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 9998,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            background: "rgba(10, 24, 18, 0.94)",
+            backdropFilter: "blur(10px)",
+            border: "1px solid rgba(34, 197, 94, 0.55)",
+            color: "#dcfce7",
+            padding: "7px 12px",
+            borderRadius: 999,
+            fontSize: 12,
+            fontWeight: 600,
+            boxShadow: "0 10px 26px rgba(0,0,0,0.42)",
+          }}
+        >
+          <span>● Live GPS sharing active (same-account request)</span>
+          <button
+            type="button"
+            onClick={() => stopRemoteGpsRef.current?.()}
+            style={{
+              background: "rgba(239, 68, 68, 0.2)",
+              color: "#fecaca",
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              borderRadius: 999,
+              padding: "2px 9px",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Stop
+          </button>
+        </div>
       )}
       {remoteToast && (
         <div
@@ -1574,36 +1791,41 @@ function App() {
         )}
         {!(modal === "Log in" || modal === "Join the community") && <p role="status">{status}</p>}
       </dialog>
-      <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}${isNativeApp && isExplore ? " has-gemini" : ""}`} aria-label="Mobile bottom navigation">
-        {!isNativeApp && (
-          <a href="/" aria-current={isHome ? "page" : undefined}>
-            <Home size={16} />
-            <span>Overview</span>
-          </a>
-        )}
+      <nav className={`mobile-bottom-nav${isNativeApp ? " native-app-nav" : ""}`} aria-label="Mobile bottom navigation">
         <a href="/explore" aria-current={isExplore ? "page" : undefined}>
-          <Compass size={16} />
-          <span>Explore</span>
+          <Map size={18} />
+          <span>Map</span>
         </a>
         <a href="/community" aria-current={isCommunity ? "page" : undefined}>
-          <Users size={16} />
+          <Users size={18} />
           <span>Community</span>
         </a>
-        <a href="/safety" aria-current={isSafety || isTrack ? "page" : undefined}>
-          <ShieldCheck size={16} />
-          <span>SafeTrack</span>
-        </a>
-        {isNativeApp && isExplore && (
+        <div className="mobile-wavy-orb-slot">
           <button
             type="button"
-            className="native-gemini-nav"
-            onClick={() => window.dispatchEvent(new Event("wayora:open-gemini"))}
-            aria-label="Open Wavy AI assistant"
+            className={`mobile-wavy-orb-btn state-${wavyGlobalState}`}
+            onClick={() => openAskWavy({})}
+            aria-label="Ask Wavy AI companion"
           >
-            <WavyDropMascot size={19} state="idle" />
+            <span className="mobile-wavy-orb-ring" aria-hidden="true">
+              <WavyDropMascot size={30} state={wavyGlobalState} fullBody withHalo />
+            </span>
             <span>Wavy</span>
           </button>
-        )}
+        </div>
+        <a href="/safety" aria-current={isSafety || isTrack ? "page" : undefined}>
+          <ShieldCheck size={18} />
+          <span>SafeTrack</span>
+        </a>
+        <button
+          type="button"
+          className={`mobile-bnav-btn${profileEditorOpen ? " is-active" : ""}`}
+          aria-pressed={profileEditorOpen}
+          onClick={() => openProfileEditor({ tab: "all" })}
+        >
+          <Settings size={18} />
+          <span>Settings</span>
+        </button>
       </nav>
     </>
   );

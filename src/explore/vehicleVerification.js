@@ -3,6 +3,190 @@ import { haversineMetres } from "./navigation.js";
 import { recordIncidentEvent } from "./incidentVault.js";
 
 const PLATE_REGEX = /\b([A-Z]{2}[\s-]?[0-9]{1,2}[\s-]?[A-Z]{0,3}[\s-]?[0-9]{3,4}|[0-9]{2}[\s-]?BH[\s-]?[0-9]{4}[\s-]?[A-Z]{1,2})\b/i;
+const LOCAL_PLATE_REVIEWS_KEY = "wayora_plate_driver_reviews_v1";
+
+export const PLATE_REVIEW_TAGS = [
+  { id: "safe_driving", label: "Safe driving", tone: "positive" },
+  { id: "polite", label: "Polite", tone: "positive" },
+  { id: "fair_fare", label: "Meter / fair fare", tone: "positive" },
+  { id: "clean", label: "Clean vehicle", tone: "positive" },
+  { id: "reckless", label: "Reckless driving", tone: "warning" },
+  { id: "overcharged", label: "Overcharged", tone: "warning" },
+  { id: "detour", label: "Unwanted detour", tone: "warning" },
+  { id: "unsafe", label: "Felt unsafe / Avoid", tone: "warning" },
+];
+
+const WARNING_TAG_IDS = new Set(["reckless", "overcharged", "detour", "unsafe"]);
+
+export function normalizePlate(rawPlate) {
+  return String(rawPlate || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 16);
+}
+
+function readLocalPlateReviewsMap() {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL_PLATE_REVIEWS_KEY) || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalPlateReview(plateNorm, entry) {
+  if (typeof localStorage === "undefined" || !plateNorm) return;
+  try {
+    const map = readLocalPlateReviewsMap();
+    const list = Array.isArray(map[plateNorm]) ? map[plateNorm] : [];
+    map[plateNorm] = [entry, ...list.filter((r) => r.id !== entry.id)].slice(0, 30);
+    localStorage.setItem(LOCAL_PLATE_REVIEWS_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function summarizePlateReviews(plateNorm, reviews = [], source = "community") {
+  const sorted = [...reviews].sort(
+    (a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0),
+  );
+  const totalCount = sorted.length;
+  const averageRating = totalCount
+    ? Number((sorted.reduce((sum, r) => sum + Number(r.rating || 0), 0) / totalCount).toFixed(1))
+    : null;
+  const tagCounts = {};
+  let warningCount = 0;
+  for (const r of sorted) {
+    const tags = Array.isArray(r.tags) ? r.tags : [];
+    let rowWarned = false;
+    for (const t of tags) {
+      tagCounts[t] = (tagCounts[t] || 0) + 1;
+      if (WARNING_TAG_IDS.has(t)) rowWarned = true;
+    }
+    if (rowWarned || Number(r.rating) <= 2) warningCount += 1;
+  }
+  const hasSafetyWarning = Boolean(
+    warningCount > 0 && ((averageRating !== null && averageRating < 3.0) || warningCount >= 1),
+  );
+  return {
+    plateNormalized: plateNorm,
+    totalCount,
+    averageRating,
+    tagCounts,
+    warningCount,
+    hasSafetyWarning,
+    reviews: sorted.slice(0, 12),
+    source,
+  };
+}
+
+/**
+ * Fetches community driver/vehicle reviews by normalized numberplate.
+ * Reads from Supabase `plate_driver_reviews` and merges with local cache gracefully.
+ */
+export async function fetchPlateDriverReviews(rawPlate) {
+  const plateNorm = normalizePlate(rawPlate);
+  if (plateNorm.length < 4) {
+    return summarizePlateReviews(plateNorm, [], "none");
+  }
+  const localMap = readLocalPlateReviewsMap();
+  const localRows = Array.isArray(localMap[plateNorm]) ? localMap[plateNorm] : [];
+  let remoteRows = [];
+  let source = localRows.length ? "local" : "community";
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("plate_driver_reviews")
+        .select("id, plate_normalized, plate_display, reviewer_name, rating, tags, comment, created_at")
+        .eq("plate_normalized", plateNorm)
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (!error && Array.isArray(data)) {
+        remoteRows = data;
+        source = "community";
+      }
+    } catch {
+      /* table may not exist yet on remote — fall back to local cache */
+    }
+  }
+
+  const seenIds = new Set();
+  const merged = [];
+  for (const r of [...remoteRows, ...localRows]) {
+    const key = r.id || `${r.reviewer_name}-${r.rating}-${r.created_at}`;
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    merged.push(r);
+  }
+  return summarizePlateReviews(plateNorm, merged, source);
+}
+
+/**
+ * Submits a community review for a driver/vehicle numberplate.
+ * Writes to Supabase when available and keeps a local cache copy so reviews appear immediately.
+ */
+export async function submitPlateDriverReview({
+  plate,
+  rating,
+  tags = [],
+  comment = "",
+  userId = "",
+  displayName = "Wayora Commuter",
+}) {
+  const plateNorm = normalizePlate(plate);
+  if (plateNorm.length < 4) {
+    throw new Error("Enter a valid vehicle numberplate before reviewing.");
+  }
+  const cleanRating = Math.max(1, Math.min(5, Math.round(Number(rating) || 0)));
+  if (cleanRating < 1 || cleanRating > 5) {
+    throw new Error("Please select a star rating between 1 and 5.");
+  }
+  const cleanTags = Array.isArray(tags) ? tags.slice(0, 6) : [];
+  const cleanComment = String(comment || "").trim().slice(0, 500);
+  const nowIso = new Date().toISOString();
+  const entry = {
+    id: `pr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    plate_normalized: plateNorm,
+    plate_display: String(plate || plateNorm).toUpperCase().trim(),
+    user_id: userId || null,
+    reviewer_name: String(displayName || "Wayora Commuter").trim().slice(0, 48),
+    rating: cleanRating,
+    tags: cleanTags,
+    comment: cleanComment,
+    created_at: nowIso,
+  };
+
+  let syncedRemote = false;
+  if (supabase && userId) {
+    try {
+      const { data, error } = await supabase
+        .from("plate_driver_reviews")
+        .insert({
+          plate_normalized: entry.plate_normalized,
+          plate_display: entry.plate_display,
+          user_id: userId,
+          reviewer_name: entry.reviewer_name,
+          rating: entry.rating,
+          tags: entry.tags,
+          comment: entry.comment,
+        })
+        .select("id, plate_normalized, plate_display, reviewer_name, rating, tags, comment, created_at")
+        .single();
+      if (!error && data) {
+        entry.id = data.id;
+        entry.created_at = data.created_at || nowIso;
+        syncedRemote = true;
+      }
+    } catch {
+      /* table may not be migrated yet — local copy still works immediately */
+    }
+  }
+
+  saveLocalPlateReview(plateNorm, entry);
+  return { review: entry, syncedRemote };
+}
 
 /**
  * Extracts best candidate registration plate string from noisy OCR text.

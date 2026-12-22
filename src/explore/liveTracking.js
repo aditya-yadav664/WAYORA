@@ -30,6 +30,9 @@ export function buildLiveTrackUrl({
   offRouteMetres = 0,
   thresholdMeters = 500,
   driveFolderLink = "",
+  ownerEmail = "",
+  batteryPct = null,
+  isCharging = false,
   originOverride = "",
 } = {}) {
   // Android's bundled WebView needs a public URL in email links so Android
@@ -67,6 +70,14 @@ export function buildLiveTrackUrl({
   const resolvedDriveLink = driveFolderLink || getLinkedWayoraDriveFolder()?.webViewLink || "";
   if (resolvedDriveLink) {
     params.set("drive", resolvedDriveLink);
+  }
+  const cleanOwner = String(ownerEmail || "").trim().toLowerCase();
+  if (cleanOwner) {
+    params.set("owner", cleanOwner);
+  }
+  if (batteryPct !== null && Number.isFinite(Number(batteryPct))) {
+    params.set("bat", String(Math.max(0, Math.min(100, Math.round(Number(batteryPct))))));
+    if (isCharging) params.set("chg", "1");
   }
   return `${origin}/track?${params.toString()}`;
 }
@@ -142,6 +153,9 @@ export function createLiveTrackBroadcaster(sid) {
       thresholdMeters: Math.round(Number(state.thresholdMeters) || 500),
       speedMs: Number.isFinite(state.speedMs) ? Number(state.speedMs.toFixed(1)) : null,
       accuracyM: Number.isFinite(state.accuracyM) ? Math.round(state.accuracyM) : null,
+      batteryPct: Number.isFinite(Number(state.batteryPct)) ? Math.round(Number(state.batteryPct)) : null,
+      isCharging: Boolean(state.isCharging),
+      ownerEmail: state.ownerEmail ? String(state.ownerEmail).trim().toLowerCase() : undefined,
       connectionState: state.connectionState || (typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "online"),
       pendingQueueCount: Number(state.pendingQueueCount) || 0,
       vehicleInfo: state.vehicleInfo || null,
@@ -759,6 +773,102 @@ export function subscribeDistressWebRtcViewer(
   return () => {
     clearInterval(retryTimer);
     resetPeer();
+    try {
+      bc?.close();
+    } catch {
+      /* ignore */
+    }
+    if (channel && supabase) {
+      supabase.removeChannel(channel).catch(() => {});
+    }
+  };
+}
+
+/**
+ * Allows a Guardian signed in with the SAME Gmail account as the sharing user
+ * to remotely toggle Video / Mic off to preserve battery — NEVER live location.
+ */
+export async function sendGuardianStreamCommand(sessionId, { shareVideo, shareAudio, byEmail } = {}) {
+  const sid = String(sessionId || "").trim();
+  const email = String(byEmail || "").trim().toLowerCase();
+  if (!sid || !email) return false;
+  const payload = {
+    sid,
+    byEmail: email,
+    ...(typeof shareVideo === "boolean" ? { shareVideo } : {}),
+    ...(typeof shareAudio === "boolean" ? { shareAudio } : {}),
+    shareGps: true, // live location can never be disabled remotely
+    ts: Date.now(),
+  };
+
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const bc = new BroadcastChannel(`wayora-guardian-ctrl-${sid}`);
+      bc.postMessage(payload);
+      bc.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (supabase) {
+    try {
+      const ch = supabase.channel(`wayora-guardian-ctrl-${sid}`, {
+        config: { broadcast: { self: false } },
+      });
+      await new Promise((resolve) => {
+        const tid = setTimeout(resolve, 1800);
+        ch.subscribe((status) => {
+          if (status === "SUBSCRIBED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            clearTimeout(tid);
+            resolve();
+          }
+        });
+      });
+      await ch.send({ type: "broadcast", event: "media_ctrl", payload });
+      setTimeout(() => {
+        supabase.removeChannel(ch).catch(() => {});
+      }, 600);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function subscribeGuardianStreamCommands(sessionId, onCommand) {
+  const sid = String(sessionId || "").trim();
+  if (!sid || typeof onCommand !== "function") return () => {};
+  let bc = null;
+  let channel = null;
+  const handle = (payload) => {
+    if (!payload || payload.sid !== sid) return;
+    onCommand({
+      byEmail: String(payload.byEmail || "").trim().toLowerCase(),
+      ...(typeof payload.shareVideo === "boolean" ? { shareVideo: payload.shareVideo } : {}),
+      ...(typeof payload.shareAudio === "boolean" ? { shareAudio: payload.shareAudio } : {}),
+      ts: payload.ts || Date.now(),
+    });
+  };
+
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      bc = new BroadcastChannel(`wayora-guardian-ctrl-${sid}`);
+      bc.onmessage = (ev) => handle(ev.data);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (supabase) {
+    channel = supabase
+      .channel(`wayora-guardian-ctrl-${sid}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on("broadcast", { event: "media_ctrl" }, ({ payload }) => handle(payload))
+      .subscribe();
+  }
+  return () => {
     try {
       bc?.close();
     } catch {

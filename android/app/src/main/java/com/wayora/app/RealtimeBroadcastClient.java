@@ -23,6 +23,10 @@ import okhttp3.WebSocketListener;
  * DistressStreamService (SOS video/audio/GPS) and NavigationTrackingService (background GPS).
  */
 public final class RealtimeBroadcastClient {
+    public interface MessageListener {
+        void onBroadcast(String eventName, JSONObject payload);
+    }
+
     private static final String TAG = "WayoraRealtime";
     private static OkHttpClient sharedHttpClient;
 
@@ -32,9 +36,14 @@ public final class RealtimeBroadcastClient {
 
     private WebSocket socket;
     private volatile boolean ready;
+    private volatile MessageListener messageListener;
     private String wsUrl = "";
     private String topic = "";
     private Runnable heartbeatRunnable;
+
+    public void setMessageListener(MessageListener listener) {
+        this.messageListener = listener;
+    }
 
     private static synchronized OkHttpClient client() {
         if (sharedHttpClient == null) {
@@ -94,6 +103,23 @@ public final class RealtimeBroadcastClient {
                 } catch (Throwable t) {
                     Log.w(TAG, "Realtime join error", t);
                 }
+            }
+
+            @Override
+            public void onMessage(@NonNull WebSocket ws, @NonNull String text) {
+                MessageListener listener = messageListener;
+                if (listener == null) return;
+                try {
+                    JSONObject envelope = new JSONObject(text);
+                    if (!"broadcast".equals(envelope.optString("event"))) return;
+                    JSONObject wrapper = envelope.optJSONObject("payload");
+                    if (wrapper == null) return;
+                    String eventName = wrapper.optString("event", "");
+                    JSONObject payload = wrapper.optJSONObject("payload");
+                    if (!eventName.isEmpty() && payload != null) {
+                        handler.post(() -> listener.onBroadcast(eventName, payload));
+                    }
+                } catch (Throwable ignored) {}
             }
 
             @Override

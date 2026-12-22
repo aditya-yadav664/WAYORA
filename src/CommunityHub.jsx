@@ -16,13 +16,22 @@ import {
 } from "./explore/communityTagging";
 import { supabase } from "./supabase";
 import {
+  AlertTriangle,
   ArrowRight,
+  CarFront,
   CheckCircle2,
+  ChevronDown,
   Clock,
+  CloudRain,
   LocateFixed,
   MapPin,
   MessageSquare,
+  Mic,
+  MicOff,
+  Navigation,
+  Plus,
   Radio,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -30,14 +39,49 @@ import {
   ThumbsUp,
   Trash2,
   Users,
+  Volume2,
+  X,
 } from "lucide-react";
 import { DateTime } from "luxon";
+import { CoRideModal } from "./explore/CoRideModal";
+import {
+  ACOUSTIC_BAND_COLORS,
+  ACOUSTIC_BAND_LABELS,
+  ACOUSTIC_CATEGORIES,
+  TIME_WINDOW_LABELS,
+  classifyActivityVisualBand,
+  fetchAcousticObservations,
+  hasNativeAcousticSensing,
+  resolveAcousticTimeWindow,
+  submitAggregatedAcousticObservation,
+} from "./explore/acousticIntelligence";
+import {
+  HAZARD_TYPES,
+  VERIFICATION_LABELS,
+  corroborateHazardObservation,
+  fetchActiveHazards,
+  fetchOpenMeteoSegmentWeather,
+  submitHazardObservation,
+} from "./explore/environmentalHazards";
+import {
+  ANOMALY_LABELS,
+  fetchCorroboratedRoadAnomalies,
+} from "./explore/roadConditions";
+import { GeminiVoiceAssistant } from "./explore/GeminiVoiceAssistant";
+import { WavyDropMascot } from "./components/WavyDropMascot";
+import {
+  emitWavyState,
+  openAskWavy,
+  useGlobalWavyState,
+} from "./lib/wavyStateBus";
 import "./community-hub.css";
 
 const CATEGORIES = ["All", ...COMMUNITY_CATEGORIES];
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const LOCAL_LIVE_GPS_KEY = "wayora_live_gps_v1";
 const LOCAL_COOLDOWN_KEY = "wayora_crowd_cooldown_v1";
+const LOCAL_ACOUSTIC_KEY = "wayora_comm_acoustic_v1";
+const LOCAL_HAZARDS_KEY = "wayora_comm_hazards_v1";
 const DURATION_OPTIONS = [
   { mins: 30, label: "30 mins" },
   { mins: 60, label: "1 hour (60 mins)" },
@@ -47,6 +91,15 @@ const DURATION_OPTIONS = [
   { mins: 180, label: "3 hours" },
   { mins: 240, label: "4 hours" },
 ];
+
+function escapeHtml(raw = "") {
+  return String(raw)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
 const SEED_PRESENCE = [
   {
@@ -88,6 +141,82 @@ const SEED_PRESENCE = [
     note: "ITPL Main Rd steady crowd till 10:30 PM",
     intensity: 2,
     expiresAt: Date.now() + ONE_HOUR_MS,
+  },
+];
+
+const SEED_ACOUSTIC = [
+  {
+    segment_id: "seed-ac-indiranagar",
+    areaName: "Indiranagar",
+    center_lon: 77.6412,
+    center_lat: 12.9765,
+    sound_category: "general_crowd",
+    sound_level_band: "high",
+    confidence: 0.84,
+    observation_count: 6,
+    contributing_sessions: 4,
+    estimated_db: 68,
+    time_window: resolveAcousticTimeWindow(),
+    last_observed_at: new Date(Date.now() - 12 * 60000).toISOString(),
+  },
+  {
+    segment_id: "seed-ac-koramangala",
+    areaName: "Koramangala",
+    center_lon: 77.6262,
+    center_lat: 12.9344,
+    sound_category: "moderate_traffic",
+    sound_level_band: "moderate",
+    confidence: 0.78,
+    observation_count: 4,
+    contributing_sessions: 3,
+    estimated_db: 61,
+    time_window: resolveAcousticTimeWindow(),
+    last_observed_at: new Date(Date.now() - 19 * 60000).toISOString(),
+  },
+  {
+    segment_id: "seed-ac-hsr",
+    areaName: "HSR / Bellandur",
+    center_lon: 77.6474,
+    center_lat: 12.9128,
+    sound_category: "quiet_ambient",
+    sound_level_band: "quiet",
+    confidence: 0.72,
+    observation_count: 3,
+    contributing_sessions: 2,
+    estimated_db: 44,
+    time_window: resolveAcousticTimeWindow(),
+    last_observed_at: new Date(Date.now() - 28 * 60000).toISOString(),
+  },
+];
+
+const SEED_HAZARDS = [
+  {
+    id: "seed-haz-1",
+    hazard_type: "waterlogging",
+    severity: "moderate",
+    verification_status: "corroborated",
+    areaName: "Domlur",
+    longitude: 77.6368,
+    latitude: 12.9592,
+    affected_modes: ["walk", "scooter"],
+    description: "Slow drain ponding near inner service lane curb after evening drizzle.",
+    corroboration_count: 3,
+    observed_at: new Date(Date.now() - 25 * 60000).toISOString(),
+    expires_at: new Date(Date.now() + 8 * ONE_HOUR_MS).toISOString(),
+  },
+  {
+    id: "seed-haz-2",
+    hazard_type: "road_excavation",
+    severity: "high",
+    verification_status: "corroborated",
+    areaName: "Koramangala",
+    longitude: 77.6215,
+    latitude: 12.9378,
+    affected_modes: ["scooter", "car", "walk"],
+    description: "Half-lane utility trench barricaded near 4th Block cross junction.",
+    corroboration_count: 5,
+    observed_at: new Date(Date.now() - 40 * 60000).toISOString(),
+    expires_at: new Date(Date.now() + 12 * ONE_HOUR_MS).toISOString(),
   },
 ];
 
@@ -868,10 +997,95 @@ export function CommunityHub({
   onDemoSignIn,
 }) {
   const [theme] = useWayoraTheme();
+  const wavyGlobalState = useGlobalWavyState();
+  const [isMobileView, setIsMobileView] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 1023px)").matches : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = (e) => setIsMobileView(e.matches);
+    setIsMobileView(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
   const [communityPopup, setCommunityPopup] = useState("");
+  const [mobileTab, setMobileTab] = useState("feed"); // 'feed' | 'map'
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [openReplyId, setOpenReplyId] = useState(null);
+  const [activeModal, setActiveModal] = useState(""); // '' | 'post' | 'beacon' | 'acoustic' | 'hazard'
+  const [rightFieldTab, setRightFieldTab] = useState("pulse"); // 'pulse' | 'acoustic' | 'hazard'
+  const [rightListTab, setRightListTab] = useState("hotspots"); // 'hotspots' | 'checkins'
+  const [coRideOpen, setCoRideOpen] = useState(false);
+  const [postMapOpen, setPostMapOpen] = useState(false);
+  const [postPickerCoords, setPostPickerCoords] = useState(null);
+  const postMapEl = useRef(null);
+  const postMapRef = useRef(null);
+  const postMarkerRef = useRef(null);
+  const composerOpen = activeModal === "post";
+  const setComposerOpen = (val) =>
+    setActiveModal((curr) => {
+      const next = typeof val === "function" ? val(curr === "post") : val;
+      return next ? "post" : curr === "post" ? "" : curr;
+    });
+  const [timeWindow, setTimeWindow] = useState("all"); // 'all' | '1h' | '6h' | '24h'
+  const [sortBy, setSortBy] = useState("recent"); // 'recent' | 'helpful' | 'discussed'
+  const [mapLayers, setMapLayers] = useState({ high: true, steady: true, quiet: true });
+  const [overlayVisible, setOverlayVisible] = useState({
+    presence: true,
+    acoustic: true,
+    hazards: true,
+  });
+  const [onlyCorridor, setOnlyCorridor] = useState(false);
+  const [inspectorDismissed, setInspectorDismissed] = useState(false);
+  const [quickVoteMsg, setQuickVoteMsg] = useState("");
+
+  // Acoustic street soundscape sharing state (Web Audio + Native DSP fallback)
+  const [acousticWindow, setAcousticWindow] = useState(() => resolveAcousticTimeWindow());
+  const [acousticSegments, setAcousticSegments] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCAL_ACOUSTIC_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {
+      /* ignore */
+    }
+    return SEED_ACOUSTIC;
+  });
+  const [micActive, setMicActive] = useState(false);
+  const [micDb, setMicDb] = useState(54);
+  const [micCategory, setMicCategory] = useState("moderate_traffic");
+  const [micBand, setMicBand] = useState("moderate");
+  const [micConfidence, setMicConfidence] = useState(0.76);
+  const [micError, setMicError] = useState("");
+  const [acousticSubmitting, setAcousticSubmitting] = useState(false);
+  const [acousticMsg, setAcousticMsg] = useState("");
+  const [alsoPostAcoustic, setAlsoPostAcoustic] = useState(true);
+  const audioStreamRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const audioTimerRef = useRef(null);
+
+  // Environmental hazards, 2W road anomalies & Open-Meteo corridor weather state
+  const [hazardsList, setHazardsList] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCAL_HAZARDS_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {
+      /* ignore */
+    }
+    return SEED_HAZARDS;
+  });
+  const [roadAnomalies, setRoadAnomalies] = useState([]);
+  const [hazardType, setHazardType] = useState("waterlogging");
+  const [hazardSeverity, setHazardSeverity] = useState("moderate");
+  const [hazardModes, setHazardModes] = useState(["walk", "scooter"]);
+  const [hazardDesc, setHazardDesc] = useState("");
+  const [hazardBusy, setHazardBusy] = useState(false);
+  const [hazardMsg, setHazardMsg] = useState("");
+  const [corroboratedIds, setCorroboratedIds] = useState({});
+  const [corridorWeather, setCorridorWeather] = useState(null);
 
   const [localProfile, setLocalProfile] = useState(() => {
     try {
@@ -943,6 +1157,11 @@ export function CommunityHub({
   useEffect(() => {
     const onBack = (ev) => {
       if (ev.defaultPrevented) return;
+      if (activeModal) {
+        setActiveModal("");
+        ev.preventDefault();
+        return;
+      }
       if (communityPopup) {
         setCommunityPopup("");
         ev.preventDefault();
@@ -953,9 +1172,102 @@ export function CommunityHub({
         ev.preventDefault();
       }
     };
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        if (activeModal) setActiveModal("");
+        else if (communityPopup) setCommunityPopup("");
+      }
+    };
     window.addEventListener("wayora:android-back", onBack);
-    return () => window.removeEventListener("wayora:android-back", onBack);
-  }, [communityPopup, pickingOnMap]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("wayora:android-back", onBack);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeModal, communityPopup, pickingOnMap]);
+
+  // Embedded Choose-on-Map Location Picker inside the Glassy Post Composer Modal
+  useEffect(() => {
+    if (activeModal !== "post" || !postMapOpen || !postMapEl.current) return undefined;
+    const ac = new AbortController();
+    let pm = null;
+    let disposed = false;
+
+    const placePickerMarker = (coords) => {
+      if (!pm || !coords) return;
+      if (!postMarkerRef.current) {
+        const el = document.createElement("div");
+        el.className = "ch-picker-pin";
+        postMarkerRef.current = new maplibregl.Marker({ element: el })
+          .setLngLat(coords)
+          .addTo(pm);
+      } else {
+        postMarkerRef.current.setLngLat(coords);
+      }
+    };
+
+    (async () => {
+      try {
+        const style = await mapStyle(ac.signal, theme);
+        if (disposed || !postMapEl.current) return;
+        const startCenter = postPickerCoords || liveGpsCoords || shareCoords || [77.6384, 12.9784];
+        pm = new maplibregl.Map({
+          container: postMapEl.current,
+          style,
+          center: startCenter,
+          zoom: 14,
+          attributionControl: false,
+        });
+        postMapRef.current = pm;
+        pm.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+
+        pm.on("load", () => {
+          if (disposed) return;
+          placePickerMarker(startCenter);
+          pm.resize();
+        });
+
+        pm.on("click", (ev) => {
+          const fuzzed = fuzzStreetCoords([ev.lngLat.lng, ev.lngLat.lat]);
+          setPostPickerCoords(fuzzed);
+          setShareCoords(fuzzed);
+          placePickerMarker(fuzzed);
+          reverse(fuzzed)
+            .then((label) => {
+              const name = formatShortPlaceName(label);
+              if (name) {
+                setNewPostArea(name);
+                setShareArea(name);
+              }
+            })
+            .catch(() => {
+              const fallback = `Near ${fuzzed[1].toFixed(3)}, ${fuzzed[0].toFixed(3)}`;
+              setNewPostArea(fallback);
+              setShareArea(fallback);
+            });
+        });
+      } catch {
+        /* ignore init abort */
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      ac.abort();
+      postMarkerRef.current?.remove();
+      postMarkerRef.current = null;
+      postMapRef.current = null;
+      pm?.remove();
+    };
+  }, [activeModal, postMapOpen, theme]);
+
+  useEffect(() => {
+    if (!postMapRef.current || !postPickerCoords) return;
+    postMapRef.current.flyTo({ center: postPickerCoords, zoom: 14.2, essential: true });
+    if (postMarkerRef.current) {
+      postMarkerRef.current.setLngLat(postPickerCoords);
+    }
+  }, [postPickerCoords]);
   const [locatingGps, setLocatingGps] = useState(false);
   const [locError, setLocError] = useState("");
 
@@ -1120,7 +1432,96 @@ export function CommunityHub({
     })();
   }, []);
 
-  // Init MapLibre intensity map when signed in
+  // Sync native Android acoustic & road anomaly listeners + load acoustic / hazard / weather layers
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_ACOUSTIC_KEY, JSON.stringify(acousticSegments.slice(0, 60)));
+    } catch {
+      /* ignore */
+    }
+  }, [acousticSegments]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_HAZARDS_KEY, JSON.stringify(hazardsList.slice(0, 60)));
+    } catch {
+      /* ignore */
+    }
+  }, [hazardsList]);
+
+  useEffect(() => {
+    if (!user) return;
+    let alive = true;
+    fetchAcousticObservations(acousticWindow)
+      .then(({ rows }) => {
+        if (!alive || !rows?.length) return;
+        setAcousticSegments((curr) => {
+          const merged = [...rows];
+          for (const item of curr) {
+            if (!merged.some((r) => r.segment_id === item.segment_id && r.time_window === item.time_window)) {
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+
+    fetchActiveHazards()
+      .then(({ rows }) => {
+        if (!alive || !rows?.length) return;
+        setHazardsList((curr) => {
+          const merged = [...rows];
+          for (const item of curr) {
+            if (!merged.some((r) => r.id === item.id)) merged.push(item);
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+
+    fetchCorroboratedRoadAnomalies()
+      .then(({ rows }) => {
+        if (alive && rows?.length) setRoadAnomalies(rows);
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+    };
+  }, [user, acousticWindow]);
+
+  useEffect(() => {
+    function stopAllAudio() {
+      clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+      audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+      audioStreamRef.current = null;
+      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+        audioCtxRef.current.close().catch(() => {});
+      }
+      audioCtxRef.current = null;
+      if (hasNativeAcousticSensing()) {
+        window.WayoraNative?.stopAcousticSensing?.();
+      }
+    }
+
+    const onNativeAcoustic = (ev) => {
+      const d = ev?.detail;
+      if (!d) return;
+      if (d.soundCategory) setMicCategory(d.soundCategory);
+      if (d.soundLevelBand) setMicBand(d.soundLevelBand);
+      if (Number.isFinite(Number(d.confidence))) setMicConfidence(Number(d.confidence));
+      if (Number.isFinite(Number(d.db))) setMicDb(Math.round(Number(d.db)));
+    };
+    window.addEventListener("WAYORA_NATIVE_ACOUSTIC_OBSERVATION", onNativeAcoustic);
+    return () => {
+      window.removeEventListener("WAYORA_NATIVE_ACOUSTIC_OBSERVATION", onNativeAcoustic);
+      stopAllAudio();
+    };
+  }, []);
+
+  // Init MapLibre multi-layer operations map (Presence + Acoustic + Hazards)
   useEffect(() => {
     if (!user || !mapEl.current) return;
     const c = new AbortController();
@@ -1168,6 +1569,42 @@ export function CommunityHub({
             type: "geojson",
             data: { type: "FeatureCollection", features: [] },
           });
+          m.addSource("acoustic-segments", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          });
+          m.addSource("hazard-markers", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          });
+
+          // Acoustic glow layer
+          m.addLayer({
+            id: "acoustic-halo",
+            type: "circle",
+            source: "acoustic-segments",
+            paint: {
+              "circle-radius": 24,
+              "circle-color": ["get", "color"],
+              "circle-opacity": theme === "light" ? 0.16 : 0.2,
+              "circle-stroke-width": 1.2,
+              "circle-stroke-color": ["get", "color"],
+              "circle-stroke-opacity": 0.45,
+            },
+          });
+          m.addLayer({
+            id: "acoustic-dot",
+            type: "circle",
+            source: "acoustic-segments",
+            paint: {
+              "circle-radius": 6,
+              "circle-color": ["get", "color"],
+              "circle-stroke-width": 1.5,
+              "circle-stroke-color": theme === "light" ? "#ffffff" : "#0b1113",
+            },
+          });
+
+          // Human presence layer
           m.addLayer({
             id: "intensity-halo",
             type: "circle",
@@ -1175,7 +1612,7 @@ export function CommunityHub({
             paint: {
               "circle-radius": ["*", ["get", "intensity"], 16],
               "circle-color": ["get", "color"],
-              "circle-opacity": theme === "light" ? 0.2 : 0.24,
+              "circle-opacity": theme === "light" ? 0.18 : 0.22,
             },
           });
           m.addLayer({
@@ -1189,16 +1626,85 @@ export function CommunityHub({
               "circle-stroke-color": theme === "light" ? "#ffffff" : "#0b1113",
             },
           });
+
+          // Environmental & 2W Road hazards layer
+          m.addLayer({
+            id: "hazard-ring",
+            type: "circle",
+            source: "hazard-markers",
+            paint: {
+              "circle-radius": 13,
+              "circle-color": ["get", "color"],
+              "circle-opacity": 0.18,
+              "circle-stroke-width": 1.8,
+              "circle-stroke-color": ["get", "color"],
+            },
+          });
+          m.addLayer({
+            id: "hazard-dot",
+            type: "circle",
+            source: "hazard-markers",
+            paint: {
+              "circle-radius": 5,
+              "circle-color": ["get", "color"],
+              "circle-stroke-width": 1.5,
+              "circle-stroke-color": theme === "light" ? "#ffffff" : "#0b1113",
+            },
+          });
+
           m.on("click", "intensity-dot", (ev) => {
             const props = ev.features?.[0]?.properties;
             if (!props) return;
+            if (props.areaName) {
+              setAreaFilter(props.areaName);
+              setInspectorDismissed(false);
+            }
             new maplibregl.Popup({ maxWidth: "240px" })
               .setLngLat(ev.features[0].geometry.coordinates)
               .setHTML(
-                `<div class="ch-map-pop"><strong>${props.displayName}</strong><span>${props.genderBadge ? props.genderBadge + " · " : ""}${props.areaName}</span><p>${props.note}</p></div>`,
+                `<div class="ch-map-pop"><strong>${escapeHtml(props.displayName)}</strong><span>${props.genderBadge ? escapeHtml(props.genderBadge) + " · " : ""}${escapeHtml(props.areaName)}</span><p>${escapeHtml(props.note)}</p></div>`,
               )
               .addTo(m);
           });
+
+          m.on("click", "acoustic-dot", (ev) => {
+            const props = ev.features?.[0]?.properties;
+            if (!props) return;
+            if (props.areaName) {
+              setAreaFilter(props.areaName);
+              setInspectorDismissed(false);
+            }
+            new maplibregl.Popup({ maxWidth: "240px" })
+              .setLngLat(ev.features[0].geometry.coordinates)
+              .setHTML(
+                `<div class="ch-map-pop"><strong>${escapeHtml(props.title)}</strong><span>${escapeHtml(props.subtitle)}</span><p>${escapeHtml(props.meta)}</p></div>`,
+              )
+              .addTo(m);
+          });
+
+          m.on("click", "hazard-ring", (ev) => {
+            const props = ev.features?.[0]?.properties;
+            if (!props) return;
+            if (props.areaName) {
+              setAreaFilter(props.areaName);
+              setInspectorDismissed(false);
+            }
+            new maplibregl.Popup({ maxWidth: "250px" })
+              .setLngLat(ev.features[0].geometry.coordinates)
+              .setHTML(
+                `<div class="ch-map-pop"><strong>${escapeHtml(props.title)}</strong><span>${escapeHtml(props.severity)} · ${escapeHtml(props.statusLabel)}</span><p>${escapeHtml(props.desc)}</p></div>`,
+              )
+              .addTo(m);
+          });
+
+          for (const layerId of ["intensity-dot", "acoustic-dot", "hazard-ring"]) {
+            m.on("mouseenter", layerId, () => {
+              m.getCanvas().style.cursor = "pointer";
+            });
+            m.on("mouseleave", layerId, () => {
+              m.getCanvas().style.cursor = "";
+            });
+          }
           setMapReady(true);
         });
       } catch {
@@ -1215,35 +1721,140 @@ export function CommunityHub({
 
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
+    const m = mapRef.current;
     const isLightTheme = theme === "light";
-    const active = presenceList.filter((p) => p.expiresAt > Date.now());
-    const features = active.map((p) => ({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: p.coords },
-      properties: {
-        displayName: p.displayName,
-        genderBadge: p.genderBadge || "",
-        areaName: p.areaName,
-        note: p.note,
-        intensity: p.intensity || 2,
-        color:
-          p.intensity >= 3
-            ? isLightTheme
-              ? "#16a34a"
-              : "#c5f36a"
-            : p.intensity === 2
+    const now = Date.now();
+
+    const activePresence = overlayVisible.presence
+      ? presenceList.filter((p) => {
+          if (p.expiresAt <= now) return false;
+          const lvl = p.intensity || 2;
+          if (lvl >= 3 && !mapLayers.high) return false;
+          if (lvl === 2 && !mapLayers.steady) return false;
+          if (lvl <= 1 && !mapLayers.quiet) return false;
+          if (
+            onlyCorridor &&
+            areaFilter !== "All" &&
+            String(p.areaName || "").toLowerCase() !== areaFilter.toLowerCase()
+          ) {
+            return false;
+          }
+          return true;
+        })
+      : [];
+
+    m.getSource("human-intensity")?.setData({
+      type: "FeatureCollection",
+      features: activePresence.map((p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: p.coords },
+        properties: {
+          displayName: p.displayName,
+          genderBadge: p.genderBadge || "",
+          areaName: p.areaName,
+          note: p.note,
+          intensity: p.intensity || 2,
+          color:
+            p.intensity >= 3
               ? isLightTheme
-                ? "#0284c7"
-                : "#38bdf8"
-              : isLightTheme
-                ? "#d97706"
-                : "#f59e0b",
-      },
-    }));
-    mapRef.current
-      .getSource("human-intensity")
-      ?.setData({ type: "FeatureCollection", features });
-  }, [mapReady, presenceList, theme]);
+                ? "#16a34a"
+                : "#c5f36a"
+              : p.intensity === 2
+                ? isLightTheme
+                  ? "#0284c7"
+                  : "#38bdf8"
+                : isLightTheme
+                  ? "#d97706"
+                  : "#f59e0b",
+        },
+      })),
+    });
+
+    const activeAcoustic = overlayVisible.acoustic
+      ? acousticSegments.filter(
+          (o) =>
+            (!o.time_window || o.time_window === acousticWindow) &&
+            Number.isFinite(Number(o.center_lon)) &&
+            Number.isFinite(Number(o.center_lat)),
+        )
+      : [];
+
+    m.getSource("acoustic-segments")?.setData({
+      type: "FeatureCollection",
+      features: activeAcoustic.map((o) => {
+        const band = classifyActivityVisualBand(o);
+        const color =
+          ACOUSTIC_BAND_COLORS[band] ||
+          (o.sound_level_band === "high"
+            ? "#f59e0b"
+            : o.sound_level_band === "quiet"
+              ? "#38bdf8"
+              : "#a3e635");
+        return {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [Number(o.center_lon), Number(o.center_lat)] },
+          properties: {
+            areaName: o.areaName || "",
+            title: ACOUSTIC_CATEGORIES[o.sound_category] || "Acoustic Soundscape",
+            subtitle: `${o.areaName ? o.areaName + " · " : ""}${ACOUSTIC_BAND_LABELS[band] || "Soundscape"}`,
+            meta: `${o.estimated_db ? `~${o.estimated_db} dB · ` : ""}${o.observation_count || 1} local pass(es)`,
+            color,
+          },
+        };
+      }),
+    });
+
+    const activeHazardPts = overlayVisible.hazards
+      ? [
+          ...hazardsList.filter(
+            (h) => Number.isFinite(Number(h.longitude)) && Number.isFinite(Number(h.latitude)),
+          ),
+          ...roadAnomalies
+            .filter((r) => Number.isFinite(Number(r.longitude)) && Number.isFinite(Number(r.latitude)))
+            .map((r) => ({
+              id: `road-${r.segment_key}`,
+              hazard_type: r.anomaly_type,
+              severity: "moderate",
+              verification_status: r.status || "corroborated",
+              longitude: r.longitude,
+              latitude: r.latitude,
+              areaName: "Road Segment",
+              description: `${ANOMALY_LABELS[r.anomaly_type] || r.anomaly_type} flagged across ${r.distinct_journeys || 2} commuter rides.`,
+            })),
+        ]
+      : [];
+
+    m.getSource("hazard-markers")?.setData({
+      type: "FeatureCollection",
+      features: activeHazardPts.map((h) => {
+        const meta = HAZARD_TYPES[h.hazard_type];
+        return {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [Number(h.longitude), Number(h.latitude)] },
+          properties: {
+            areaName: h.areaName || "",
+            title: meta?.label || ANOMALY_LABELS[h.hazard_type] || "Street Hazard",
+            severity: String(h.severity || "moderate").toUpperCase(),
+            statusLabel: VERIFICATION_LABELS[h.verification_status] || "Reported",
+            desc: h.description || "Commuter reported surface hazard.",
+            color: meta?.color || "#ef4444",
+          },
+        };
+      }),
+    });
+  }, [
+    mapReady,
+    presenceList,
+    acousticSegments,
+    acousticWindow,
+    hazardsList,
+    roadAnomalies,
+    theme,
+    mapLayers,
+    overlayVisible,
+    onlyCorridor,
+    areaFilter,
+  ]);
 
   function readCurrentGpsPosition(onSuccess, onFailure) {
     if (!navigator.geolocation) {
@@ -1326,6 +1937,7 @@ export function CommunityHub({
         setLiveGpsActive(true);
         setLiveGpsExpiresAt(expiresAt);
         setNowTick(Date.now());
+        emitWavyState("navigating", 2400);
         setPresenceList((curr) => [
           myLiveEntry,
           ...curr.filter((p) => p.id !== "me-live"),
@@ -1370,6 +1982,7 @@ export function CommunityHub({
       (errMsg) => {
         setLiveGpsLoading(false);
         setLiveGpsError(errMsg);
+        emitWavyState("alert", 2000);
       },
     );
   }
@@ -1377,11 +1990,14 @@ export function CommunityHub({
   function detectMyApproximateStreet() {
     setLocError("");
     setLocatingGps(true);
+    emitWavyState("searching", 4500);
     readCurrentGpsPosition(
       (rawCoords) => {
         setLocatingGps(false);
         const fuzzed = fuzzStreetCoords(rawCoords);
         setShareCoords(fuzzed);
+        setPostPickerCoords(fuzzed);
+        emitWavyState("safe", 1800);
         mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
         reverse(fuzzed)
           .then((label) => {
@@ -1395,7 +2011,8 @@ export function CommunityHub({
       },
       () => {
         setLocatingGps(false);
-        setLocError("Could not read GPS — search any place or click Pick on map.");
+        emitWavyState("idle");
+        setLocError("Could not read GPS — search any place or click Choose on map.");
       },
     );
   }
@@ -1470,13 +2087,18 @@ export function CommunityHub({
       createdAt: Date.now(),
     };
     setPosts((curr) => [entry, ...curr]);
+    emitWavyState("thinking", 2500);
     if (COOLDOWN_CATEGORIES.has(initialTag)) {
       setCooldowns((prev) => recordPostCooldown(areaName, initialTag, prev));
     }
-    if (!overrideBody) setNewPostText("");
+    if (!overrideBody) {
+      setNewPostText("");
+      setActiveModal((curr) => (curr === "post" ? "" : curr));
+    }
 
     // Background Gemini verification: keeps posting instant & spam-free
     verifyPostTagWithGemini(text, initialTag).then((refinedTag) => {
+      emitWavyState("community", 2600);
       if (!refinedTag) return;
       setPosts((curr) =>
         curr.map((item) =>
@@ -1568,9 +2190,19 @@ export function CommunityHub({
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return posts.filter((p) => {
+    const now = Date.now();
+    const windowMs =
+      timeWindow === "1h"
+        ? ONE_HOUR_MS
+        : timeWindow === "6h"
+          ? 6 * ONE_HOUR_MS
+          : timeWindow === "24h"
+            ? 24 * ONE_HOUR_MS
+            : 0;
+    const list = posts.filter((p) => {
       if (areaFilter !== "All" && p.areaName !== areaFilter) return false;
       if (catFilter !== "All" && p.category !== catFilter) return false;
+      if (windowMs && now - (p.createdAt || 0) > windowMs) return false;
       if (
         q &&
         !p.body.toLowerCase().includes(q) &&
@@ -1581,7 +2213,16 @@ export function CommunityHub({
       }
       return true;
     });
-  }, [posts, areaFilter, catFilter, searchQuery]);
+    const sorted = [...list];
+    if (sortBy === "helpful") {
+      sorted.sort((a, b) => (b.helpfulCount || 0) - (a.helpfulCount || 0));
+    } else if (sortBy === "discussed") {
+      sorted.sort((a, b) => (b.replies?.length || 0) - (a.replies?.length || 0));
+    } else {
+      sorted.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    }
+    return sorted;
+  }, [posts, areaFilter, catFilter, searchQuery, timeWindow, sortBy]);
 
   const liveMinsLeft =
     liveGpsActive && liveGpsExpiresAt
@@ -1608,20 +2249,549 @@ export function CommunityHub({
     }
     return Object.entries(counts)
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 4);
+      .slice(0, 5);
   }, [presenceList, posts]);
+
+  const maxAreaDensity = useMemo(
+    () => Math.max(1, ...areaDensity.map(([, v]) => v)),
+    [areaDensity],
+  );
 
   const previewMeta = COMMUNITY_STAGE_META[previewStage] || COMMUNITY_STAGE_META.active;
 
-  function focusAreaOnMapAndFeed(areaName) {
-    setAreaFilter((curr) => (curr === areaName ? "All" : areaName));
-    const match = presenceList.find(
-      (p) => p.areaName?.toLowerCase() === areaName.toLowerCase() && Array.isArray(p.coords),
+  const activeBeacons = useMemo(
+    () => presenceList.filter((p) => p.expiresAt > nowTick),
+    [presenceList, nowTick],
+  );
+
+  const visibleBeacons = useMemo(
+    () =>
+      activeBeacons.filter((p) => {
+        const lvl = p.intensity || 2;
+        if (lvl >= 3 && !mapLayers.high) return false;
+        if (lvl === 2 && !mapLayers.steady) return false;
+        if (lvl <= 1 && !mapLayers.quiet) return false;
+        if (
+          onlyCorridor &&
+          areaFilter !== "All" &&
+          String(p.areaName || "").toLowerCase() !== areaFilter.toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [activeBeacons, mapLayers, onlyCorridor, areaFilter],
+  );
+
+  const categoryCounts = useMemo(() => {
+    const map = { All: posts.length };
+    for (const c of COMMUNITY_CATEGORIES) map[c] = 0;
+    for (const p of posts) {
+      map[p.category] = (map[p.category] || 0) + 1;
+    }
+    return map;
+  }, [posts]);
+
+  const recentContributors = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const b of activeBeacons) {
+      const name = b.displayName || "Commuter";
+      if (seen.has(name)) continue;
+      seen.add(name);
+      list.push({
+        id: b.id,
+        name,
+        area: b.areaName,
+        note: b.note,
+        intensity: b.intensity,
+        coords: b.coords,
+      });
+    }
+    return list.slice(0, 6);
+  }, [activeBeacons]);
+
+  const activeCorridorName =
+    areaFilter !== "All" ? areaFilter : postLocations[0]?.area || "";
+
+  const corridorStats = useMemo(() => {
+    if (!activeCorridorName) return null;
+    const areaLower = activeCorridorName.toLowerCase();
+    const areaPosts = posts.filter((p) => p.areaName === activeCorridorName);
+    const activeCount = areaPosts.filter(
+      (p) => p.category === "Active Crowd" || p.category === "Safe Check-in",
+    ).length;
+    const quietCount = areaPosts.filter(
+      (p) => p.category === "Quiet / Dark Stretch",
+    ).length;
+    const opsCount = Math.max(0, areaPosts.length - activeCount - quietCount);
+    const beaconsHere = activeBeacons.filter(
+      (b) => String(b.areaName || "").toLowerCase() === areaLower,
     );
+    const acousticHere = acousticSegments.filter(
+      (a) =>
+        (!a.time_window || a.time_window === acousticWindow) &&
+        String(a.areaName || "").toLowerCase() === areaLower,
+    );
+    const hazardsHere = hazardsList.filter(
+      (h) => String(h.areaName || "").toLowerCase() === areaLower,
+    );
+    const total = Math.max(1, areaPosts.length);
+    const latestCoords =
+      beaconsHere[0]?.coords ||
+      (acousticHere[0] ? [acousticHere[0].center_lon, acousticHere[0].center_lat] : null) ||
+      (hazardsHere[0] ? [hazardsHere[0].longitude, hazardsHere[0].latitude] : null) ||
+      shareCoords;
+    return {
+      name: activeCorridorName,
+      totalPosts: areaPosts.length,
+      activeCount,
+      quietCount,
+      opsCount,
+      activePct: Math.round((activeCount / total) * 100),
+      quietPct: Math.round((quietCount / total) * 100),
+      opsPct: Math.max(
+        0,
+        100 - Math.round((activeCount / total) * 100) - Math.round((quietCount / total) * 100),
+      ),
+      beaconCount: beaconsHere.length,
+      acousticCount: acousticHere.length,
+      topAcoustic: acousticHere[0] || null,
+      hazardCount: hazardsHere.length,
+      latestCoords,
+    };
+  }, [activeCorridorName, posts, activeBeacons, acousticSegments, acousticWindow, hazardsList, shareCoords]);
+
+  // Live Open-Meteo passing weather check for the inspected street corridor
+  useEffect(() => {
+    if (!user || !corridorStats?.latestCoords) return;
+    const [lon, lat] = corridorStats.latestCoords;
+    const ac = new AbortController();
+    fetchOpenMeteoSegmentWeather(lon, lat, Date.now(), ac.signal)
+      .then((wx) => {
+        if (!ac.signal.aborted && wx) setCorridorWeather(wx);
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, [user, corridorStats?.name, corridorStats?.latestCoords?.[0], corridorStats?.latestCoords?.[1]]);
+
+  const visibleAcousticSegments = useMemo(
+    () =>
+      acousticSegments.filter(
+        (o) => !o.time_window || o.time_window === acousticWindow,
+      ),
+    [acousticSegments, acousticWindow],
+  );
+
+  const combinedHazardsCount = hazardsList.length + roadAnomalies.length;
+
+  const hasActiveFilter =
+    catFilter !== "All" ||
+    areaFilter !== "All" ||
+    timeWindow !== "all" ||
+    searchQuery.trim().length > 0;
+
+  function resetAllFilters() {
+    setCatFilter("All");
+    setAreaFilter("All");
+    setTimeWindow("all");
+    setSearchQuery("");
+  }
+
+  function toggleLayer(key) {
+    setMapLayers((curr) => ({ ...curr, [key]: !curr[key] }));
+  }
+
+  function toggleOverlayLayer(key) {
+    setOverlayVisible((curr) => ({ ...curr, [key]: !curr[key] }));
+  }
+
+  function focusAreaOnMapAndFeed(areaName) {
+    setAreaFilter((curr) => {
+      const next = curr === areaName ? "All" : areaName;
+      if (next !== "All") setInspectorDismissed(false);
+      return next;
+    });
+    const match =
+      presenceList.find(
+        (p) => p.areaName?.toLowerCase() === areaName.toLowerCase() && Array.isArray(p.coords),
+      ) ||
+      acousticSegments.find(
+        (a) => a.areaName?.toLowerCase() === areaName.toLowerCase() && Number.isFinite(a.center_lon),
+      );
     if (match) {
-      mapRef.current?.flyTo({ center: match.coords, zoom: 14 });
+      const center = match.coords || [match.center_lon, match.center_lat];
+      mapRef.current?.flyTo({ center, zoom: 14 });
     }
   }
+
+  function stopWebAcousticMeter() {
+    clearInterval(audioTimerRef.current);
+    audioTimerRef.current = null;
+    audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+    audioStreamRef.current = null;
+    if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+      audioCtxRef.current.close().catch(() => {});
+    }
+    audioCtxRef.current = null;
+    if (hasNativeAcousticSensing()) {
+      window.WayoraNative?.stopAcousticSensing?.();
+    }
+    setMicActive(false);
+    emitWavyState("idle");
+  }
+
+  async function toggleAcousticMeter() {
+    setMicError("");
+    if (micActive) {
+      stopWebAcousticMeter();
+      return;
+    }
+    if (hasNativeAcousticSensing()) {
+      try {
+        window.WayoraNative.startAcousticSensing();
+        setMicActive(true);
+        emitWavyState("acoustic");
+      } catch {
+        setMicError("Native acoustic sensor could not start — select ambience manually below.");
+      }
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMicError("Microphone access unavailable in this browser — pick ambience manually below.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+
+      audioStreamRef.current = stream;
+      audioCtxRef.current = ctx;
+      setMicActive(true);
+      emitWavyState("acoustic");
+
+      const timeBuf = new Uint8Array(analyser.fftSize);
+      const freqBuf = new Uint8Array(analyser.frequencyBinCount);
+
+      audioTimerRef.current = setInterval(() => {
+        analyser.getByteTimeDomainData(timeBuf);
+        analyser.getByteFrequencyData(freqBuf);
+        let sumSq = 0;
+        for (let i = 0; i < timeBuf.length; i++) {
+          const v = (timeBuf[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / timeBuf.length);
+        const estDb = Math.max(32, Math.min(92, Math.round(92 + 20 * Math.log10(Math.max(rms, 0.001)))));
+
+        let lowEnergy = 0;
+        let midEnergy = 0;
+        for (let i = 1; i < Math.min(80, freqBuf.length); i++) {
+          if (i < 16) lowEnergy += freqBuf[i];
+          else midEnergy += freqBuf[i];
+        }
+        let band = "moderate";
+        let cat = "moderate_traffic";
+        let conf = 0.78;
+        if (estDb < 46) {
+          band = "quiet";
+          cat = "quiet_ambient";
+          conf = 0.81;
+        } else if (estDb < 57) {
+          band = "moderate";
+          cat = midEnergy > lowEnergy * 1.1 ? "general_crowd" : "light_traffic";
+          conf = 0.79;
+        } else if (estDb < 70) {
+          band = "moderate";
+          cat = midEnergy > lowEnergy * 1.3 ? "general_crowd" : "moderate_traffic";
+          conf = 0.83;
+        } else {
+          band = "high";
+          cat = estDb >= 80 ? "construction_activity" : "heavy_traffic";
+          conf = 0.86;
+        }
+        setMicDb(estDb);
+        setMicBand(band);
+        setMicCategory(cat);
+        setMicConfidence(conf);
+      }, 280);
+    } catch {
+      setMicError("Mic permission declined — choose street ambience manually below instead.");
+    }
+  }
+
+  async function handleShareAcoustic(e) {
+    if (e) e.preventDefault();
+    if (!user) return;
+    setAcousticSubmitting(true);
+    setAcousticMsg("");
+    const areaLabel = shareArea.trim() || activeCorridorName || "Local Corridor";
+    const coords = fuzzStreetCoords(liveGpsCoords || shareCoords);
+    const segId = `seg_${Math.round(coords[1] * 350)}_${Math.round(coords[0] * 350)}`;
+    const bandValue =
+      micCategory === "quiet_ambient"
+        ? "quiet"
+        : micCategory === "heavy_traffic" || micCategory === "construction_activity" || micCategory === "unusually_loud"
+          ? "high"
+          : micBand;
+
+    const newObs = {
+      segment_id: segId,
+      areaName: areaLabel,
+      center_lon: coords[0],
+      center_lat: coords[1],
+      sound_category: micCategory,
+      sound_level_band: bandValue,
+      confidence: micConfidence,
+      observation_count: 2,
+      contributing_sessions: 1,
+      estimated_db: micDb,
+      time_window: acousticWindow,
+      last_observed_at: new Date().toISOString(),
+    };
+
+    try {
+      await submitAggregatedAcousticObservation({
+        coords,
+        soundCategory: micCategory,
+        confidence: micConfidence,
+        soundLevelBand: bandValue,
+        sourceType: hasNativeAcousticSensing() ? "ondevice_dsp" : "web_audio_spectrum",
+      }).catch(() => {});
+
+      setAcousticSegments((curr) => [
+        newObs,
+        ...curr.filter((s) => !(s.segment_id === segId && s.time_window === acousticWindow)),
+      ]);
+      setOverlayVisible((prev) => ({ ...prev, acoustic: true }));
+      mapRef.current?.flyTo({ center: coords, zoom: 14 });
+
+      if (alsoPostAcoustic) {
+        const readable = ACOUSTIC_CATEGORIES[micCategory] || micCategory;
+        await submitPost(
+          null,
+          `Soundscape at ${areaLabel}: ${readable} (~${micDb} dB ambient level, zero audio saved).`,
+          bandValue === "quiet" ? "Quiet / Dark Stretch" : "Active Crowd",
+          areaLabel,
+        );
+      }
+      setAcousticMsg(`Shared acoustic snapshot for ${areaLabel} (~${micDb} dB).`);
+      emitWavyState("safe", 2400);
+      setTimeout(() => setAcousticMsg(""), 3800);
+    } finally {
+      setAcousticSubmitting(false);
+    }
+  }
+
+  async function handleSubmitHazard(e) {
+    if (e) e.preventDefault();
+    if (!user) return;
+    setHazardBusy(true);
+    setHazardMsg("");
+    const areaLabel = shareArea.trim() || activeCorridorName || "Local Corridor";
+    const coords = fuzzStreetCoords(liveGpsCoords || shareCoords);
+    const meta = HAZARD_TYPES[hazardType] || { label: hazardType };
+    const cleanDesc =
+      hazardDesc.trim() ||
+      `${meta.label} reported on ${areaLabel} — watch footing / 2W braking distance.`;
+
+    const localHazard = {
+      id: `haz-${Date.now()}`,
+      hazard_type: hazardType,
+      severity: hazardSeverity,
+      verification_status: "reported",
+      areaName: areaLabel,
+      longitude: coords[0],
+      latitude: coords[1],
+      affected_modes: hazardModes.length ? hazardModes : ["walk", "scooter"],
+      description: cleanDesc,
+      corroboration_count: 1,
+      observed_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 18 * ONE_HOUR_MS).toISOString(),
+    };
+
+    try {
+      await submitHazardObservation({
+        hazard_type: hazardType,
+        latitude: coords[1],
+        longitude: coords[0],
+        affected_modes: localHazard.affected_modes,
+        severity: hazardSeverity,
+        description: cleanDesc,
+      }).catch(() => {});
+
+      setHazardsList((curr) => [localHazard, ...curr]);
+      setOverlayVisible((prev) => ({ ...prev, hazards: true }));
+      mapRef.current?.flyTo({ center: coords, zoom: 14 });
+      setHazardDesc("");
+      setHazardMsg(`Logged ${meta.label} (${hazardSeverity}) near ${areaLabel}.`);
+      emitWavyState("hazard", 2800);
+      setTimeout(() => setHazardMsg(""), 3800);
+    } finally {
+      setHazardBusy(false);
+    }
+  }
+
+  async function handleCorroborateHazard(h) {
+    if (!h?.id || corroboratedIds[h.id]) return;
+    setCorroboratedIds((curr) => ({ ...curr, [h.id]: true }));
+    setHazardsList((curr) =>
+      curr.map((item) =>
+        item.id === h.id
+          ? {
+              ...item,
+              corroboration_count: (item.corroboration_count || 1) + 1,
+              verification_status:
+                (item.corroboration_count || 1) + 1 >= 2 ? "corroborated" : item.verification_status,
+            }
+          : item,
+      ),
+    );
+    if (!String(h.id).startsWith("seed-") && !String(h.id).startsWith("haz-")) {
+      corroborateHazardObservation(h.id, "confirm").catch(() => {});
+    }
+  }
+
+  function handleQuickCorridorVote(corridorName, intensityLvl) {
+    if (!user) return;
+    const match = presenceList.find(
+      (p) => p.areaName?.toLowerCase() === corridorName.toLowerCase() && Array.isArray(p.coords),
+    );
+    const coords = fuzzStreetCoords(match?.coords || shareCoords);
+    const labelText =
+      intensityLvl >= 3
+        ? "Busy evening crowd & open shops"
+        : intensityLvl === 2
+          ? "Steady pedestrian movement"
+          : "Quiet stretch reported by commuter";
+    const entry = {
+      id: "me-report",
+      displayName: displayName.split(" ")[0],
+      genderBadge: profile.gender && profile.gender !== "Prefer not to say" ? profile.gender : "",
+      areaName: corridorName,
+      coords,
+      note: labelText,
+      intensity: intensityLvl,
+      expiresAt: Date.now() + 2 * ONE_HOUR_MS,
+    };
+    setReportPulseShared(true);
+    setShareArea(corridorName);
+    setShareIntensity(intensityLvl);
+    setShareNote(labelText);
+    setPresenceList((curr) => [entry, ...curr.filter((p) => p.id !== "me-report")]);
+    mapRef.current?.flyTo({ center: coords, zoom: 14 });
+    setQuickVoteMsg(`Pinned "${intensityLvl >= 3 ? "Busy" : intensityLvl === 2 ? "Steady" : "Quiet"}" pulse at ${corridorName}`);
+    setTimeout(() => setQuickVoteMsg(""), 3200);
+  }
+
+  // Trigger map resize cleanly if user switches to Map tab on mobile
+  useEffect(() => {
+    if (mobileTab === "map" && mapRef.current) {
+      requestAnimationFrame(() => mapRef.current?.resize());
+    }
+  }, [mobileTab]);
+
+  const getCommunityVoiceContext = () => ({
+    screen: "community",
+    activeCorridor: activeCorridorName || "All Bengaluru corridors",
+    categoryFilter: catFilter,
+    weather: corridorWeather
+      ? {
+          temperatureC: corridorWeather.temperatureC,
+          condition: corridorWeather.condition,
+          precipitationMm: corridorWeather.precipitationMm,
+        }
+      : null,
+    corridorStats: corridorStats
+      ? {
+          name: corridorStats.name,
+          totalPosts: corridorStats.totalPosts,
+          activeCrowdCount: corridorStats.activeCount,
+          quietStretchCount: corridorStats.quietCount,
+          beaconCount: corridorStats.beaconCount,
+          acousticCount: corridorStats.acousticCount,
+          hazardCount: corridorStats.hazardCount,
+        }
+      : null,
+    recentReports: posts.slice(0, 8).map((p) => ({
+      author: p.authorName,
+      area: p.areaName,
+      category: p.category,
+      note: p.body,
+      helpfulCount: p.helpfulCount || 0,
+    })),
+    activeBeacons: activeBeacons.slice(0, 6).map((b) => ({
+      area: b.areaName,
+      note: b.note,
+      intensity: b.intensity,
+    })),
+    acousticSegments: visibleAcousticSegments.slice(0, 5).map((a) => ({
+      area: a.areaName,
+      category: ACOUSTIC_CATEGORIES[a.sound_category] || a.sound_category,
+      estimatedDb: a.estimated_db,
+    })),
+    activeHazards: hazardsList.slice(0, 6).map((h) => ({
+      area: h.areaName,
+      type: HAZARD_TYPES[h.hazard_type]?.label || h.hazard_type,
+      severity: h.severity,
+      description: h.description,
+    })),
+  });
+
+  const handleCommunityVoiceToolCall = async (name, args = {}) => {
+    if (name === "open_navigation_screen") {
+      const target = String(args?.screen || "/explore").trim();
+      if (target && target !== window.location.pathname) {
+        window.location.assign(target);
+      }
+      return { ok: true, navigatedTo: target };
+    }
+    if (name === "filter_corridor" || name === "search_corridor") {
+      const q = String(args?.corridor || args?.query || "").trim();
+      if (q) {
+        focusAreaOnMapAndFeed(q);
+        return { ok: true, focusedCorridor: q };
+      }
+    }
+    if (name === "open_community_action") {
+      const act = String(args?.action || "post").toLowerCase();
+      if (act === "beacon" || act === "live") setActiveModal("beacon");
+      else if (act === "acoustic" || act === "sound") setActiveModal("acoustic");
+      else if (act === "hazard" || act === "flood") setActiveModal("hazard");
+      else if (act === "map") setMobileTab("map");
+      else setActiveModal("post");
+      return { ok: true, opened: act };
+    }
+    if (name === "get_live_gps") {
+      detectMyApproximateStreet();
+      return { ok: true, requested: true };
+    }
+    return { ok: true, info: "Community context returned from current live feed." };
+  };
+
+  const communityStarterPrompts = useMemo(
+    () => [
+      {
+        label: `Any quiet stretches near ${activeCorridorName || "Indiranagar"}?`,
+        prompt: `Are there any quiet or dark stretches reported near ${activeCorridorName || "Indiranagar"} right now, and what streets are active instead?`,
+      },
+      {
+        label: "Where are open shops & busy crowds?",
+        prompt: "Summarize which corridors currently have the most active crowds, open medical/shops, and live commuter beacons.",
+      },
+      {
+        label: "Check hazards & evening soundscape",
+        prompt: "Tell me about active hazards, flooded lanes, and noise/crowd soundscape observations reported nearby tonight.",
+      },
+    ],
+    [activeCorridorName],
+  );
 
   return (
     <main className="ch-shell">
@@ -1630,21 +2800,39 @@ export function CommunityHub({
         <div className="wrap ch-header-inner">
           <div className="ch-brand-title">
             <small className="kicker">WAYORA COMMUNITY CIRCLE</small>
-            <h1>Street Pulse &amp; Live Field Notes</h1>
+            <h1>Community Intel &amp; Street Pulse</h1>
+            <p className="ch-mobile-sub">
+              <span className="ch-live-status-dot" aria-hidden="true" />
+              Bengaluru · {activeBeacons.length} beacons · {posts.length} street updates
+            </p>
           </div>
 
           {user && (
             <div className="ch-header-actions">
-              <div className="ch-header-telemetry" aria-label="Network activity summary">
-                <span>
-                  <strong>{presenceList.filter((p) => p.expiresAt > Date.now()).length}</strong>{" "}
-                  live beacons
-                </span>
-                <span>
-                  <strong>{posts.length}</strong> corridor notes
-                </span>
-                <span>~120 m privacy grid</span>
-              </div>
+              <button
+                type="button"
+                className={`ch-hdr-beacon-btn ${liveGpsActive ? "is-live" : ""}`}
+                onClick={() => {
+                  setActiveModal((curr) => (curr === "beacon" ? "" : "beacon"));
+                  if (document.documentElement.classList.contains("wayora-native-app")) {
+                    setCommunityPopup("live");
+                  }
+                }}
+              >
+                <LocateFixed size={15} />
+                <span>{liveGpsActive ? `Live · ${liveTimeText}` : isMobileView ? "Live" : "Share Live (~120 m)"}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ch-hdr-report-btn"
+                onClick={() => setActiveModal((curr) => (curr === "post" ? "" : "post"))}
+              >
+                <Plus size={15} />
+                <span>{isMobileView ? "Report" : "Post Street Update"}</span>
+              </button>
+
+              {/* Compact Native App Launchers */}
               <button
                 type="button"
                 className="ch-action-launch"
@@ -1851,7 +3039,11 @@ export function CommunityHub({
           </div>
         </section>
       ) : (
-        <section className={`wrap ch-workspace ${communityPopup ? `ch-popup-${communityPopup}` : ""}`}>
+        <section
+          className={`wrap ch-workspace ch-v2-workspace ${
+            communityPopup ? `ch-popup-${communityPopup}` : ""
+          }`}
+        >
           {communityPopup && (
             <button
               type="button"
@@ -1860,531 +3052,1651 @@ export function CommunityHub({
               onClick={() => setCommunityPopup("")}
             />
           )}
-          {/* LIVE GPS STREET ACTIVITY DOCK (GPS-ONLY ON APPROVAL, 30-MIN INTERVALS) */}
-          <div className={`ch-card ch-live-activity-hero ${liveGpsActive ? "is-broadcasting" : ""}`}>
+
+          {/* FROSTED GLASS UTILITY DOCK (Zero Redundant Beacon Card — Acoustic, Hazards & Co-Ride) */}
+          <div className="ch-glass-dock" role="region" aria-label="Street sensing and commuter tools">
             <button
               type="button"
-              className="ch-live-modal-close"
-              aria-label="Close live location popup"
-              onClick={() => setCommunityPopup("")}
+              className={`ch-dock-card ${activeModal === "acoustic" ? "is-open" : ""} ${micActive ? "is-live" : ""}`}
+              onClick={() => setActiveModal("acoustic")}
             >
-              ×
-            </button>
-            <div className="ch-card-head">
-              <div className="ch-hero-title-group">
-                <span>
-                  <LocateFixed size={17} /> Live Device Beacon
-                </span>
-                <small className="ch-hero-sub">
-                  Broadcasts real device GPS snapped to a ~120 m street cell so nearby commuters see
-                  live evening presence.
+              <div className="ch-dock-icon is-ac">
+                <Volume2 size={16} />
+              </div>
+              <div className="ch-dock-meta">
+                <strong>Acoustic Soundscape</strong>
+                <small>
+                  {micActive
+                    ? `Live ${micDb} dB · ${ACOUSTIC_CATEGORIES[micCategory] || micBand}`
+                    : `${visibleAcousticSegments.length} segments · zero audio stored`}
                 </small>
               </div>
-              <span className={`ch-live-badge ${liveGpsActive ? "on" : ""}`}>
-                {liveGpsActive ? (
-                  <>
-                    <Clock size={12} /> Broadcasting · {liveTimeText}
-                  </>
-                ) : (
-                  "Standby · ~120 m cell"
-                )}
-              </span>
-            </div>
+              <ArrowRight size={14} className="ch-dock-arrow" />
+            </button>
 
-            <div className="ch-live-hero-grid ch-live-hero-grid-2">
-              <label>
-                Broadcast window
-                <select
-                  value={liveGpsDurationMin}
-                  disabled={liveGpsActive}
-                  onChange={(e) => setLiveGpsDurationMin(Number(e.target.value))}
-                >
-                  {DURATION_OPTIONS.map((opt) => (
-                    <option key={opt.mins} value={opt.mins}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Detected live corridor
-                <input
-                  type="text"
-                  readOnly
-                  className="ch-readonly-gps"
-                  value={
-                    liveGpsActive && liveGpsArea
-                      ? liveGpsArea
-                      : "Auto-detected from device GPS when approved"
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="ch-live-hero-footer">
-              <label className="ch-anon-check">
-                <input
-                  type="checkbox"
-                  checked={liveGpsAnon}
-                  onChange={(e) => setLiveGpsAnon(e.target.checked)}
-                />
-                Broadcast anonymously
-              </label>
-
-              <button
-                type="button"
-                className={`primary ch-share-cta ${liveGpsActive ? "active" : ""}`}
-                disabled={liveGpsLoading}
-                onClick={toggleLiveGpsShare}
-              >
-                <LocateFixed size={15} />
-                {liveGpsLoading
-                  ? "Verifying device GPS…"
-                  : liveGpsActive
-                    ? `Stop Live Beacon (${liveTimeText})`
-                    : `Approve & Share Live Location (${DURATION_OPTIONS.find((d) => d.mins === liveGpsDurationMin)?.label || `${liveGpsDurationMin}m`})`}
-              </button>
-            </div>
-
-            {liveGpsError && <small className="ch-warn">{liveGpsError}</small>}
-            {liveGpsExpiredNotice && (
-              <div className="ch-expired-notice">
-                Your live GPS sharing window ended automatically. Approve again whenever you want
-                to resume broadcasting live street presence.
+            <button
+              type="button"
+              className={`ch-dock-card ${activeModal === "hazard" ? "is-open" : ""}`}
+              onClick={() => setActiveModal("hazard")}
+            >
+              <div className="ch-dock-icon is-hz">
+                <AlertTriangle size={16} />
               </div>
-            )}
-
-            {liveGpsActive && liveGpsArea && (
-              <div className="ch-presence-post-box">
-                <div className="ch-presence-post-head">
-                  <strong>Publish live note from {liveGpsArea}</strong>
-                  <span className="ch-timer-pill">GPS Verified · {liveTimeText}</span>
-                </div>
-                <textarea
-                  rows={2}
-                  value={presencePostText}
-                  onChange={(e) => setPresencePostText(e.target.value)}
-                  placeholder={`Share live lighting, shops, or crowd level at ${liveGpsArea}…`}
-                />
-                <div className="ch-presence-post-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() =>
-                      setPresencePostText(
-                        `Live from ${liveGpsArea}: ${
-                          liveGpsIntensity >= 3
-                            ? "steady evening footfall and open shops right now."
-                            : liveGpsIntensity === 2
-                              ? "moderate street movement and active main road traffic."
-                              : "stretch feels quiet right now — stay on main road."
-                        }${liveGpsNote.trim() ? ` (${liveGpsNote.trim()})` : ""}`,
-                      )
-                    }
-                  >
-                    Auto-fill corridor note
-                  </button>
-                  <button
-                    type="button"
-                    className="primary compact"
-                    disabled={!presencePostText.trim()}
-                    onClick={async () => {
-                      const ok = await submitPost(
-                        null,
-                        presencePostText,
-                        "Auto",
-                        liveGpsArea,
-                      );
-                      if (ok) {
-                        setPresencePostText("");
-                        setPresencePostSent(true);
-                        setTimeout(() => setPresencePostSent(false), 3000);
-                      }
-                    }}
-                  >
-                    <Send size={13} />{" "}
-                    {presencePostSent ? "Published ✓" : "Publish to feed"}
-                  </button>
-                </div>
+              <div className="ch-dock-meta">
+                <strong>Hazards &amp; 2W Surface</strong>
+                <small>{combinedHazardsCount} flood, trench &amp; bump alerts live</small>
               </div>
-            )}
+              <ArrowRight size={14} className="ch-dock-arrow" />
+            </button>
+
+            <button
+              type="button"
+              className="ch-dock-card is-coride"
+              onClick={() => setCoRideOpen(true)}
+            >
+              <div className="ch-dock-icon is-cr">
+                <CarFront size={16} />
+              </div>
+              <div className="ch-dock-meta">
+                <strong>Co-Ride Companion</strong>
+                <small>20-min QR auto/cab pair · Private Guardian</small>
+              </div>
+              <ArrowRight size={14} className="ch-dock-arrow" />
+            </button>
           </div>
 
-          <div className="ch-main-grid">
-          {/* LEFT: STREET INTENSITY RADAR & REPORT */}
-          <div className="ch-left-col">
-            <div className="ch-card ch-live-hero">
-              <button
-                type="button"
-                className="ch-live-modal-close"
-                aria-label="Close street pulse popup"
-                onClick={() => setCommunityPopup("")}
+          {/* GLASSY POPUP MODALS (Post Update w/ Map Picker, Live Beacon, Acoustic, Hazards) */}
+          {(activeModal || communityPopup === "live") && (
+            <div
+              className="ch-glass-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label={
+                activeModal === "post"
+                  ? "Post Street Update"
+                  : activeModal === "acoustic"
+                    ? "Acoustic Soundscape Studio"
+                    : activeModal === "hazard"
+                      ? "Report Street Hazard"
+                      : "Share Live Street Presence"
+              }
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setActiveModal("");
+                  setCommunityPopup("");
+                }
+              }}
+            >
+              <div
+                className={`ch-glass-modal ${
+                  activeModal === "acoustic" || activeModal === "hazard" ? "is-wide" : ""
+                }`}
               >
-                ×
-              </button>
-              <div className="ch-card-head">
-                <div className="ch-hero-title-group">
-                  <span>
-                    <Radio size={17} /> Live Street Pulse &amp; Intensity Map
-                  </span>
-                  <small className="ch-hero-sub">
-                    Click hotspots below to filter threads or pick any Bengaluru street on the map.
-                  </small>
-                </div>
-                <span className={`ch-live-badge ${reportPulseShared ? "on" : ""}`}>
-                  {reportPulseShared ? "Shared" : "Live Map"}
-                </span>
-              </div>
+                {activeModal === "post" && (
+                  <form className="ch-modal-body" onSubmit={submitPost}>
+                    <div className="ch-modal-head">
+                      <div>
+                        <small className="ch-drawer-kicker">WAYORA STREET LOG · ~120 M PRIVACY</small>
+                        <h3>Post Street Update</h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="ch-close-inline"
+                        aria-label="Close post popup"
+                        onClick={() => setActiveModal("")}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
 
-              <div className="ch-map-frame">
-                <div ref={mapEl} className="ch-map-canvas" />
-                <div className="ch-map-legend">
-                  <span>
-                    <i style={{ background: theme === "light" ? "#16a34a" : "#c5f36a" }} /> High crowd
-                  </span>
-                  <span>
-                    <i style={{ background: theme === "light" ? "#0284c7" : "#38bdf8" }} /> Steady
-                  </span>
-                  <span>
-                    <i style={{ background: theme === "light" ? "#d97706" : "#f59e0b" }} /> Quiet
-                  </span>
-                </div>
-              </div>
+                    {/* Street / Corridor + GPS + Choose on Map */}
+                    <div className="ch-modal-loc-block">
+                      <div className="ch-modal-loc-row">
+                        <label className="ch-modal-field is-grow">
+                          Street, metro or corridor
+                          <LocationSearchInput
+                            value={newPostArea}
+                            biasCoords={postPickerCoords || shareCoords}
+                            onChange={setNewPostArea}
+                            onSelectPlace={({ name, coords }) => {
+                              setNewPostArea(name);
+                              setShareArea(name);
+                              if (coords) {
+                                const fuzzed = fuzzStreetCoords(coords);
+                                setPostPickerCoords(fuzzed);
+                                setShareCoords(fuzzed);
+                              }
+                            }}
+                            placeholder="Search street, metro, or landmark…"
+                          />
+                        </label>
+                        <div className="ch-modal-loc-btns">
+                          <button
+                            type="button"
+                            className="ch-glass-chip-btn"
+                            disabled={locatingGps}
+                            onClick={detectMyApproximateStreet}
+                          >
+                            <LocateFixed size={14} />
+                            {locatingGps ? "Locating…" : "Use GPS"}
+                          </button>
+                          <button
+                            type="button"
+                            className={`ch-glass-chip-btn ${postMapOpen ? "is-active" : ""}`}
+                            aria-pressed={postMapOpen}
+                            onClick={() => setPostMapOpen((v) => !v)}
+                          >
+                            <MapPin size={14} />
+                            {postMapOpen ? "Hide map" : "Choose on map"}
+                          </button>
+                        </div>
+                      </div>
 
-              <div className="ch-density-strip">
-                {areaDensity.length > 0 ? (
-                  areaDensity.map(([area, score]) => (
-                    <button
-                      type="button"
-                      key={area}
-                      className={`ch-density-chip ${areaFilter === area ? "is-selected" : ""}`}
-                      onClick={() => focusAreaOnMapAndFeed(area)}
-                    >
-                      <strong>{area}</strong>
-                      <small>Pulse {score}</small>
-                    </button>
-                  ))
-                ) : (
-                  <div className="ch-density-empty">
-                    Reported street hotspots will surface here in real time.
+                      {liveGpsActive && liveGpsArea && newPostArea !== liveGpsArea && (
+                        <button
+                          type="button"
+                          className="ch-use-beacon-link"
+                          onClick={() => {
+                            setNewPostArea(liveGpsArea);
+                            if (liveGpsCoords) setPostPickerCoords(liveGpsCoords);
+                          }}
+                        >
+                          <Radio size={12} /> Snap to active live beacon ({liveGpsArea})
+                        </button>
+                      )}
+
+                      {postMapOpen && (
+                        <div className="ch-post-map-wrap">
+                          <div ref={postMapEl} className="ch-post-map-canvas" />
+                          <div className="ch-post-map-hint">
+                            <span>
+                              <MapPin size={12} />{" "}
+                              {postPickerCoords
+                                ? `Selected cell ~${postPickerCoords[1].toFixed(3)}, ${postPickerCoords[0].toFixed(3)}`
+                                : "Tap anywhere on map to snap a ~120 m street cell"}
+                            </span>
+                            {newPostArea && <strong>{newPostArea}</strong>}
+                          </div>
+                        </div>
+                      )}
+                      {locError && <small className="ch-warn">{locError}</small>}
+                    </div>
+
+                    {/* Quick Templates + Category */}
+                    <div className="ch-modal-templates-row">
+                      <div className="ch-template-chips" role="group" aria-label="Quick update templates">
+                        {[
+                          {
+                            label: "Shops & crowd active",
+                            cat: "Active Crowd",
+                            text: `Steady evening crowd and open shops along ${newPostArea.trim() || activeCorridorName || "this street"} right now.`,
+                          },
+                          {
+                            label: "Safe arrival",
+                            cat: "Safe Check-in",
+                            text: `Reached ${newPostArea.trim() || activeCorridorName || "this stop"} safely — bright street lighting and regular autos.`,
+                          },
+                          {
+                            label: "Walk companion",
+                            cat: "Companion / Escort",
+                            text: `Walking near ${newPostArea.trim() || activeCorridorName || "this corridor"} toward main transit — happy to walk alongside nearby commuters.`,
+                          },
+                          {
+                            label: "Quiet stretch",
+                            cat: "Quiet / Dark Stretch",
+                            text: `Side stretch near ${newPostArea.trim() || activeCorridorName || "this lane"} is quiet after 9 PM — stick to the lit main road.`,
+                          },
+                        ].map((tpl) => (
+                          <button
+                            key={tpl.label}
+                            type="button"
+                            className="ch-tpl-btn"
+                            onClick={() => {
+                              setNewPostCat(tpl.cat);
+                              setNewPostText(tpl.text);
+                            }}
+                          >
+                            {tpl.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <label className="ch-modal-field is-cat">
+                        Category
+                        <select value={newPostCat} onChange={(e) => setNewPostCat(e.target.value)}>
+                          <option value="Auto">Auto-tag (AI verified)</option>
+                          {COMMUNITY_CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="ch-modal-field">
+                      What are you noticing right now?
+                      <textarea
+                        rows={3}
+                        value={newPostText}
+                        onChange={(e) => setNewPostText(e.target.value)}
+                        placeholder="Share open shops, metro/bus frequency, lighting, or quiet stretches…"
+                      />
+                    </label>
+
+                    {cooldownError && <div className="ch-expired-notice">{cooldownError}</div>}
+
+                    <div className="ch-modal-footer">
+                      <small className="ch-composer-hint">
+                        Crowd &amp; dark-stretch updates enforce a 2h spot cooldown.
+                      </small>
+                      <div className="ch-modal-cta-pair">
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => setActiveModal("")}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="primary compact"
+                          disabled={!newPostText.trim()}
+                        >
+                          <Send size={14} /> Publish update
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {(activeModal === "beacon" || communityPopup === "live") && (
+                  <div className="ch-modal-body">
+                    <div className="ch-modal-head">
+                      <div>
+                        <small className="ch-drawer-kicker">PRIVACY-FUZZED LOCATION BEACON</small>
+                        <h3>Share Live Street Presence (~120 m Cell)</h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="ch-close-inline"
+                        aria-label="Close live beacon popup"
+                        onClick={() => {
+                          setActiveModal("");
+                          setCommunityPopup("");
+                        }}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div className="ch-beacon-grid">
+                      <label>
+                        Broadcast window
+                        <select
+                          value={liveGpsDurationMin}
+                          disabled={liveGpsActive}
+                          onChange={(e) => setLiveGpsDurationMin(Number(e.target.value))}
+                        >
+                          {DURATION_OPTIONS.map((opt) => (
+                            <option key={opt.mins} value={opt.mins}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label>
+                        Detected street cell
+                        <input
+                          type="text"
+                          readOnly
+                          className="ch-readonly-gps"
+                          value={
+                            liveGpsActive && liveGpsArea
+                              ? liveGpsArea
+                              : "Auto-snaps to ~120 m grid on approval"
+                          }
+                        />
+                      </label>
+
+                      <label className="ch-anon-check ch-beacon-anon">
+                        <input
+                          type="checkbox"
+                          checked={liveGpsAnon}
+                          onChange={(e) => setLiveGpsAnon(e.target.checked)}
+                        />
+                        Broadcast anonymously
+                      </label>
+
+                      <button
+                        type="button"
+                        className={`primary ch-share-cta ${liveGpsActive ? "active" : ""}`}
+                        disabled={liveGpsLoading}
+                        onClick={toggleLiveGpsShare}
+                      >
+                        <LocateFixed size={14} />
+                        {liveGpsLoading
+                          ? "Verifying GPS…"
+                          : liveGpsActive
+                            ? `Stop Beacon (${liveTimeText})`
+                            : "Enable Live Beacon"}
+                      </button>
+                    </div>
+
+                    {liveGpsError && <small className="ch-warn">{liveGpsError}</small>}
+                    {liveGpsExpiredNotice && (
+                      <div className="ch-expired-notice">
+                        Your live GPS window ended automatically. Enable again anytime.
+                      </div>
+                    )}
+
+                    {liveGpsActive && liveGpsArea && (
+                      <div className="ch-presence-post-box">
+                        <div className="ch-presence-post-head">
+                          <strong>Quick field note from {liveGpsArea}</strong>
+                          <span className="ch-timer-pill">{liveTimeText}</span>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={presencePostText}
+                          onChange={(e) => setPresencePostText(e.target.value)}
+                          placeholder={`Share open storefronts, lighting, or footfall at ${liveGpsArea}…`}
+                        />
+                        <div className="ch-presence-post-actions">
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() =>
+                              setPresencePostText(
+                                `Live from ${liveGpsArea}: steady evening footfall and open shops right now.`,
+                              )
+                            }
+                          >
+                            Auto-fill
+                          </button>
+                          <button
+                            type="button"
+                            className="primary compact"
+                            disabled={!presencePostText.trim()}
+                            onClick={async () => {
+                              const ok = await submitPost(
+                                null,
+                                presencePostText,
+                                "Auto",
+                                liveGpsArea,
+                              );
+                              if (ok) {
+                                setPresencePostText("");
+                                setPresencePostSent(true);
+                                setTimeout(() => setPresencePostSent(false), 3000);
+                              }
+                            }}
+                          >
+                            <Send size={12} /> {presencePostSent ? "Published" : "Publish to feed"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeModal === "acoustic" && communityPopup !== "live" && (
+                  <div className="ch-modal-body">
+                    <div className="ch-modal-head">
+                      <div>
+                        <small className="ch-drawer-kicker">ON-DEVICE ACOUSTIC SOUNDSCAPE · ZERO AUDIO SAVED</small>
+                        <h3>Share Ambient Street Activity &amp; Compare Windows</h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="ch-close-inline"
+                        aria-label="Close acoustic popup"
+                        onClick={() => setActiveModal("")}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div className="ch-workbench-split">
+                      <form className="ch-workbench-form" onSubmit={handleShareAcoustic}>
+                        <div className="ch-meter-card">
+                          <div className="ch-meter-top">
+                            <button
+                              type="button"
+                              className={`ch-mic-btn ${micActive ? "is-listening" : ""}`}
+                              onClick={toggleAcousticMeter}
+                            >
+                              {micActive ? <MicOff size={14} /> : <Mic size={14} />}
+                              {micActive ? "Stop Local Meter" : "Measure Ambient Mic (Optional)"}
+                            </button>
+                            <span className="ch-db-readout">
+                              <strong>~{micDb}</strong> dB · {Math.round(micConfidence * 100)}% conf
+                            </span>
+                          </div>
+                          <div className="ch-db-bar-track" aria-hidden="true">
+                            <span
+                              className={`ch-db-bar-fill is-${micBand}`}
+                              style={{ width: `${Math.min(100, Math.max(8, ((micDb - 30) / 62) * 100))}%` }}
+                            />
+                          </div>
+                          <small className="ch-privacy-note">
+                            Computes decibel &amp; spectrum in memory only — raw speech/audio never touches disk or servers.
+                          </small>
+                          {micError && <small className="ch-warn">{micError}</small>}
+                        </div>
+
+                        <div className="ch-wb-row-2">
+                          <label>
+                            Street / Corridor
+                            <LocationSearchInput
+                              value={shareArea}
+                              biasCoords={shareCoords}
+                              onChange={setShareArea}
+                              onSelectPlace={({ name, coords }) => {
+                                setShareArea(name);
+                                setNewPostArea(name);
+                                if (coords) setShareCoords(fuzzStreetCoords(coords));
+                              }}
+                              placeholder="Search corridor…"
+                            />
+                          </label>
+                          <label>
+                            Sound classification
+                            <select
+                              value={micCategory}
+                              onChange={(e) => {
+                                const cat = e.target.value;
+                                setMicCategory(cat);
+                                setMicBand(
+                                  cat === "quiet_ambient"
+                                    ? "quiet"
+                                    : cat === "heavy_traffic" || cat === "construction_activity" || cat === "unusually_loud"
+                                      ? "high"
+                                      : "moderate",
+                                );
+                              }}
+                            >
+                              {Object.entries(ACOUSTIC_CATEGORIES).map(([k, label]) => (
+                                <option key={k} value={k}>
+                                  {label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="ch-wb-footer">
+                          <label className="ch-anon-check">
+                            <input
+                              type="checkbox"
+                              checked={alsoPostAcoustic}
+                              onChange={(e) => setAlsoPostAcoustic(e.target.checked)}
+                            />
+                            Also add note to street feed
+                          </label>
+                          <button
+                            type="submit"
+                            className="primary compact"
+                            disabled={acousticSubmitting}
+                          >
+                            <Volume2 size={14} />{" "}
+                            {acousticSubmitting ? "Sharing…" : "Share Acoustic Segment"}
+                          </button>
+                        </div>
+                        {acousticMsg && <div className="ch-vote-toast">{acousticMsg}</div>}
+                      </form>
+
+                      <div className="ch-workbench-side">
+                        <div className="ch-wb-side-head">
+                          <span>Window:</span>
+                          <select
+                            aria-label="Acoustic time window"
+                            value={acousticWindow}
+                            onChange={(e) => setAcousticWindow(e.target.value)}
+                          >
+                            {Object.entries(TIME_WINDOW_LABELS).map(([k, lbl]) => (
+                              <option key={k} value={k}>
+                                {lbl}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="ch-wb-list">
+                          {visibleAcousticSegments.length === 0 ? (
+                            <div className="ch-density-empty">
+                              No acoustic segments logged for this window yet.
+                            </div>
+                          ) : (
+                            visibleAcousticSegments.slice(0, 5).map((seg) => {
+                              const band = classifyActivityVisualBand(seg);
+                              const color =
+                                ACOUSTIC_BAND_COLORS[band] ||
+                                (seg.sound_level_band === "high" ? "#f59e0b" : "#38bdf8");
+                              return (
+                                <button
+                                  key={`${seg.segment_id}-${seg.time_window}`}
+                                  type="button"
+                                  className="ch-wb-item"
+                                  onClick={() => {
+                                    if (Number.isFinite(Number(seg.center_lon))) {
+                                      mapRef.current?.flyTo({
+                                        center: [Number(seg.center_lon), Number(seg.center_lat)],
+                                        zoom: 14,
+                                      });
+                                    }
+                                    if (seg.areaName) setAreaFilter(seg.areaName);
+                                    setActiveModal("");
+                                  }}
+                                >
+                                  <span className="ch-wb-dot" style={{ background: color }} />
+                                  <div className="ch-wb-item-main">
+                                    <strong>{seg.areaName || "Street Segment"}</strong>
+                                    <small>{ACOUSTIC_CATEGORIES[seg.sound_category] || seg.sound_category}</small>
+                                  </div>
+                                  <span className="ch-wb-metric">
+                                    {seg.estimated_db ? `~${seg.estimated_db} dB` : `${seg.observation_count || 1}x`}
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeModal === "hazard" && communityPopup !== "live" && (
+                  <div className="ch-modal-body">
+                    <div className="ch-modal-head">
+                      <div>
+                        <small className="ch-drawer-kicker">WEATHER &amp; 2-WHEELER ROAD SURFACE INTELLIGENCE</small>
+                        <h3>Report Flood Spots, Excavations &amp; Rough Patches</h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="ch-close-inline"
+                        aria-label="Close hazards popup"
+                        onClick={() => setActiveModal("")}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div className="ch-workbench-split">
+                      <form className="ch-workbench-form" onSubmit={handleSubmitHazard}>
+                        <div className="ch-wb-row-2">
+                          <label>
+                            Corridor / Location
+                            <LocationSearchInput
+                              value={shareArea}
+                              biasCoords={shareCoords}
+                              onChange={setShareArea}
+                              onSelectPlace={({ name, coords }) => {
+                                setShareArea(name);
+                                if (coords) setShareCoords(fuzzStreetCoords(coords));
+                              }}
+                              placeholder="Junction or cross road…"
+                            />
+                          </label>
+                          <label>
+                            Hazard category
+                            <select
+                              value={hazardType}
+                              onChange={(e) => setHazardType(e.target.value)}
+                            >
+                              {Object.entries(HAZARD_TYPES).map(([k, meta]) => (
+                                <option key={k} value={k}>
+                                  {meta.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="ch-wb-row-2">
+                          <label>
+                            Severity
+                            <div className="ch-intensity-seg" role="group" aria-label="Hazard severity">
+                              {[
+                                { id: "low", label: "Low" },
+                                { id: "moderate", label: "Moderate" },
+                                { id: "high", label: "High" },
+                                { id: "severe", label: "Severe" },
+                              ].map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  className={hazardSeverity === s.id ? `is-selected lvl-${s.id === "low" ? 3 : s.id === "moderate" ? 2 : 1}` : ""}
+                                  onClick={() => setHazardSeverity(s.id)}
+                                >
+                                  {s.label}
+                                </button>
+                              ))}
+                            </div>
+                          </label>
+
+                          <label>
+                            Short details
+                            <input
+                              type="text"
+                              className="ch-note-input"
+                              value={hazardDesc}
+                              onChange={(e) => setHazardDesc(e.target.value)}
+                              placeholder="e.g. Knee-deep puddle near underpass"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="ch-wb-footer">
+                          <div className="ch-mode-checks">
+                            {[
+                              { id: "walk", label: "Walk" },
+                              { id: "scooter", label: "2W / Bike" },
+                              { id: "car", label: "Car" },
+                              { id: "bus", label: "Bus" },
+                            ].map((m) => (
+                              <label key={m.id} className="ch-anon-check">
+                                <input
+                                  type="checkbox"
+                                  checked={hazardModes.includes(m.id)}
+                                  onChange={(e) =>
+                                    setHazardModes((curr) =>
+                                      e.target.checked
+                                        ? [...curr, m.id]
+                                        : curr.filter((x) => x !== m.id),
+                                    )
+                                  }
+                                />
+                                {m.label}
+                              </label>
+                            ))}
+                          </div>
+                          <button type="submit" className="primary compact" disabled={hazardBusy}>
+                            <AlertTriangle size={14} /> {hazardBusy ? "Saving…" : "Log Street Hazard"}
+                          </button>
+                        </div>
+                        {hazardMsg && <div className="ch-vote-toast">{hazardMsg}</div>}
+                      </form>
+
+                      <div className="ch-workbench-side">
+                        <div className="ch-wb-side-head">
+                          <span>Active Reports &amp; 2W Anomalies</span>
+                          <small>{combinedHazardsCount} live</small>
+                        </div>
+                        <div className="ch-wb-list">
+                          {hazardsList.slice(0, 5).map((h) => {
+                            const meta = HAZARD_TYPES[h.hazard_type];
+                            const voted = !!corroboratedIds[h.id];
+                            return (
+                              <div key={h.id} className="ch-wb-hazard-row">
+                                <button
+                                  type="button"
+                                  className="ch-wb-hazard-main"
+                                  onClick={() => {
+                                    if (Number.isFinite(Number(h.longitude))) {
+                                      mapRef.current?.flyTo({
+                                        center: [Number(h.longitude), Number(h.latitude)],
+                                        zoom: 14,
+                                      });
+                                    }
+                                    if (h.areaName) setAreaFilter(h.areaName);
+                                    setActiveModal("");
+                                  }}
+                                >
+                                  <span
+                                    className="ch-wb-dot"
+                                    style={{ background: meta?.color || "#f59e0b" }}
+                                  />
+                                  <div>
+                                    <strong>
+                                      {meta?.short || h.hazard_type} · {h.areaName || "Street"}
+                                    </strong>
+                                    <small>{h.description}</small>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`ch-confirm-haz ${voted ? "is-done" : ""}`}
+                                  disabled={voted}
+                                  onClick={() => handleCorroborateHazard(h)}
+                                >
+                                  {voted ? "Verified" : `Still there · ${h.corroboration_count || 1}`}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
-
-              <div className="ch-pulse-divider" />
-
-              <div className="ch-share-controls">
-                <label>
-                  Street / place
-                  <LocationSearchInput
-                    value={shareArea}
-                    biasCoords={shareCoords}
-                    onChange={(val) => setShareArea(val)}
-                    onSelectPlace={({ name, coords }) => {
-                      setShareArea(name);
-                      setNewPostArea(name);
-                      if (coords) {
-                        const fuzzed = fuzzStreetCoords(coords);
-                        setShareCoords(fuzzed);
-                        mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
-                      }
-                    }}
-                    placeholder="Search any road, metro, college…"
-                  />
-                </label>
-                <label>
-                  Street intensity level
-                  <select
-                    value={shareIntensity}
-                    onChange={(e) => setShareIntensity(Number(e.target.value))}
-                  >
-                    <option value={3}>High human presence</option>
-                    <option value={2}>Steady footfall</option>
-                    <option value={1}>Quiet stretch</option>
-                  </select>
-                </label>
-              </div>
-
-              <input
-                type="text"
-                className="ch-note-input"
-                maxLength={90}
-                value={shareNote}
-                onChange={(e) => setShareNote(e.target.value)}
-                placeholder="e.g. Shops open, active metro crowd"
-              />
-
-              <div className="ch-btn-row">
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={locatingGps}
-                  onClick={detectMyApproximateStreet}
-                >
-                  <LocateFixed size={14} /> {locatingGps ? "Locating…" : "Use GPS"}
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  aria-pressed={pickingOnMap}
-                  onClick={() => setPickingOnMap((v) => !v)}
-                >
-                  <MapPin size={14} /> {pickingOnMap ? "Tap map now…" : "Pick on map"}
-                </button>
-                <label className="ch-anon-check">
-                  <input
-                    type="checkbox"
-                    checked={shareAnon}
-                    onChange={(e) => setShareAnon(e.target.checked)}
-                  />
-                  Anonymous
-                </label>
-              </div>
-
-              {locError && <small className="ch-warn">{locError}</small>}
-
-              <button
-                type="button"
-                className={`primary ch-share-cta ${reportPulseShared ? "active" : ""}`}
-                onClick={toggleVoluntaryShare}
-              >
-                {reportPulseShared
-                  ? "Remove street intensity report"
-                  : "Pin street intensity to map"}
-              </button>
             </div>
+          )}
+
+          {/* MOBILE-ONLY COMPACT QUICK CHIPS (Replaces bulky desktop dock cards on phones) */}
+          <div className="ch-mobile-quick-strip" role="region" aria-label="Quick field tools">
+            <button
+              type="button"
+              className={`ch-mchip ${micActive ? "is-live" : ""}`}
+              onClick={() => setActiveModal("acoustic")}
+            >
+              <Volume2 size={14} />
+              <span>{micActive ? `${micDb} dB` : "Sound"}</span>
+            </button>
+            <button
+              type="button"
+              className="ch-mchip"
+              onClick={() => setActiveModal("hazard")}
+            >
+              <AlertTriangle size={14} />
+              <span>Hazards ({combinedHazardsCount})</span>
+            </button>
+            <button
+              type="button"
+              className="ch-mchip"
+              onClick={() => setCoRideOpen(true)}
+            >
+              <CarFront size={14} />
+              <span>Co-Ride</span>
+            </button>
+            <button
+              type="button"
+              className={`ch-mchip ${mobileFiltersOpen || hasActiveFilter ? "is-active" : ""}`}
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+            >
+              <Search size={14} />
+              <span>{mobileFiltersOpen ? "Hide filters" : "Filter"}</span>
+            </button>
           </div>
 
-          {/* RIGHT: STREET FEED, SEARCH & QUICK SAFETY PINGS */}
-          <div className="ch-right-col">
-            <form className="ch-card ch-composer" onSubmit={submitPost}>
-              <div className="ch-card-head">
-                <span>
-                  <MessageSquare size={17} /> Post Street Update
-                </span>
-                <div className="ch-quick-pings">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      submitPost(
-                        null,
-                        `Reached ${newPostArea.trim() || "this route"} safely — main street shops & streetlights are active.`,
-                        "Safe Check-in",
-                      )
-                    }
-                  >
-                    <CheckCircle2 size={13} /> Safe-Arrival Ping
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewPostCat("Companion / Escort");
-                      setNewPostText(
-                        `Walking near ${newPostArea.trim() || "this route"} toward the main transit stop — happy to walk alongside nearby commuters.`,
-                      );
-                    }}
-                  >
-                    <Users size={13} /> Companion Ping
-                  </button>
-                </div>
+          {/* MOBILE SWITCHER (2 Clean Views: Street Feed vs Map & Sensing) */}
+          <div className="ch-mobile-tabs" role="tablist" aria-label="Community views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "feed"}
+              className={mobileTab === "feed" ? "active" : ""}
+              onClick={() => setMobileTab("feed")}
+            >
+              <MessageSquare size={14} />
+              Feed ({filteredPosts.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "map"}
+              className={mobileTab === "map" ? "active" : ""}
+              onClick={() => setMobileTab("map")}
+            >
+              <MapPin size={14} />
+              Live Map ({visibleBeacons.length + hazardsList.length})
+            </button>
+          </div>
+
+          {/* REIMAGINED 60 / 40 ASYMMETRIC OPERATIONS GRID */}
+          <div className={`ch-op-grid is-mobile-${mobileTab}`}>
+            {/* LEFT (~60%): FILTER RIBBON, CORRIDOR WEATHER & PULSE BRIEF, AND COMMUTER STREAM */}
+            <div className="ch-op-stream ch-col-feed">
+              {/* Mobile-only clean scrollable category pill strip (Photo-1 inspired) */}
+              <div className="ch-mobile-cat-pills" role="tablist" aria-label="Filter reports by category">
+                {CATEGORIES.map((c) => {
+                  const shortLbl =
+                    c === "All"
+                      ? `All`
+                      : c === "Quiet / Dark Stretch"
+                        ? "Quiet"
+                        : c === "Companion / Escort"
+                          ? "Companion"
+                          : c === "Transit / Metro"
+                            ? "Transit"
+                            : c;
+                  const count = c === "All" ? posts.length : categoryCounts[c] || 0;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      role="tab"
+                      aria-selected={catFilter === c}
+                      className={`ch-mpill ${catFilter === c ? "is-active" : ""}`}
+                      onClick={() => setCatFilter(c)}
+                    >
+                      <span>{shortLbl}</span>
+                      {c !== "All" && count > 0 && <b>{count}</b>}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="ch-post-meta">
-                <LocationSearchInput
-                  value={newPostArea}
-                  biasCoords={shareCoords}
-                  onChange={setNewPostArea}
-                  onSelectPlace={({ name }) => setNewPostArea(name)}
-                  placeholder="Enter any street, metro, or area…"
-                />
-                <select value={newPostCat} onChange={(e) => setNewPostCat(e.target.value)}>
-                  <option value="Auto">Auto-tag (AI verified)</option>
-                  {COMMUNITY_CATEGORIES.map((c) => (
+              {/* Inline Search + Compact Filters Ribbon (Always visible on desktop; collapsible on mobile) */}
+              <div className={`ch-filter-ribbon ${mobileFiltersOpen ? "is-mobile-open" : ""}`}>
+                <div className="ch-search-box">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search roads, stops, or reports…"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="ch-clear-search"
+                      aria-label="Clear search"
+                      onClick={() => setSearchQuery("")}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  aria-label="Filter by category"
+                  className="ch-ribbon-select"
+                  value={catFilter}
+                  onChange={(e) => setCatFilter(e.target.value)}
+                >
+                  {CATEGORIES.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {c === "All" ? `All categories (${posts.length})` : `${c} (${categoryCounts[c] || 0})`}
                     </option>
                   ))}
                 </select>
-              </div>
 
-              <textarea
-                rows={2}
-                value={newPostText}
-                onChange={(e) => setNewPostText(e.target.value)}
-                placeholder="Share route advisories, open shops, metro/bus frequency, or quiet stretches…"
-              />
-
-              <div className="ch-composer-footer">
-                <small className="ch-composer-hint">
-                  Crowd &amp; dark-stretch updates enforce a 2h spot cooldown.
-                </small>
-                <button type="submit" className="primary compact" disabled={!newPostText.trim()}>
-                  <Send size={14} /> Publish update
-                </button>
-              </div>
-              {cooldownError && (
-                <div className="ch-expired-notice">{cooldownError}</div>
-              )}
-            </form>
-
-            <div className="ch-feed-toolbar">
-              <div className="ch-search-box">
-                <Search size={14} />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search streets, metro stops, or reports…"
-                />
-              </div>
-              <select
-                aria-label="Filter posts by location"
-                value={areaFilter}
-                onChange={(e) => setAreaFilter(e.target.value)}
-              >
-                <option value="All">All locations ({posts.length})</option>
-                {postLocations.map(({ area, count }) => (
-                  <option key={area} value={area}>
-                    {area} ({count})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {postLocations.length > 0 && (
-              <div className="ch-loc-filter-pills" aria-label="Filter comments by live post location">
-                <button
-                  type="button"
-                  aria-pressed={areaFilter === "All"}
-                  onClick={() => setAreaFilter("All")}
+                <select
+                  aria-label="Filter by corridor"
+                  className="ch-ribbon-select"
+                  value={areaFilter}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "All") setAreaFilter("All");
+                    else focusAreaOnMapAndFeed(val);
+                  }}
                 >
-                  All ({posts.length})
-                </button>
-                {postLocations.map(({ area, count }) => (
-                  <button
-                    key={area}
-                    type="button"
-                    aria-pressed={areaFilter === area}
-                    onClick={() => setAreaFilter((curr) => (curr === area ? "All" : area))}
-                  >
-                    {area} · {count}
-                  </button>
-                ))}
-              </div>
-            )}
+                  <option value="All">All corridors ({postLocations.length})</option>
+                  {postLocations.map(({ area, count }) => (
+                    <option key={area} value={area}>
+                      {area} ({count})
+                    </option>
+                  ))}
+                </select>
 
-            <div className="ch-cat-pills">
-              {CATEGORIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-pressed={catFilter === c}
-                  onClick={() => setCatFilter(c)}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-
-            <div className="ch-feed-list">
-              {filteredPosts.length === 0 ? (
-                <div className="ch-card ch-empty">
-                  No street updates match this filter yet.
+                <div className="ch-sort-seg" role="group" aria-label="Recency window">
+                  {[
+                    { id: "all", label: "All" },
+                    { id: "1h", label: "1h" },
+                    { id: "6h", label: "6h" },
+                  ].map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      className={timeWindow === w.id ? "is-selected" : ""}
+                      onClick={() => setTimeWindow(w.id)}
+                    >
+                      {w.label}
+                    </button>
+                  ))}
                 </div>
-              ) : (
-                filteredPosts.map((p) => {
-                  const isMine =
-                    p.userId === user.id || p.authorName === displayName;
-                  const initials = String(p.authorName || "W")
-                    .split(" ")
-                    .map((s) => s[0])
-                    .join("")
-                    .slice(0, 2)
-                    .toUpperCase();
-                  const timeStr = DateTime.fromMillis(p.createdAt)
-                    .setZone("Asia/Kolkata")
-                    .toFormat("d LLL, h:mm a");
-                  return (
-                    <article className="ch-post-card" key={p.id}>
-                      <div className="ch-post-head">
-                        <div className="ch-post-author-row">
-                          <span className="ch-author-monogram" aria-hidden="true">
-                            {initials}
+
+                <div className="ch-sort-seg" role="group" aria-label="Sort street updates">
+                  {[
+                    { id: "recent", label: "Latest" },
+                    { id: "helpful", label: "Helpful" },
+                    { id: "discussed", label: "Replies" },
+                  ].map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={sortBy === s.id ? "is-selected" : ""}
+                      onClick={() => setSortBy(s.id)}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Action Strip (Triggers Glassy Popups) */}
+              <div className="ch-stream-actions">
+                <button
+                  type="button"
+                  className="ch-quick-btn is-primary-outline"
+                  onClick={() => setActiveModal("post")}
+                >
+                  <Plus size={14} />
+                  <span>Write street update</span>
+                </button>
+                <button
+                  type="button"
+                  className="ch-quick-btn"
+                  onClick={() =>
+                    submitPost(
+                      null,
+                      `Reached ${newPostArea.trim() || activeCorridorName || "this route"} safely — main street shops & lighting active.`,
+                      "Safe Check-in",
+                    )
+                  }
+                >
+                  <CheckCircle2 size={14} />
+                  <span>Safe arrival ping</span>
+                </button>
+                <button
+                  type="button"
+                  className="ch-quick-btn"
+                  onClick={() => {
+                    setNewPostCat("Companion / Escort");
+                    setNewPostText(
+                      `Walking near ${newPostArea.trim() || activeCorridorName || "this route"} toward the main transit stop — happy to walk alongside nearby commuters.`,
+                    );
+                    setActiveModal("post");
+                  }}
+                >
+                  <Users size={14} />
+                  <span>Walk companion</span>
+                </button>
+                <button
+                  type="button"
+                  className="ch-quick-btn"
+                  onClick={() => setActiveModal("acoustic")}
+                >
+                  <Volume2 size={14} />
+                  <span>Share sound</span>
+                </button>
+                <button
+                  type="button"
+                  className="ch-quick-btn"
+                  onClick={() => setActiveModal("hazard")}
+                >
+                  <AlertTriangle size={14} />
+                  <span>Log hazard</span>
+                </button>
+              </div>
+
+              {/* Corridor Weather, Acoustic & Street Signal Brief */}
+              {corridorStats && !inspectorDismissed && (areaFilter !== "All" || posts.length > 0) && (
+                <section className="ch-corridor-brief" aria-label={`Corridor brief for ${corridorStats.name}`}>
+                  <div className="ch-inspector-head">
+                    <div>
+                      <small className="ch-inspector-kicker">
+                        {areaFilter !== "All" ? "SELECTED CORRIDOR BRIEF" : "TOP ACTIVE CORRIDOR"}
+                      </small>
+                      <div className="ch-brief-title-row">
+                        <h3>{corridorStats.name}</h3>
+                        {corridorWeather && (
+                          <span className="ch-wx-inline">
+                            <CloudRain size={13} />
+                            {corridorWeather.temperatureC != null ? `${corridorWeather.temperatureC}°C · ` : ""}
+                            {corridorWeather.condition}
+                            {corridorWeather.precipitationMm > 0
+                              ? ` (${corridorWeather.precipitationMm.toFixed(1)} mm/h)`
+                              : ""}
                           </span>
-                          <div>
-                            <strong>{p.authorName}</strong>
-                            <small>
-                              {[p.authorGender, p.areaName, timeStr].filter(Boolean).join(" · ")}
-                            </small>
-                          </div>
-                        </div>
-                        <span
-                          className="ch-cat-badge"
-                          title={p.aiVerified ? "Verified by Gemini AI" : "Smart street tag"}
-                        >
-                          {p.category}
-                        </span>
-                      </div>
-                      <p>{p.body}</p>
-                      <div className="ch-post-actions">
-                        <button
-                          type="button"
-                          className={likedIds[p.id] ? "liked" : ""}
-                          onClick={() => toggleHelpful(p.id)}
-                        >
-                          <ThumbsUp size={13} /> Helpful · {p.helpfulCount}
-                        </button>
-                        {isMine && (
-                          <button
-                            type="button"
-                            className="ch-del-btn"
-                            onClick={() => deletePost(p)}
-                            title="Delete your post"
-                          >
-                            <Trash2 size={13} /> Remove
-                          </button>
                         )}
                       </div>
+                    </div>
+                    <div className="ch-inspector-right">
+                      <span className="ch-inspector-stat">
+                        <strong>{corridorStats.totalPosts}</strong> notes ·{" "}
+                        <strong>{corridorStats.beaconCount}</strong> pins ·{" "}
+                        <strong>{corridorStats.acousticCount}</strong> acoustic ·{" "}
+                        <strong>{corridorStats.hazardCount}</strong> hazards
+                      </span>
+                      <button
+                        type="button"
+                        className="ch-close-inline"
+                        aria-label="Collapse corridor brief"
+                        onClick={() => {
+                          if (areaFilter !== "All") setAreaFilter("All");
+                          else setInspectorDismissed(true);
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
 
-                      {p.replies?.length > 0 && (
-                        <div className="ch-replies">
-                          {p.replies.map((rep, idx) => (
-                            <div key={idx}>
-                              <strong>{rep.author}</strong> · {rep.text}
-                            </div>
-                          ))}
-                        </div>
+                  <div className="ch-ratio-track" aria-hidden="true">
+                    {corridorStats.activePct > 0 && (
+                      <span className="ch-ratio-seg is-active" style={{ width: `${corridorStats.activePct}%` }} />
+                    )}
+                    {corridorStats.opsPct > 0 && (
+                      <span className="ch-ratio-seg is-ops" style={{ width: `${corridorStats.opsPct}%` }} />
+                    )}
+                    {corridorStats.quietPct > 0 && (
+                      <span className="ch-ratio-seg is-quiet" style={{ width: `${corridorStats.quietPct}%` }} />
+                    )}
+                  </div>
+
+                  <div className="ch-inspector-foot">
+                    <div className="ch-ratio-legend">
+                      <span>
+                        <i className="is-active" /> Active / Safe ({corridorStats.activeCount})
+                      </span>
+                      <span>
+                        <i className="is-ops" /> Transit / Advisories ({corridorStats.opsCount})
+                      </span>
+                      <span>
+                        <i className="is-quiet" /> Quiet Stretch ({corridorStats.quietCount})
+                      </span>
+                      {corridorStats.topAcoustic && (
+                        <span>
+                          <Volume2 size={12} />{" "}
+                          {ACOUSTIC_CATEGORIES[corridorStats.topAcoustic.sound_category] || "Acoustic"}
+                        </span>
                       )}
+                    </div>
 
-                      <div className="ch-reply-box">
-                        <input
-                          type="text"
-                          placeholder="Add a street reply…"
-                          value={replyDrafts[p.id] || ""}
-                          onChange={(e) =>
-                            setReplyDrafts((curr) => ({ ...curr, [p.id]: e.target.value }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              addReply(p.id);
+                    <div className="ch-pulse-vote" role="group" aria-label={`Vote current street pulse at ${corridorStats.name}`}>
+                      <small>Pulse now:</small>
+                      <button
+                        type="button"
+                        className="is-quiet"
+                        onClick={() => handleQuickCorridorVote(corridorStats.name, 1)}
+                      >
+                        Quiet
+                      </button>
+                      <button
+                        type="button"
+                        className="is-steady"
+                        onClick={() => handleQuickCorridorVote(corridorStats.name, 2)}
+                      >
+                        Steady
+                      </button>
+                      <button
+                        type="button"
+                        className="is-busy"
+                        onClick={() => handleQuickCorridorVote(corridorStats.name, 3)}
+                      >
+                        Busy Crowd
+                      </button>
+                    </div>
+                  </div>
+                  {quickVoteMsg && <div className="ch-vote-toast">{quickVoteMsg}</div>}
+                </section>
+              )}
+
+              {/* Photo-1 Interactive Wavy Banner inside Community Stream */}
+              <div className="ch-wavy-ask-bar" role="region" aria-label="Ask Wavy about local street reports">
+                <div className="ch-wavy-ask-mascot" aria-hidden="true">
+                  <WavyDropMascot size={42} state={wavyGlobalState} fullBody withHalo />
+                </div>
+                <button
+                  type="button"
+                  className="ch-wavy-ask-main"
+                  onClick={() => openAskWavy({})}
+                >
+                  <strong>Ask Wavy about local reports</strong>
+                  <span>
+                    Check open shops, quiet blocks or hazards on{" "}
+                    {activeCorridorName || "Bengaluru corridors"} tonight
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="ch-wavy-ask-mic"
+                  aria-label="Ask Wavy by voice"
+                  onClick={() => openAskWavy({})}
+                >
+                  <Mic size={16} />
+                </button>
+              </div>
+
+              {hasActiveFilter && (
+                <div className="ch-active-filter-strip">
+                  <span>
+                    Showing <strong>{filteredPosts.length}</strong> of {posts.length} updates
+                    {catFilter !== "All" ? ` · ${catFilter}` : ""}
+                    {areaFilter !== "All" ? ` · ${areaFilter}` : ""}
+                    {timeWindow !== "all" ? ` · Last ${timeWindow}` : ""}
+                  </span>
+                  <button type="button" onClick={resetAllFilters}>
+                    Reset filters
+                  </button>
+                </div>
+              )}
+
+              {/* PRESERVED MESSAGE & REPLY FEED */}
+              <div className="ch-feed-list">
+                {filteredPosts.length === 0 ? (
+                  <div className="ch-empty">
+                    <p>No street updates match this filter yet.</p>
+                    {hasActiveFilter && (
+                      <button type="button" className="secondary" onClick={resetAllFilters}>
+                        Show all updates
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredPosts.map((p) => {
+                    const isMine =
+                      p.userId === user.id || p.authorName === displayName;
+                    const initials = String(p.authorName || "W")
+                      .split(" ")
+                      .map((s) => s[0])
+                      .join("")
+                      .slice(0, 2)
+                      .toUpperCase();
+                    const timeStr = DateTime.fromMillis(p.createdAt)
+                      .setZone("Asia/Kolkata")
+                      .toFormat("d LLL, h:mm a");
+                    return (
+                      <article className="ch-post-card" key={p.id}>
+                        <div className="ch-post-head">
+                          <div className="ch-post-author-row">
+                            <span className="ch-author-monogram" aria-hidden="true">
+                              {initials}
+                            </span>
+                            <div>
+                              <strong>{p.authorName}</strong>
+                              <small>
+                                {p.authorGender ? `${p.authorGender} · ` : ""}
+                                <button
+                                  type="button"
+                                  className="ch-inline-loc-btn"
+                                  title={`Focus map & feed on ${p.areaName}`}
+                                  onClick={() => focusAreaOnMapAndFeed(p.areaName)}
+                                >
+                                  {p.areaName}
+                                </button>
+                                {` · ${timeStr}`}
+                              </small>
+                            </div>
+                          </div>
+                          <span
+                            className="ch-cat-badge"
+                            title={p.aiVerified ? "Verified by Gemini AI" : "Smart street tag"}
+                          >
+                            {p.category}
+                          </span>
+                        </div>
+                        <p>{p.body}</p>
+                        <div className="ch-post-actions">
+                          <button
+                            type="button"
+                            className="ch-card-map-btn"
+                            onClick={() => {
+                              focusAreaOnMapAndFeed(p.areaName);
+                              if (isMobileView) setMobileTab("map");
+                            }}
+                          >
+                            <MapPin size={13} /> Map
+                          </button>
+                          <button
+                            type="button"
+                            className={likedIds[p.id] ? "liked" : ""}
+                            onClick={() => toggleHelpful(p.id)}
+                          >
+                            <ThumbsUp size={13} /> {p.helpfulCount}
+                          </button>
+                          <button
+                            type="button"
+                            className={`ch-reply-toggle ${openReplyId === p.id ? "is-open" : ""}`}
+                            onClick={() =>
+                              setOpenReplyId((curr) => (curr === p.id ? null : p.id))
                             }
-                          }}
-                        />
-                        <button type="button" onClick={() => addReply(p.id)}>
-                          Reply
+                          >
+                            <MessageSquare size={13} />{" "}
+                            {p.replies?.length ? `Reply (${p.replies.length})` : "Reply"}
+                          </button>
+                          {isMine && (
+                            <button
+                              type="button"
+                              className="ch-del-btn"
+                              onClick={() => deletePost(p)}
+                              title="Delete your post"
+                            >
+                              <Trash2 size={13} /> Remove
+                            </button>
+                          )}
+                        </div>
+
+                        {p.replies?.length > 0 && (
+                          <div className="ch-replies">
+                            {p.replies.map((rep, idx) => (
+                              <div key={idx}>
+                                <strong>{rep.author}</strong> · {rep.text}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className={`ch-reply-box ${openReplyId === p.id ? "is-open" : ""}`}>
+                          <input
+                            type="text"
+                            placeholder="Add a street reply…"
+                            value={replyDrafts[p.id] || ""}
+                            onChange={(e) =>
+                              setReplyDrafts((curr) => ({ ...curr, [p.id]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                addReply(p.id);
+                              }
+                            }}
+                          />
+                          <button type="button" onClick={() => addReply(p.id)}>
+                            Reply
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* RIGHT (~40% STICKY): FROSTED CORRIDOR MAP WITH FLOATING GLASS HUD & FIELD STUDIO */}
+            <aside className="ch-right-dock ch-col-map" aria-label="Live Corridor Map and Field Tools">
+              <div className="ch-rail-surface ch-live-hero">
+                <button
+                  type="button"
+                  className="ch-live-modal-close"
+                  aria-label="Close street pulse popup"
+                  onClick={() => setCommunityPopup("")}
+                >
+                  ×
+                </button>
+                <div className="ch-rail-head">
+                  <div>
+                    <h2>Live Corridor Map</h2>
+                    <small className="ch-rail-sub">
+                      {visibleBeacons.length} presence · {visibleAcousticSegments.length} acoustic ·{" "}
+                      {combinedHazardsCount} hazards
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="ch-recenter-btn"
+                    title="Post update pinned on map"
+                    onClick={() => {
+                      setPostMapOpen(true);
+                      setActiveModal("post");
+                    }}
+                  >
+                    <MapPin size={12} />
+                    Drop Post
+                  </button>
+                </div>
+
+                {/* Map Frame with Floating Translucent Glass HUD Overlays */}
+                <div className="ch-map-frame">
+                  <div ref={mapEl} className="ch-map-canvas" />
+
+                  <div className="ch-map-hud-top">
+                    <div className="ch-hud-layers" role="group" aria-label="Toggle map intelligence layers">
+                      <button
+                        type="button"
+                        className={overlayVisible.presence ? "is-on" : ""}
+                        onClick={() => toggleOverlayLayer("presence")}
+                      >
+                        <Users size={11} /> Presence
+                      </button>
+                      <button
+                        type="button"
+                        className={overlayVisible.acoustic ? "is-on is-ac" : ""}
+                        onClick={() => toggleOverlayLayer("acoustic")}
+                      >
+                        <Volume2 size={11} /> Acoustic
+                      </button>
+                      <button
+                        type="button"
+                        className={overlayVisible.hazards ? "is-on is-hz" : ""}
+                        onClick={() => toggleOverlayLayer("hazards")}
+                      >
+                        <AlertTriangle size={11} /> Hazards
+                      </button>
+                    </div>
+
+                    <div className="ch-hud-actions">
+                      <button
+                        type="button"
+                        className={`ch-hud-pill ${onlyCorridor ? "is-on" : ""}`}
+                        onClick={() => setOnlyCorridor((v) => !v)}
+                        title="Show only selected corridor pins"
+                      >
+                        <Navigation size={11} />
+                        {onlyCorridor ? "Corridor" : "City"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ch-hud-pill"
+                        title="Recenter Bengaluru map"
+                        onClick={() => mapRef.current?.flyTo({ center: [77.624, 12.968], zoom: 12 })}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ch-map-legend" role="group" aria-label="Toggle crowd intensity layers">
+                    <button
+                      type="button"
+                      className={mapLayers.high ? "is-on" : ""}
+                      onClick={() => toggleLayer("high")}
+                    >
+                      <i style={{ background: theme === "light" ? "#16a34a" : "#c5f36a" }} /> High
+                    </button>
+                    <button
+                      type="button"
+                      className={mapLayers.steady ? "is-on" : ""}
+                      onClick={() => toggleLayer("steady")}
+                    >
+                      <i style={{ background: theme === "light" ? "#0284c7" : "#38bdf8" }} /> Steady
+                    </button>
+                    <button
+                      type="button"
+                      className={mapLayers.quiet ? "is-on" : ""}
+                      onClick={() => toggleLayer("quiet")}
+                    >
+                      <i style={{ background: theme === "light" ? "#d97706" : "#f59e0b" }} /> Quiet
+                    </button>
+                  </div>
+                </div>
+
+                {/* Tabbed Field Action Studio Below Map */}
+                <div className="ch-field-studio">
+                  <div className="ch-studio-tabs" role="tablist" aria-label="Map field contribution mode">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightFieldTab === "pulse"}
+                      className={rightFieldTab === "pulse" ? "is-selected" : ""}
+                      onClick={() => setRightFieldTab("pulse")}
+                    >
+                      <MapPin size={13} /> Pin Pulse
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightFieldTab === "acoustic"}
+                      className={rightFieldTab === "acoustic" ? "is-selected" : ""}
+                      onClick={() => setRightFieldTab("acoustic")}
+                    >
+                      <Volume2 size={13} /> Sound
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightFieldTab === "hazard"}
+                      className={rightFieldTab === "hazard" ? "is-selected" : ""}
+                      onClick={() => setRightFieldTab("hazard")}
+                    >
+                      <AlertTriangle size={13} /> Hazard
+                    </button>
+                  </div>
+
+                  {/* Common Geo Picker Row */}
+                  <div className="ch-studio-loc">
+                    <LocationSearchInput
+                      value={shareArea}
+                      biasCoords={shareCoords}
+                      onChange={(val) => setShareArea(val)}
+                      onSelectPlace={({ name, coords }) => {
+                        setShareArea(name);
+                        setNewPostArea(name);
+                        if (coords) {
+                          const fuzzed = fuzzStreetCoords(coords);
+                          setShareCoords(fuzzed);
+                          mapRef.current?.flyTo({ center: fuzzed, zoom: 14 });
+                        }
+                      }}
+                      placeholder="Search street or pick on map…"
+                    />
+                    <div className="ch-btn-row">
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={locatingGps}
+                        onClick={detectMyApproximateStreet}
+                      >
+                        <LocateFixed size={13} /> {locatingGps ? "Locating…" : "GPS"}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-pressed={pickingOnMap}
+                        onClick={() => setPickingOnMap((v) => !v)}
+                      >
+                        <MapPin size={13} /> {pickingOnMap ? "Tap map now…" : "Pick on map"}
+                      </button>
+                    </div>
+                    {locError && <small className="ch-warn">{locError}</small>}
+                  </div>
+
+                  {rightFieldTab === "pulse" && (
+                    <div className="ch-studio-pane">
+                      <div className="ch-intensity-seg" role="group" aria-label="Street intensity level">
+                        {[
+                          { val: 1, label: "Quiet" },
+                          { val: 2, label: "Steady" },
+                          { val: 3, label: "Busy Crowd" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            className={shareIntensity === opt.val ? `is-selected lvl-${opt.val}` : ""}
+                            onClick={() => setShareIntensity(opt.val)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <input
+                        type="text"
+                        className="ch-note-input"
+                        maxLength={90}
+                        value={shareNote}
+                        onChange={(e) => setShareNote(e.target.value)}
+                        placeholder="Short note (e.g. Shops open till 11 PM)"
+                      />
+
+                      <div className="ch-studio-cta-row">
+                        <label className="ch-anon-check">
+                          <input
+                            type="checkbox"
+                            checked={shareAnon}
+                            onChange={(e) => setShareAnon(e.target.checked)}
+                          />
+                          Anon
+                        </label>
+                        <button
+                          type="button"
+                          className={`primary ch-share-cta ${reportPulseShared ? "active" : ""}`}
+                          onClick={toggleVoluntaryShare}
+                        >
+                          {reportPulseShared ? "Remove pulse pin" : "Pin street pulse to map"}
                         </button>
                       </div>
-                    </article>
-                  );
-                })
-              )}
-            </div>
-          </div>
+                    </div>
+                  )}
+
+                  {rightFieldTab === "acoustic" && (
+                    <form className="ch-studio-pane" onSubmit={handleShareAcoustic}>
+                      <div className="ch-studio-ac-row">
+                        <button
+                          type="button"
+                          className={`ch-mic-btn ${micActive ? "is-listening" : ""}`}
+                          onClick={toggleAcousticMeter}
+                        >
+                          {micActive ? <MicOff size={13} /> : <Mic size={13} />}
+                          {micActive ? `Stop (${micDb} dB)` : "Measure Mic"}
+                        </button>
+                        <select
+                          aria-label="Acoustic sound category"
+                          value={micCategory}
+                          onChange={(e) => setMicCategory(e.target.value)}
+                        >
+                          {Object.entries(ACOUSTIC_CATEGORIES).map(([k, lbl]) => (
+                            <option key={k} value={k}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {micError && <small className="ch-warn">{micError}</small>}
+                      <button
+                        type="submit"
+                        className="primary ch-share-cta"
+                        disabled={acousticSubmitting}
+                      >
+                        <Volume2 size={14} /> Share Soundscape (~{micDb} dB)
+                      </button>
+                      {acousticMsg && <div className="ch-vote-toast">{acousticMsg}</div>}
+                    </form>
+                  )}
+
+                  {rightFieldTab === "hazard" && (
+                    <form className="ch-studio-pane" onSubmit={handleSubmitHazard}>
+                      <div className="ch-studio-ac-row">
+                        <select
+                          aria-label="Hazard type"
+                          value={hazardType}
+                          onChange={(e) => setHazardType(e.target.value)}
+                        >
+                          {Object.entries(HAZARD_TYPES).map(([k, m]) => (
+                            <option key={k} value={k}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Hazard severity"
+                          value={hazardSeverity}
+                          onChange={(e) => setHazardSeverity(e.target.value)}
+                        >
+                          <option value="low">Low</option>
+                          <option value="moderate">Moderate</option>
+                          <option value="high">High</option>
+                          <option value="severe">Severe</option>
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        className="ch-note-input"
+                        value={hazardDesc}
+                        onChange={(e) => setHazardDesc(e.target.value)}
+                        placeholder="Describe pothole, waterlogging, or blockage…"
+                      />
+                      <button type="submit" className="primary ch-share-cta" disabled={hazardBusy}>
+                        <AlertTriangle size={14} /> Pin Hazard to Corridor
+                      </button>
+                      {hazardMsg && <div className="ch-vote-toast">{hazardMsg}</div>}
+                    </form>
+                  )}
+                </div>
+
+                {/* Compact Switcher: Corridor Hotspots vs Nearby Check-Ins */}
+                <div className="ch-rail-subblock">
+                  <div className="ch-rail-subtabs" role="tablist" aria-label="Hotspots and check-ins">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightListTab === "hotspots"}
+                      className={rightListTab === "hotspots" ? "is-selected" : ""}
+                      onClick={() => setRightListTab("hotspots")}
+                    >
+                      Corridor Hotspots ({areaDensity.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightListTab === "checkins"}
+                      className={rightListTab === "checkins" ? "is-selected" : ""}
+                      onClick={() => setRightListTab("checkins")}
+                    >
+                      Nearby Check-Ins ({recentContributors.length})
+                    </button>
+                  </div>
+
+                  {rightListTab === "hotspots" ? (
+                    <div className="ch-pulse-list">
+                      {areaDensity.length > 0 ? (
+                        areaDensity.map(([area, score]) => {
+                          const pct = Math.max(14, Math.round((score / maxAreaDensity) * 100));
+                          return (
+                            <button
+                              type="button"
+                              key={area}
+                              className={`ch-pulse-row ${areaFilter === area ? "is-selected" : ""}`}
+                              onClick={() => focusAreaOnMapAndFeed(area)}
+                            >
+                              <div className="ch-pulse-row-top">
+                                <strong>{area}</strong>
+                                <span>Pulse {score}</span>
+                              </div>
+                              <div className="ch-pulse-track" aria-hidden="true">
+                                <span className="ch-pulse-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className="ch-density-empty">
+                          Reported street hotspots will appear here in real time.
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="ch-contributors-list">
+                      {recentContributors.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="ch-contributor-row"
+                          onClick={() => {
+                            if (Array.isArray(c.coords)) {
+                              mapRef.current?.flyTo({ center: c.coords, zoom: 14 });
+                            }
+                            if (c.area) {
+                              setAreaFilter(c.area);
+                              setInspectorDismissed(false);
+                            }
+                          }}
+                        >
+                          <div className="ch-contributor-main">
+                            <strong>{c.name}</strong>
+                            <small>{c.area}</small>
+                          </div>
+                          <span className={`ch-intensity-tag lvl-${c.intensity || 2}`}>
+                            {c.intensity >= 3 ? "High" : c.intensity === 2 ? "Steady" : "Quiet"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </aside>
           </div>
         </section>
       )}
+
+      {/* Privacy-First Shared Auto / Cab Companion Modal */}
+      <CoRideModal
+        open={coRideOpen}
+        onClose={() => setCoRideOpen(false)}
+        user={user}
+        onLogin={onSignIn}
+        displayName={displayName}
+        destinationLabel={activeCorridorName || shareArea}
+      />
+
+      {/* Live Wavy AI Companion inside Community Section */}
+      <GeminiVoiceAssistant
+        getContext={getCommunityVoiceContext}
+        onToolCall={handleCommunityVoiceToolCall}
+        gpsReady={Boolean(liveGpsCoords)}
+        onRequestGps={detectMyApproximateStreet}
+        isMobile={isMobileView}
+        hideFab={isMobileView}
+        subtitleTag="Community AI"
+        starterPrompts={communityStarterPrompts}
+      />
     </main>
   );
 }

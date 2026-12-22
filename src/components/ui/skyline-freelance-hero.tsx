@@ -8,6 +8,7 @@ import {
   useTransform,
 } from "framer-motion";
 import { ArrowRight, Menu, X } from "lucide-react";
+import { CrowdCanvas } from "./crowd-canvas";
 
 function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
@@ -739,6 +740,38 @@ export const SkylineFreelanceHero = React.forwardRef<
           </filter>
           <rect width="100%" height="100%" filter={`url(#sky-grain-${uid})`} />
         </svg>
+
+        {/* Walking Street Crowd Backdrop (Calibrated to Dark & Light Wayora Palettes) */}
+        <div
+          aria-hidden="true"
+          style={{
+            maskImage:
+              "linear-gradient(180deg, transparent 0%, rgba(0,0,0,0.35) 28%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.96) 86%, transparent 100%)",
+            WebkitMaskImage:
+              "linear-gradient(180deg, transparent 0%, rgba(0,0,0,0.35) 28%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.96) 86%, transparent 100%)",
+          }}
+          className={cn(
+            "pointer-events-none absolute inset-x-0 top-0 z-[4] h-[470px] overflow-hidden sm:h-[590px] lg:h-[640px]",
+            isLight ? "opacity-[0.58]" : "opacity-[0.5]"
+          )}
+        >
+          <CrowdCanvas
+            theme={isLight ? "light" : "dark"}
+            reducedMotion={Boolean(reducedMotion)}
+            className="h-full w-full"
+          />
+        </div>
+
+        {/* Contrast Halo Scrim Behind Hero Copy for Crisp WCAG AA Readability */}
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-x-0 top-10 z-[5] mx-auto h-[380px] max-w-[940px] sm:h-[430px]",
+            isLight
+              ? "bg-[radial-gradient(ellipse_62%_58%_at_50%_44%,rgba(220,232,243,0.78)_0%,rgba(220,232,243,0.42)_58%,transparent_100%)]"
+              : "bg-[radial-gradient(ellipse_62%_58%_at_50%_44%,rgba(9,12,10,0.82)_0%,rgba(9,12,10,0.46)_58%,transparent_100%)]"
+          )}
+        />
 
         {/* Hero Center Copy & Two Primary Actions */}
         <div className="skyline-hero__copy relative z-10 mx-auto max-w-[1220px] px-3.5 pb-0 pt-5 text-center sm:px-6 sm:pt-10 md:pt-12">
