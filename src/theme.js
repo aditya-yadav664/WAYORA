@@ -4,15 +4,15 @@ export const THEME_STORAGE_KEY = "wayora_theme_v1";
 export const THEME_CHANGE_EVENT = "wayora-theme-changed";
 
 export function normalizeTheme(value) {
-  return value === "light" ? "light" : "dark";
+  return value === "dark" ? "dark" : "light";
 }
 
 export function loadThemePreference() {
-  if (typeof window === "undefined") return "dark";
+  if (typeof window === "undefined") return "light";
   try {
     return normalizeTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    return "dark";
+    return "light";
   }
 }
 
@@ -27,6 +27,11 @@ export function applyThemeToDocument(theme) {
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
     metaThemeColor.setAttribute("content", resolved === "dark" ? "#0b1011" : "#f4f7f5");
+  }
+  try {
+    window.WayoraNative?.setNativeMapSurfaceLight?.(resolved === "light");
+  } catch {
+    /* ignore */
   }
 }
 

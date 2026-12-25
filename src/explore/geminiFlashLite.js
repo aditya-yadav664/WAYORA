@@ -50,6 +50,7 @@ export class GeminiFlashLiteSession {
   async connect({ enableMic = true } = {}) {
     this.closed = false;
     this.active = true;
+    this.muted = !enableMic;
     if (enableMic) this.startRecognition();
     else this.onState?.("ready");
   }
@@ -190,8 +191,8 @@ export class GeminiFlashLiteSession {
     } catch (error) {
       this.busy = false;
       this.onError?.(quotaMessage(error?.message));
-      this.onState?.(this.muted ? "muted" : "listening");
-      this.startRecognition();
+      this.onState?.(this.muted ? "muted" : "ready");
+      if (!this.muted) this.startRecognition();
     }
   }
 

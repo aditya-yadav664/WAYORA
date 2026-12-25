@@ -280,12 +280,21 @@ export async function search(text, signal, forward = false, bias) {
 
   return ranked.slice(0, suggestionLimit + 2);
 }
-const near = (a, b) =>
-  Array.from(
-    { length: 31 },
-    (_, i) =>
-      nearest(b.line, along(a.line, (a.km * i) / 30)).properties.dist < 0.04,
-  ).filter(Boolean).length >= 28;
+const routeOverlapFraction = (a, b, tolKm = 0.06) => {
+  if (!a?.line || !b?.line || !a.km) return 1;
+  let shared = 0;
+  const samples = 30;
+  for (let i = 0; i <= samples; i++) {
+    const pt = along(a.line, (a.km * i) / samples);
+    if (nearest(b.line, pt).properties.dist < tolKm) shared++;
+  }
+  return shared / (samples + 1);
+};
+
+const near = (a, b) => routeOverlapFraction(a, b, 0.04) >= 0.88;
+
+const tooSimilarAlt = (a, b) =>
+  Math.max(routeOverlapFraction(a, b, 0.06), routeOverlapFraction(b, a, 0.06)) >= 0.78;
 
 async function fetchCandidateRoute(waypoints, id, mode, type, signal) {
   const d = await request(
@@ -952,13 +961,15 @@ export async function candidates(from, to, mode, signal, onFirstRoute, passMilli
   if (chordKm >= 0.45 && chord > 0.002) {
     const nx = -dy / chord;
     const ny = dx / chord;
-    const startOff = Math.min(0.0036, Math.max(0.0022, chordKm * 0.0008));
-    const midOff = Math.min(0.006, Math.max(0.003, chordKm * 0.0012));
+    const startOff = Math.min(0.0065, Math.max(0.0028, chordKm * 0.0014));
+    const midOff = Math.min(0.011, Math.max(0.0048, chordKm * 0.0022));
     probePts = [
-      ["start_east_exit", [from[0] + dx * 0.22 + nx * startOff, from[1] + dy * 0.22 + ny * startOff]],
-      ["start_west_exit", [from[0] + dx * 0.22 - nx * startOff, from[1] + dy * 0.22 - ny * startOff]],
+      ["start_east_exit", [from[0] + dx * 0.25 + nx * startOff, from[1] + dy * 0.25 + ny * startOff]],
+      ["start_west_exit", [from[0] + dx * 0.25 - nx * startOff, from[1] + dy * 0.25 - ny * startOff]],
       ["northern_corridor", [from[0] + dx * 0.5 + nx * midOff, from[1] + dy * 0.5 + ny * midOff]],
       ["southern_corridor", [from[0] + dx * 0.5 - nx * midOff, from[1] + dy * 0.5 - ny * midOff]],
+      ["late_east_corridor", [from[0] + dx * 0.72 + nx * startOff, from[1] + dy * 0.72 + ny * startOff]],
+      ["late_west_corridor", [from[0] + dx * 0.72 - nx * startOff, from[1] + dy * 0.72 - ny * startOff]],
     ];
   }
 
@@ -998,7 +1009,7 @@ export async function candidates(from, to, mode, signal, onFirstRoute, passMilli
       if (r.km > 0) {
         if (routeHasUturn(r)) {
           primaryWithSpur.push(r);
-        } else if (!out.some((o) => near(o, r) && near(r, o))) {
+        } else if (!out.some((o) => tooSimilarAlt(o, r))) {
           out.push(r);
         }
       }
@@ -1014,16 +1025,37 @@ export async function candidates(from, to, mode, signal, onFirstRoute, passMilli
   }
 
   const minDist = Math.min(...baseDistPool.map((r) => r.distance));
+  const validAlts = [];
   for (let idx = 0; idx < altResults.length; idx++) {
-    if (out.length >= 4) break;
     const res = altResults[idx];
     if (res.status !== "fulfilled") continue;
     const r = res.value;
     const viaPt = probePts[idx]?.[1];
-    if (r.distance > minDist * 1.45) continue;
+    if (!r || r.km <= 0 || r.distance > minDist * 1.48) continue;
     if (routeHasUturn(r, viaPt)) continue;
-    if (r.km > 0 && !out.some((o) => near(o, r) && near(r, o))) {
+    const overlapWithPrimary = out.length
+      ? Math.max(...out.map((o) => Math.max(routeOverlapFraction(o, r, 0.06), routeOverlapFraction(r, o, 0.06))))
+      : 0;
+    validAlts.push({ r, overlap: overlapWithPrimary });
+  }
+  // Prefer genuinely distinct corridors (lowest overlap with Route A first)
+  validAlts.sort((a, b) => a.overlap - b.overlap);
+
+  for (const { r } of validAlts) {
+    if (out.length >= 4) break;
+    if (!out.some((o) => tooSimilarAlt(o, r))) {
       out.push(r);
+    }
+  }
+
+  // If strict overlap filtering left only 1 route, surface the single most-distinct
+  // valid alternative (still rejecting near-identical clones >= 88% overlap).
+  if (out.length < 2 && validAlts.length > 0) {
+    for (const { r, overlap } of validAlts) {
+      if (overlap < 0.88 && !out.some((o) => near(o, r) && near(r, o))) {
+        out.push(r);
+        break;
+      }
     }
   }
 
@@ -1293,9 +1325,11 @@ export async function customCandidate(from, viaPoints, to, mode, signal) {
   if (distToDestM > 350) {
     const stepDeg1 = Math.min(0.0012, (distToDestM * 0.3) / 111195);
     const stepDeg2 = Math.min(0.0022, (distToDestM * 0.45) / 111195);
+    const stepDeg3 = Math.min(0.0036, (distToDestM * 0.65) / 111195);
     probeConfigs.push(
       { v: [...prefix, lastVia, [lastVia[0] + dux * stepDeg1, lastVia[1] + duy * stepDeg1]], type: "short" },
       { v: [...prefix, [lastVia[0] + dux * stepDeg2, lastVia[1] + duy * stepDeg2]], type: "less_maneuvers" },
+      { v: [...prefix, [lastVia[0] + dux * stepDeg3, lastVia[1] + duy * stepDeg3]], type: "short" },
     );
   }
 

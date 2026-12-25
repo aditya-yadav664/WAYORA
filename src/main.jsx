@@ -421,7 +421,22 @@ function App() {
         ev.preventDefault();
       }
     };
+    const onVisibility = () => {
+      document.documentElement.classList.toggle("wayora-hidden", Boolean(document.hidden));
+    };
+    onVisibility();
     window.addEventListener("unhandledrejection", onUnhandledRejection);
+    document.addEventListener("visibilitychange", onVisibility);
+    // Register persistent tile-caching Service Worker on mobile/desktop web browsers only
+    // (Android native WebView uses MapTileCache.java L1 RAM + L2 Flash instead).
+    if (
+      typeof window !== "undefined" &&
+      !window.WayoraNative &&
+      "serviceWorker" in navigator &&
+      (window.location.protocol === "https:" || window.location.hostname === "localhost")
+    ) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
     const onScroll = () =>
       document.body.classList.toggle("scrolled", scrollY > 16);
     onScroll();
@@ -440,6 +455,7 @@ function App() {
       observer.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -775,7 +791,7 @@ function App() {
         batteryPct: lastBattery.level,
         isCharging: lastBattery.charging,
       });
-    }, 60_000);
+    }, 120_000);
 
     return () => {
       clearInterval(batInterval);
@@ -784,6 +800,11 @@ function App() {
       presenceHandle?.stop();
     };
   }, [user?.id, user?.email]);
+  const [bootReady, setBootReady] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setBootReady(true), 240);
+    return () => window.clearTimeout(id);
+  }, []);
   const [remoteToast, setRemoteToast] = useState(null);
   useEffect(() => {
     if (!user?.id || window.location.pathname === "/lab-remote" || window.location.pathname === "/track") {
@@ -1107,6 +1128,16 @@ function App() {
   }
   const path = window.location.pathname;
   const isExplore = path === "/explore";
+  React.useLayoutEffect(() => {
+    if (!isExplore) {
+      document.documentElement.classList.remove("wayora-native-map-active");
+      try {
+        window.WayoraNative?.setNativeMapEnabled?.(false);
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [isExplore]);
   const isTrafficDemo = path === "/traffic-demo";
   const isCommunity = path === "/community";
   const isSafety = path === "/safety";
@@ -1506,7 +1537,7 @@ function App() {
         </>
       )}
       <RouteErrorBoundary>
-        {isExplore ? (
+        {!bootReady ? null : isExplore ? (
           <React.Suspense fallback={<WavyRouteLoader state="routing" />}>
             <Explorer user={user} login={() => show("Log in")} />
           </React.Suspense>
@@ -1559,12 +1590,12 @@ function App() {
           />
         )}
       </RouteErrorBoundary>
-      {(isCommunity || isSafety) && (
+      {isSafety && (
         <React.Suspense fallback={null}>
           <GeminiVoiceAssistant
             isMobile={typeof window !== "undefined" && window.innerWidth < 768}
             bottomOffset={78}
-            wakeEnabled={true}
+            wakeEnabled={Boolean(loadFeatureSettings(user?.id || "").enableWakeWordWayora)}
             getContext={() => ({
               activePage: isCommunity ? "community" : "safetrack",
               user: user?.email || null,

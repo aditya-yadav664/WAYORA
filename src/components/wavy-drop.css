@@ -729,3 +729,29 @@
     animation: none !important;
   }
 }
+
+/* Mobile WebView performance: strip expensive per-frame SVG drop-shadow filters */
+@media (max-width: 767px) {
+  .wavy-drop-mascot,
+  .wavy-drop-mascot.is-idle,
+  .wavy-drop-mascot.is-safe,
+  .wavy-drop-mascot.is-alert,
+  .wavy-drop-mascot.is-hazard,
+  .wavy-drop-mascot.is-searching,
+  .wavy-drop-mascot.is-listening,
+  .wavy-drop-mascot.is-thinking,
+  .wavy-drop-mascot.is-speaking,
+  .wavy-drop-mascot.is-routing,
+  .wavy-drop-mascot.is-analyzing,
+  .wavy-drop-mascot.is-comparing,
+  .wavy-drop-mascot.is-weather,
+  .wavy-drop-mascot.is-transit,
+  .wavy-drop-mascot.is-community,
+  .wavy-drop-mascot.is-navigating,
+  .wavy-drop-mascot.is-acoustic,
+  .wavy-drop-mascot.is-muted {
+    filter: none !important;
+    transform: translateZ(0);
+    will-change: transform;
+  }
+}

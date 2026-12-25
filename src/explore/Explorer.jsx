@@ -306,7 +306,15 @@ export default function Explorer({ user, login }) {
     }
   });
   const [activityMode, setActivityMode] = useState("typical");
-  const [poiScope, setPoiScope] = useState("route");
+  const isCompactMobile =
+    typeof window !== "undefined" &&
+    (Boolean(window.WayoraNative) || window.innerWidth < 768);
+  const [poiScope, setPoiScopeState] = useState(() => (isCompactMobile ? "none" : "route"));
+  const userPickedPoiScopeRef = useRef(false);
+  const setPoiScope = useCallback((nextScope) => {
+    userPickedPoiScopeRef.current = true;
+    setPoiScopeState(nextScope);
+  }, []);
   const [atlasApi, setAtlasApi] = useState(null);
   // Unified Intelligence Layers State (Hazards, Flood Screening, RainViewer, Anomalies, Acoustic)
   const [showIntelPanel, setShowIntelPanel] = useState(false);
@@ -417,7 +425,10 @@ export default function Explorer({ user, login }) {
       }
     };
     pollBattery();
-    const timer = window.setInterval(pollBattery, 45000);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      pollBattery();
+    }, 120000);
     return () => {
       mounted = false;
       window.clearInterval(timer);
@@ -483,6 +494,7 @@ export default function Explorer({ user, login }) {
     return () => ac.abort();
   }, [intelLayers.radar]);
   const [navActive, setNavActive] = useState(false),
+    [navFullscreen, setNavFullscreen] = useState(false),
     [navFollow, setNavFollow] = useState(true),
     [navGps, setNavGps] = useState(null),
     [navVoice, setNavVoice] = useState(true),
@@ -619,6 +631,19 @@ export default function Explorer({ user, login }) {
     note("");
   }
   const [showTraffic, setShowTraffic] = useState(false);
+  const prevActivityBeforeTrafficRef = useRef("typical");
+  const toggleLiveTraffic = () => {
+    setShowTraffic((prev) => {
+      const next = !prev;
+      if (next) {
+        if (activityMode !== "off") prevActivityBeforeTrafficRef.current = activityMode;
+        setActivityMode("off");
+      } else {
+        setActivityMode(prevActivityBeforeTrafficRef.current || "typical");
+      }
+      return next;
+    });
+  };
   const [trafficData, setTrafficData] = useState(null);
   const [trafficLoading, setTrafficLoading] = useState(false);
   const [trafficError, setTrafficError] = useState("");
@@ -1461,6 +1486,12 @@ export default function Explorer({ user, login }) {
       speedMs: activeNavSample.speed,
     });
   }, [navActive, r, navSteps, activeNavSample]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    document.body.classList.toggle("wayora-nav-fullscreen", Boolean(navActive && navFullscreen));
+    return () => document.body.classList.remove("wayora-nav-fullscreen");
+  }, [navActive, navFullscreen]);
 
   useEffect(() => {
     if (!navActive || !r?.line?.coordinates?.length) return;
@@ -4116,13 +4147,11 @@ export default function Explorer({ user, login }) {
     ? undefined
     : navActive
       ? 114
-      : mobileSheet === "routes" && mobileSnap === "peek"
+      : r && mobileSheet === "routes" && mobileSnap === "peek"
         ? isTransitView
-          ? 304
-          : 262
-        : mobileSheet
-          ? 84
-          : 74;
+          ? 248
+          : 204
+        : 74;
   const gvaObscured = Boolean(
     isMobile && !navActive && mobileSheet && !(mobileSheet === "routes" && mobileSnap === "peek"),
   );
@@ -4487,6 +4516,21 @@ export default function Explorer({ user, login }) {
 
   const ActiveModeIcon = activeMobileModeIcon;
   const selectedRouteIdx = Math.max(0, routes.findIndex((x) => x.id === selected));
+  // Google-Maps-style mobile loading: keep on-map elements OFF while browsing freely,
+  // then automatically reveal route corridor places AFTER the route line & camera settle.
+  useEffect(() => {
+    if (!isCompactMobile || userPickedPoiScopeRef.current) return undefined;
+    if (!r) {
+      setPoiScopeState("none");
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      if (!userPickedPoiScopeRef.current) {
+        setPoiScopeState("route");
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [isCompactMobile, r]);
   const selectedRouteScore = r
     ? (r.score ?? r.estimatedScore ?? Math.round((r.raw / (r.maxPoints || 100)) * 100))
     : null;
@@ -4496,6 +4540,13 @@ export default function Explorer({ user, login }) {
       : transitFilter === "metro"
         ? metroRoutes
         : busOnlyRoutes;
+
+  useEffect(() => {
+    if (!isTransitView || !filteredMobileRoutes.length) return;
+    if (!filteredMobileRoutes.some(({ x }) => x.id === selected)) {
+      pick(filteredMobileRoutes[0].x.id);
+    }
+  }, [transitFilter, isTransitView]);
 
   const filteredHazards = useMemo(() => {
     const minSev = SEVERITY_RANK[hazardFilters.severity] || 0;
@@ -4936,7 +4987,7 @@ export default function Explorer({ user, login }) {
 
   return (
     <main
-      className={`explore-app ${isMobile ? "is-mobile" : ""}`}
+      className={`explore-app ${isMobile ? "is-mobile" : ""}${navActive ? " is-nav-open" : ""}`}
       data-mobile-sheet={isMobile ? mobileSheet || "none" : undefined}
       data-mobile-snap={isMobile ? mobileSnap : undefined}
       style={
@@ -5105,7 +5156,7 @@ export default function Explorer({ user, login }) {
 
       {isMobile && !navActive && routes.length > 0 && (
         <aside className="mobile-left-route-rail" aria-label="Choose route">
-          {routes.map((x, i) => {
+          {filteredMobileRoutes.map(({ x, idx: i }) => {
             const sc =
               x.score ?? x.estimatedScore ?? Math.round((x.raw / (x.maxPoints || 100)) * 100);
             const band = sc >= 70 ? "high" : sc >= 50 ? "mid" : "low";
@@ -5414,7 +5465,7 @@ export default function Explorer({ user, login }) {
           login={login}
           position={position}
           recenterSeq={recenterSeq}
-          onRecenter={() => locate(true)}
+          onRecenter={() => locate(false)}
           onSos={() => openSosAndAlertGuardian("Traveler tapped SOS")}
           segment={segment}
           closeSegment={() => setSegment(null)}
@@ -5459,7 +5510,7 @@ export default function Explorer({ user, login }) {
             setMapPickMode(m);
           }}
           showTraffic={showTraffic}
-          onToggleTraffic={() => setShowTraffic((v) => !v)}
+          onToggleTraffic={toggleLiveTraffic}
           trafficData={trafficData}
           trafficLoading={trafficLoading}
           trafficError={trafficError}
@@ -5499,6 +5550,8 @@ export default function Explorer({ user, login }) {
             });
           }}
           navActive={navActive}
+          navFullscreen={navFullscreen}
+          onToggleNavFullscreen={() => setNavFullscreen((v) => !v)}
           navProgress={navProgress}
           followCamera={navFollow}
           onBreakFollow={() => setNavFollow(false)}
@@ -5613,7 +5666,13 @@ export default function Explorer({ user, login }) {
             open={mobileSheet === "routes" && routes.length > 0}
             snap={mobileSnap}
             onSnapChange={setMobileSnap}
-            onClose={() => setMobileSheet(null)}
+            onClose={() => {
+              if (mobileSnap !== "peek") {
+                setMobileSnap("peek");
+              } else {
+                setMobileSheet(null);
+              }
+            }}
             noBackdrop={mobileSnap === "peek"}
             title={
               r
@@ -5781,8 +5840,21 @@ export default function Explorer({ user, login }) {
             {r && renderRouteCard(r, selectedRouteIdx)}
             {r && (
               <>
-                {customVias.length > 0 && (
-                  <div className="mobile-route-tools-row">
+                <div className="mobile-route-tools-row" style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "6px 0 8px" }}>
+                  <button
+                    type="button"
+                    className={`journey-chip-btn ${pickingVia ? "active" : ""}`}
+                    aria-pressed={pickingVia}
+                    onClick={() => {
+                      community.pick(false);
+                      setMapPickMode(null);
+                      setPickingVia((v) => !v);
+                    }}
+                    title="Click any street or junction on the map to route through it"
+                  >
+                    <GitBranch size={13} /> {pickingVia ? "Cancel road pick" : "Prefer route"}
+                  </button>
+                  {customVias.length > 0 && (
                     <button
                       type="button"
                       className="journey-chip-btn danger"
@@ -5798,8 +5870,8 @@ export default function Explorer({ user, login }) {
                     >
                       Clear via ({customVias.length})
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
                 <div className="sidebar-inspector-tabs" role="tablist" aria-label="Route workspace sections">
                   <button
                     type="button"

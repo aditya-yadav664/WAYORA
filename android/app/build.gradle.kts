@@ -15,7 +15,8 @@ android {
     versionCode = 15
     versionName = "1.2.3"
     ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      // Ship arm64-v8a only (covers virtually all modern Android phones; saves ~25 MB uncompressed native libs)
+      abiFilters += listOf("arm64-v8a")
     }
     buildConfigField(
       "String",
@@ -42,7 +43,12 @@ android {
 
   packaging {
     resources {
-      excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/*.version",
+        "/META-INF/DEPENDENCIES",
+        "DebugProbesKt.bin",
+      )
     }
   }
 
@@ -54,6 +60,7 @@ android {
 
 dependencies {
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  implementation("org.maplibre.gl:android-sdk-vulkan-opengl:13.8.0")
   implementation(libs.androidx.core.ktx)
   implementation("androidx.credentials:credentials:1.3.0")
   implementation("androidx.credentials:credentials-play-services-auth:1.3.0")

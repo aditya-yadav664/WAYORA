@@ -29,6 +29,26 @@ export default defineConfig(({ mode }) => {
     define: {
       __WAYORA_GEMINI_KEY__: JSON.stringify(geminiKey),
     },
+    build: {
+      target: "es2020",
+      cssMinify: true,
+      chunkSizeWarningLimit: 900,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return undefined;
+            if (id.includes("three")) return "vendor-three";
+            if (id.includes("maplibre-gl")) return "vendor-maplibre";
+            if (id.includes("framer-motion")) return "vendor-motion";
+            if (id.includes("@supabase")) return "vendor-supabase";
+            if (id.includes("lucide-react")) return "vendor-icons";
+            if (id.includes("@turf") || id.includes("luxon")) return "vendor-geo";
+            if (id.includes("react-dom") || id.includes("/react/")) return "vendor-react";
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       watch: {
         ignored: ["**/.taste-skill/**", "**/public/downloads/**", "**/android/**"],

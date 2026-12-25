@@ -25,6 +25,7 @@ import {
 } from "./explore/incidentVault";
 import {
   loadFeatureSettings,
+  resolveMapGraphicsPrefs,
   saveFeatureSettings,
 } from "./explore/featureSettings";
 import {
@@ -60,9 +61,9 @@ const TABS = [
   },
   {
     id: "hazards",
-    label: "Hazards & Weather",
-    shortLabel: "Map layers & flood watch",
-    summary: "Hazard clusters, flood dips, rain radar, road surface",
+    label: "Map, Hazards & Weather",
+    shortLabel: "3D view, layers & flood watch",
+    summary: "3D buildings, tilt, glass blur, hazard clusters, rain radar",
     icon: CloudRain,
   },
   {
@@ -506,6 +507,26 @@ export function SettingsModal({
     ],
     [features, safetyExtra],
   );
+
+  React.useLayoutEffect(() => {
+    if (!open || !profileDraft) return undefined;
+    const wasActive = document.documentElement.classList.contains("wayora-native-map-active");
+    if (!wasActive) return undefined;
+    document.documentElement.classList.remove("wayora-native-map-active");
+    try {
+      window.WayoraNative?.setNativeMapEnabled?.(false);
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      document.documentElement.classList.add("wayora-native-map-active");
+      try {
+        window.WayoraNative?.setNativeMapEnabled?.(true);
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [open, Boolean(profileDraft)]);
 
   if (!open || !profileDraft) return null;
 
@@ -1180,6 +1201,39 @@ export function SettingsModal({
                   </div>
 
                   <div className="ws-rows-group">
+                    <div className="ws-row">
+                      <div className="ws-row-copy">
+                        <strong>3D Extruded Buildings</strong>
+                        <small>Render 3D building heights at street zoom. Off by default on phones to stay smooth.</small>
+                      </div>
+                      <SettingsSwitch
+                        label="3D Extruded Buildings"
+                        checked={resolveMapGraphicsPrefs(features).enable3dBuildings}
+                        onChange={(v) => updateFeature("enable3dBuildings", v)}
+                      />
+                    </div>
+                    <div className="ws-row">
+                      <div className="ws-row-copy">
+                        <strong>3D Map Tilt (60° Angle)</strong>
+                        <small>Allow tilting the map camera for angled views. Keep off on older phones for faster panning.</small>
+                      </div>
+                      <SettingsSwitch
+                        label="3D Map Tilt"
+                        checked={resolveMapGraphicsPrefs(features).enableMapTilt}
+                        onChange={(v) => updateFeature("enableMapTilt", v)}
+                      />
+                    </div>
+                    <div className="ws-row">
+                      <div className="ws-row-copy">
+                        <strong>Glass Blur Effects (Mobile)</strong>
+                        <small>Enable frosted blur behind menus &amp; dock on phones. Uses more GPU &amp; battery.</small>
+                      </div>
+                      <SettingsSwitch
+                        label="Glass Blur Effects (Mobile)"
+                        checked={resolveMapGraphicsPrefs(features).enableMobileGlassBlur}
+                        onChange={(v) => updateFeature("enableMobileGlassBlur", v)}
+                      />
+                    </div>
                     <div className="ws-row">
                       <div className="ws-row-copy">
                         <strong>Environmental Hazard Layer</strong>

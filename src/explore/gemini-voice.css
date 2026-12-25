@@ -931,3 +931,16 @@ html:not([data-theme="dark"]) .gva-swipe-handle span {
   background: rgba(100, 116, 139, 0.36);
 }
 
+
+/* Mobile WebView performance: avoid blur/drop-shadow GPU stalls in Wavy drawer */
+@media (max-width: 767px) {
+  .gemini-voice-panel,
+  .gemini-voice-fab {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .gemini-voice-fab svg,
+  .gemini-voice-fab .wavy-drop-mascot {
+    filter: none !important;
+  }
+}

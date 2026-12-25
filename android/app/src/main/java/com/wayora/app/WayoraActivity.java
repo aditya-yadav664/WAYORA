@@ -164,6 +164,8 @@ public final class WayoraActivity extends Activity {
     private View splashOverlay;
     private long splashShownAt;
     private boolean splashDismissScheduled;
+    private NativeMapUnderlayController nativeMap;
+    private boolean touchOwnedByNativeMap;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -189,6 +191,8 @@ public final class WayoraActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
+
+        nativeMap = new NativeMapUnderlayController(this, root, webView, mainHandler);
 
         pipDirectionsView = createPipDirectionsView();
         pipDirectionsView.setVisibility(View.GONE);
@@ -305,11 +309,13 @@ public final class WayoraActivity extends Activity {
         if (navigationTrackingStarted) {
             updatePictureInPictureParams();
         }
+        if (nativeMap != null) nativeMap.onStart();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (nativeMap != null) nativeMap.onResume();
         if (webView != null) {
             try {
                 webView.onResume();
@@ -320,9 +326,22 @@ public final class WayoraActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (nativeMap != null) nativeMap.onPause();
+        // If user minimizes while Wavy background wake-word is enabled, ensure native
+        // foreground mic service resumes immediately so "Hey Wavy" stays live.
+        if (WayoraWakeWordService.isWakeEnabledPref(this)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && wakePausedForWebMedia
+                && !DistressStreamService.isStreaming()) {
+            wakePausedForWebMedia = false;
+            dispatchWakeServiceAction(WayoraWakeWordService.ACTION_RESUME);
+        }
         // Pause WebView rendering & JS animation timers when idle in background
-        // so the phone stays cool and saves battery. Keep active during live nav or SOS stream.
-        boolean keepAlive = navigationTrackingStarted || DistressStreamService.isStreaming();
+        // so the phone stays cool and saves battery. Keep active during live nav, SOS stream, or Wavy voice.
+        boolean keepAlive = navigationTrackingStarted
+                || DistressStreamService.isStreaming()
+                || wakePausedForWebMedia
+                || WayoraWakeWordService.isWakeEnabledPref(this);
         if (webView != null && !keepAlive) {
             try {
                 webView.onPause();
@@ -334,6 +353,7 @@ public final class WayoraActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (nativeMap != null) nativeMap.onStop();
         if (navigationProgressReceiverRegistered) {
             unregisterReceiver(navigationProgressReceiver);
             navigationProgressReceiverRegistered = false;
@@ -341,6 +361,37 @@ public final class WayoraActivity extends Activity {
         // Minimizing must keep live navigation, PiP, sensors, and wake listener active even if
         // background-after-close is turned off; stopping on close happens in onTaskRemoved / onDestroy.
         super.onStop();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (nativeMap != null) nativeMap.onLowMemory();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (nativeMap != null) nativeMap.onSaveInstanceState(outState);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (nativeMap != null && nativeMap.isEnabled() && splashOverlay == null) {
+            int action = ev.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                touchOwnedByNativeMap = nativeMap.shouldRouteTouchToNative(ev);
+            }
+            if (touchOwnedByNativeMap) {
+                boolean handled = nativeMap.dispatchTouchEvent(ev);
+                if (action == android.view.MotionEvent.ACTION_UP
+                        || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    touchOwnedByNativeMap = false;
+                }
+                return handled || super.dispatchTouchEvent(ev);
+            }
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
@@ -364,6 +415,20 @@ public final class WayoraActivity extends Activity {
         Log.i(TAG, "Picture-in-picture mode changed: " + inPictureInPictureMode);
         setPictureInPictureContent(inPictureInPictureMode);
         if (inPictureInPictureMode) updatePictureInPictureParams();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
+                || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            if (nativeMap != null) nativeMap.onLowMemory();
+            if (webView != null && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                try {
+                    webView.clearCache(false);
+                } catch (Throwable ignored) {}
+            }
+        }
     }
 
     @Override
@@ -746,6 +811,7 @@ public final class WayoraActivity extends Activity {
                 .setAspectRatio(new Rational(9, 16));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(navigationTrackingStarted);
+            builder.setSeamlessResizeEnabled(true);
         }
         if (webView != null && webView.getWidth() > 0 && webView.getHeight() > 0) {
             builder.setSourceRectHint(new Rect(0, 0, webView.getWidth(), webView.getHeight()));
@@ -831,79 +897,13 @@ public final class WayoraActivity extends Activity {
     }
 
     private View createSplashOverlay() {
+        // Pure solid dark curtain matching WavyAppSplash background so the user sees
+        // ONLY the single real cute in-app Wavy + WAYORA symbol animation with zero double flash.
         FrameLayout splash = new FrameLayout(this);
-        splash.setBackgroundColor(Color.rgb(11, 16, 17));
+        splash.setBackgroundColor(Color.rgb(9, 15, 14));
         splash.setClickable(true);
         splash.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         splash.setContentDescription("WAYORA is loading");
-
-        LinearLayout stack = new LinearLayout(this);
-        stack.setGravity(Gravity.CENTER_HORIZONTAL);
-        stack.setOrientation(LinearLayout.VERTICAL);
-
-        FrameLayout logoHalo = new FrameLayout(this);
-        GradientDrawable halo = new GradientDrawable();
-        halo.setShape(GradientDrawable.OVAL);
-        halo.setColor(Color.rgb(20, 36, 34));
-        halo.setStroke(dp(1), Color.argb(90, 197, 243, 106));
-        logoHalo.setBackground(halo);
-        logoHalo.setElevation(dp(12));
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_launcher_foreground);
-        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        FrameLayout.LayoutParams logoParams = new FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER);
-        logoHalo.addView(logo, logoParams);
-        LinearLayout.LayoutParams haloParams = new LinearLayout.LayoutParams(dp(108), dp(108));
-        stack.addView(logoHalo, haloParams);
-
-        TextView name = new TextView(this);
-        name.setText("WAYORA");
-        name.setTextColor(Color.rgb(244, 248, 240));
-        name.setTextSize(25);
-        name.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        name.setLetterSpacing(0.18f);
-        name.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        nameParams.topMargin = dp(18);
-        stack.addView(name, nameParams);
-
-        TextView tagline = new TextView(this);
-        tagline.setText("Know more than the way.");
-        tagline.setTextColor(Color.rgb(157, 178, 169));
-        tagline.setTextSize(13);
-        tagline.setLetterSpacing(0.035f);
-        tagline.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams taglineParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        taglineParams.topMargin = dp(5);
-        stack.addView(tagline, taglineParams);
-
-        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true);
-        progress.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(197, 243, 106)));
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(112), dp(3));
-        progressParams.topMargin = dp(32);
-        stack.addView(progress, progressParams);
-
-        FrameLayout.LayoutParams stackParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-        );
-        splash.addView(stack, stackParams);
-
-        logoHalo.setAlpha(0f);
-        logoHalo.setScaleX(0.72f);
-        logoHalo.setScaleY(0.72f);
-        logoHalo.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(620).setInterpolator(new DecelerateInterpolator(1.6f)).start();
-        name.setAlpha(0f);
-        name.setTranslationY(dp(9));
-        name.animate().alpha(1f).translationY(0f).setStartDelay(160)
-                .setDuration(480).setInterpolator(new DecelerateInterpolator()).start();
-        tagline.setAlpha(0f);
-        tagline.animate().alpha(1f).setStartDelay(330).setDuration(420).start();
         return splash;
     }
 
@@ -914,18 +914,17 @@ public final class WayoraActivity extends Activity {
     private void dismissSplashWhenReady() {
         if (splashOverlay == null || splashDismissScheduled) return;
         splashDismissScheduled = true;
-        long readyAt = SystemClock.elapsedRealtime();
-        long remaining = Math.max(900, 1050 - (readyAt - splashShownAt));
+        // Hand off quickly to the real in-app WavyAppSplash (exact cute WavyDropMascot + WAYORA symbol)
         mainHandler.postDelayed(() -> {
             View overlay = splashOverlay;
             if (overlay == null) return;
-            overlay.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+            overlay.animate().alpha(0f).setDuration(200).withEndAction(() -> {
                 if (overlay.getParent() instanceof FrameLayout) {
                     ((FrameLayout) overlay.getParent()).removeView(overlay);
                 }
                 if (splashOverlay == overlay) splashOverlay = null;
             }).start();
-        }, remaining);
+        }, 120L);
     }
 
     private void prepareSystemBars() {
@@ -954,8 +953,9 @@ public final class WayoraActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        view.clearCache(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
@@ -973,6 +973,10 @@ public final class WayoraActivity extends Activity {
     private final class AppWebViewClient extends WebViewClient {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            if ("GET".equalsIgnoreCase(request.getMethod())) {
+                WebResourceResponse cachedTile = MapTileCache.fetchCached(WayoraActivity.this, request.getUrl());
+                if (cachedTile != null) return cachedTile;
+            }
             return interceptAppAsset(request.getUrl(), request.isForMainFrame());
         }
 
@@ -1542,6 +1546,130 @@ public final class WayoraActivity extends Activity {
     }
 
     private final class NativeBridge {
+        @JavascriptInterface
+        public boolean isNativeMapSupported() {
+            return nativeMap != null && nativeMap.isSupported();
+        }
+
+        @JavascriptInterface
+        public int getDeviceRamMb() {
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    return (int) (mi.totalMem / (1024L * 1024L));
+                }
+            } catch (Throwable ignored) {}
+            return 0;
+        }
+
+        @JavascriptInterface
+        public int getBatteryPercent() {
+            try {
+                android.content.IntentFilter filter = new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED);
+                android.content.Intent status = registerReceiver(null, filter);
+                if (status != null) {
+                    int level = status.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = status.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1);
+                    if (level >= 0 && scale > 0) {
+                        return Math.round((level * 100f) / scale);
+                    }
+                }
+                android.os.BatteryManager bm = (android.os.BatteryManager) getSystemService(android.content.Context.BATTERY_SERVICE);
+                if (bm != null) {
+                    int pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                    if (pct >= 0 && pct <= 100) return pct;
+                }
+            } catch (Throwable ignored) {}
+            return -1;
+        }
+
+        @JavascriptInterface
+        public boolean isBatteryCharging() {
+            try {
+                android.content.IntentFilter filter = new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED);
+                android.content.Intent status = registerReceiver(null, filter);
+                if (status != null) {
+                    int st = status.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+                    return st == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+                            || st == android.os.BatteryManager.BATTERY_STATUS_FULL;
+                }
+            } catch (Throwable ignored) {}
+            return false;
+        }
+
+        @JavascriptInterface
+        public void setNativeMapEnabled(boolean enabled) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setEnabled(enabled);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapSurfaceLight(boolean light) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setSurfaceLight(light);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapStyleJson(String styleJson) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setStyleJson(styleJson);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapCamera(double lng, double lat, double zoom, double bearing, double pitch, boolean animate) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setCamera(lng, lat, zoom, bearing, pitch, animate);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapTiltEnabled(boolean allowTilt) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setTiltEnabled(allowTilt);
+            });
+        }
+
+        @JavascriptInterface
+        public void fitNativeMapBounds(double west, double south, double east, double north,
+                                       int padLeftDp, int padTopDp, int padRightDp, int padBottomDp) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) {
+                    nativeMap.fitBounds(west, south, east, north, padLeftDp, padTopDp, padRightDp, padBottomDp);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void zoomNativeMapBy(double delta) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.zoomBy(delta);
+            });
+        }
+
+        @JavascriptInterface
+        public void resetNativeMapNorth() {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.resetNorth();
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapData(String layerName, String geoJson) {
+            runOnUiThread(() -> {
+                if (nativeMap != null) nativeMap.setGeoJsonData(layerName, geoJson);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeMapUiRects(String rectsJson) {
+            if (nativeMap != null) nativeMap.updateUiRectsJson(rectsJson);
+        }
+
         @JavascriptInterface
         public boolean isWavyTtsReady() {
             return wavyTextToSpeechReady && wavyTextToSpeech != null;
@@ -3015,6 +3143,10 @@ public final class WayoraActivity extends Activity {
             webView.setWebViewClient(null);
             webView.destroy();
             webView = null;
+        }
+        if (nativeMap != null) {
+            nativeMap.onDestroy();
+            nativeMap = null;
         }
         super.onDestroy();
     }

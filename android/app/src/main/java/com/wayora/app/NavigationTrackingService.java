@@ -555,10 +555,11 @@ public final class NavigationTrackingService extends Service implements Location
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_directions)
-                .setContentTitle(eta)
-                .setContentText(direction + " · " + detail)
+                .setContentTitle(direction)
+                .setContentText(eta + " · " + detail)
                 .setSubText("WAYORA · " + routeTitle)
-                .setColor(android.graphics.Color.rgb(196, 242, 92))
+                .setColor(android.graphics.Color.rgb(16, 185, 129))
+                .setOnlyAlertOnce(true)
                 .setProgress(100, progress, false)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit navigation", exitNavigation)
                 .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
@@ -697,7 +698,9 @@ public final class NavigationTrackingService extends Service implements Location
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        if (!WayoraActivity.isBackgroundExecutionAllowed(this)) {
+        // Closing/swiping the app ends navigation cleanly so no stuck notification remains
+        // (keep alive only during active SOS distress streaming).
+        if (!distressMode) {
             stopTracking();
         }
         super.onTaskRemoved(rootIntent);

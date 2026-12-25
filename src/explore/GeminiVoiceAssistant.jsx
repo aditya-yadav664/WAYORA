@@ -67,7 +67,7 @@ export function GeminiVoiceAssistant({
   subtitleTag = "Street AI",
   starterPrompts = null,
   onOpenChange,
-  wakeEnabled = true,
+  wakeEnabled = false,
 }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -136,7 +136,7 @@ export function GeminiVoiceAssistant({
     if (localGeminiKey && window.WayoraNative?.setWakeWordGeminiKey) {
       try {
         window.WayoraNative.setWakeWordGeminiKey(localGeminiKey);
-        if (wakeEnabled && !window.WayoraNative?.isWakeWordServiceRunning?.()) {
+        if (wakeEnabled && !window.WayoraNative?.isWakeWordRunning?.()) {
           const st = JSON.parse(window.WayoraNative?.getWakeWordStatus?.() || "{}");
           if (st?.permissionGranted) {
             window.WayoraNative?.startWakeWordService?.();
@@ -204,7 +204,7 @@ export function GeminiVoiceAssistant({
     if (micAllowed) {
       window.WayoraNative?.prepareWebMediaCapture?.(true);
       window.WayoraNative?.pauseWakeWordService?.();
-      await new Promise((r) => setTimeout(r, 240));
+      await new Promise((r) => setTimeout(r, 80));
     }
 
     if (!gpsReady && onRequestGps) {
@@ -228,14 +228,15 @@ export function GeminiVoiceAssistant({
       onMicLevel: (lvl) => setMicLevel((prev) => prev * 0.45 + lvl * 0.55),
       onError: (msg) => {
         const text = String(msg || "");
-        if (!micAllowed && /permission|denied|not-allowed|microphone/i.test(text)) {
+        if (/permission|denied|not-allowed|microphone/i.test(text) && !micAllowed) {
           return;
         }
-        setError(
-          /permission denied|not-allowed/i.test(text)
-            ? "Microphone access is off — you can still type any message below."
-            : text,
-        );
+        if (/permission denied|not-allowed/i.test(text)) {
+          setMuted(true);
+          setError("Microphone access is off — you can still type any message below.");
+          return;
+        }
+        setError(text);
       },
     };
 
@@ -325,7 +326,7 @@ export function GeminiVoiceAssistant({
       } else {
         void startLiveSession().then((ok) => {
           if (ok) {
-            setTimeout(() => sessionRef.current?.sendText(followUp), 120);
+            sessionRef.current?.sendText(followUp);
           }
         });
       }
@@ -371,7 +372,7 @@ export function GeminiVoiceAssistant({
   // Passive in-map "Hey Wavy" / "Hey Wayora" listener when panel is idle (browser or when native wake isn't running)
   useEffect(() => {
     if (!wakeEnabled || state !== "idle") return undefined;
-    if (window.WayoraNative?.isWakeWordServiceRunning?.()) return undefined;
+    if (window.WayoraNative?.startWakeWordService || window.WayoraNative?.isWakeWordRunning?.()) return undefined;
     const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
     if (!SR) return undefined;
 
@@ -404,7 +405,7 @@ export function GeminiVoiceAssistant({
         };
         rec.onend = () => {
           rec = null;
-          if (!cancelled) restartId = setTimeout(startWake, 450);
+          if (!cancelled) restartId = setTimeout(startWake, 1800);
         };
         rec.start();
       } catch {
@@ -444,19 +445,26 @@ export function GeminiVoiceAssistant({
     const clean = String(promptText || "").trim();
     if (!clean) return;
     setError("");
-    const trySend = () => {
-      if (sessionRef.current?.sendText?.(clean)) return true;
-      return false;
-    };
-    if (sessionRef.current && trySend()) {
+    if (sessionRef.current?.sendText?.(clean)) {
+      setState("thinking");
       return;
     }
-    // Text chat must NEVER require or fail on microphone permission.
+    // Keep UI active in "thinking" so it never flips back to "Start Live Voice" while connecting
+    setState("thinking");
+    const flushWhenReady = (attemptsLeft = 30) => {
+      if (sessionRef.current?.sendText?.(clean)) return;
+      if (attemptsLeft <= 0) {
+        setError("Wavy is taking longer to connect — please try sending again.");
+        setState("idle");
+        return;
+      }
+      window.setTimeout(() => flushWhenReady(attemptsLeft - 1), 220);
+    };
     startLiveSession({ enableMic: false }).then((ok) => {
       if (ok) {
-        setTimeout(() => {
-          sessionRef.current?.sendText?.(clean);
-        }, 280);
+        flushWhenReady();
+      } else {
+        setState("idle");
       }
     });
   }

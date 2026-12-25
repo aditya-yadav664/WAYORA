@@ -271,7 +271,12 @@ public class WayoraWakeWordService extends Service {
         while (micCaptureActive.get() && runningDesired.get() && !pausedForWebMedia.get()) {
             int read = recorder.read(frame, 0, FRAME_SAMPLES);
             if (read <= 0) {
-                if (read < 0) break;
+                if (read < 0) {
+                    if (runningDesired.get() && !pausedForWebMedia.get()) {
+                        mainHandler.postDelayed(this::startMicLoopIfNeeded, 900L);
+                    }
+                    break;
+                }
                 continue;
             }
 
@@ -281,7 +286,7 @@ public class WayoraWakeWordService extends Service {
                 sumSq += s * s;
             }
             double rms = Math.sqrt((double) sumSq / read);
-            double speechGate = Math.max(150.0, noiseFloor * 1.95);
+            double speechGate = Math.max(120.0, noiseFloor * 1.75);
             boolean voiced = rms > speechGate;
 
             if (!capturingSpeech) {
@@ -289,7 +294,7 @@ public class WayoraWakeWordService extends Service {
                 System.arraycopy(frame, 0, preRoll[preRollIdx], 0, FRAME_SAMPLES);
                 preRollIdx = (preRollIdx + 1) % PRE_ROLL_FRAMES;
 
-                if (voiced && (System.currentTimeMillis() - lastCheckMs > 1100L)) {
+                if (voiced && (System.currentTimeMillis() - lastCheckMs > 450L)) {
                     voicedCount++;
                     if (voicedCount >= 2) {
                         capturingSpeech = true;
@@ -606,6 +611,12 @@ public class WayoraWakeWordService extends Service {
         stopMicLoopSync();
         stopFallbackRecognizer();
         acquireBriefWakeLock();
+        mainHandler.postDelayed(() -> {
+            if (runningDesired.get() && pausedForWebMedia.get() && (System.currentTimeMillis() - lastTriggerMs >= 9500L)) {
+                pausedForWebMedia.set(false);
+                startMicLoopIfNeeded();
+            }
+        }, 10000L);
 
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString("pending_wake_command", cmd != null ? cmd : "")
@@ -847,7 +858,7 @@ public class WayoraWakeWordService extends Service {
     }
 
     public static boolean isWakeEnabledPref(Context context) {
-        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_ENABLED, true);
+        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_ENABLED, false);
     }
 
     public static void setGeminiKeyPref(Context context, String apiKey) {

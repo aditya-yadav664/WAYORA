@@ -5,6 +5,24 @@
  * on desktop/mobile web browsers.
  */
 export async function readDeviceBatteryStatus() {
+  if (typeof window !== "undefined" && typeof window.WayoraNative?.getBatteryPercent === "function") {
+    try {
+      const pct = Number(window.WayoraNative.getBatteryPercent());
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+        const charging = Boolean(window.WayoraNative?.isBatteryCharging?.());
+        return {
+          level: Math.round(pct),
+          charging,
+          powerSaveMode: false,
+          isLow: pct <= 20 && !charging,
+          isCritical: pct <= 15 && !charging,
+          source: "android-native",
+        };
+      }
+    } catch {
+      /* fall through */
+    }
+  }
   if (typeof window !== "undefined" && typeof window.WayoraNative?.getBatteryStatus === "function") {
     try {
       const raw = window.WayoraNative.getBatteryStatus();

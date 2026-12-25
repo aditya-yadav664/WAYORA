@@ -21,7 +21,6 @@ export function WavyAppSplash({ onDone }) {
       return false;
     }
   });
-  const [step, setStep] = useState(0);
   const [leaving, setLeaving] = useState(false);
 
   const dismiss = () => {
@@ -35,28 +34,22 @@ export function WavyAppSplash({ onDone }) {
     window.setTimeout(() => {
       setVisible(false);
       onDone?.();
-    }, 340);
+    }, 260);
   };
 
   useEffect(() => {
     if (!visible) return undefined;
-    const t1 = window.setTimeout(() => setStep(1), 620);
-    const t2 = window.setTimeout(() => setStep(2), 1280);
-    const t3 = window.setTimeout(dismiss, 1980);
+    const tDone = window.setTimeout(dismiss, 1450);
     return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
+      window.clearTimeout(tDone);
     };
   }, [visible]);
 
   if (!visible) return null;
 
-  const moment = MOMENTS[step] || MOMENTS[0];
-
   return (
     <div
-      className={`wavy-splash${leaving ? " is-leaving" : ""} step-${step}`}
+      className={`wavy-splash${leaving ? " is-leaving" : ""}`}
       role="status"
       aria-live="polite"
       aria-label="Opening Wayora"
@@ -67,34 +60,29 @@ export function WavyAppSplash({ onDone }) {
         <div className="wavy-splash-ripples" aria-hidden="true">
           <span className="r1" />
           <span className="r2" />
-          <span className="r3" />
         </div>
 
-        <div className="wavy-splash-sparkles" aria-hidden="true">
-          <i className="sp s1" />
-          <i className="sp s2" />
-          <i className="sp s3" />
-          <i className="sp s4" />
-        </div>
-
-        <div className={`wavy-splash-mascot step-${step}`}>
+        <div className="wavy-splash-mascot">
           <WavyDropMascot
-            size={104}
-            state={moment.state}
+            size={100}
+            state="safe"
             fullBody
-            withHalo
-            holdingPin={step === 2}
+            withHalo={false}
+            holdingPin
           />
         </div>
 
         <div className="wavy-splash-brand">
-          <span className="wavy-splash-wordmark">WAYORA</span>
-          <p className="wavy-splash-caption">{moment.caption}</p>
-          <span className="wavy-splash-sub">{moment.sub}</span>
-        </div>
-
-        <div className="wavy-splash-bar" aria-hidden="true">
-          <span />
+          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 9 }}>
+            <img
+              src="/favicon.svg"
+              alt=""
+              width="26"
+              height="26"
+              style={{ borderRadius: 7, flexShrink: 0 }}
+            />
+            <span className="wavy-splash-wordmark">WAYORA</span>
+          </div>
         </div>
       </div>
     </div>

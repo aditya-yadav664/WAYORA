@@ -25,6 +25,7 @@ import {
   LocateFixed,
   MapPin,
   Maximize2,
+  Minimize2,
   Navigation,
   Route,
   ShieldAlert,
@@ -35,10 +36,61 @@ import {
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { mapStyle } from "./style";
+import { loadFeatureSettings, resolveMapGraphicsPrefs, saveFeatureSettings } from "./featureSettings";
+import {
+  fitNativeMapBounds,
+  isNativeMapSupported,
+  pushNativeMapCamera,
+  pushNativeMapData,
+  pushNativeMapStyle,
+  setNativeMapEnabled,
+  setNativeMapTiltEnabled,
+  startNativeMapUiRectSync,
+} from "./nativeMapBridge";
+
+const LAST_MAP_VIEW_KEY = "wayora_last_map_view_v1";
+const PLACE_ICON_BY_GROUP = Object.fromEntries(placeGroups.map((g) => [g[0], g[3]]));
+const PLACE_COLOR_BY_GROUP = Object.fromEntries(placeGroups.map((g) => [g[0], g[2]]));
+function readLastMapView() {
+  if (typeof localStorage === "undefined") return { center: [77.595, 12.974], zoom: 13 };
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_MAP_VIEW_KEY) || "null");
+    if (
+      raw &&
+      Array.isArray(raw.center) &&
+      raw.center.length === 2 &&
+      Number.isFinite(raw.center[0]) &&
+      Number.isFinite(raw.center[1]) &&
+      raw.center[0] >= 67.5 && raw.center[0] <= 98.0 &&
+      raw.center[1] >= 6.0 && raw.center[1] <= 37.5
+    ) {
+      return {
+        center: raw.center,
+        zoom: Number.isFinite(raw.zoom) ? Math.max(10, Math.min(18, raw.zoom)) : 14,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { center: [77.595, 12.974], zoom: 13 };
+}
 import { useWayoraTheme } from "../theme";
 
 import workerURL from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 maplibregl.setWorkerUrl(workerURL);
+// On phones/Android WebView, capping MapLibre to 1 worker prevents multiple background
+// threads from fighting the UI thread & GPU compositor on weak little-cores.
+if (
+  typeof window !== "undefined" &&
+  typeof maplibregl.setWorkerCount === "function" &&
+  (Boolean(window.WayoraNative) || window.innerWidth < 768)
+) {
+  try {
+    maplibregl.setWorkerCount(1);
+  } catch {
+    /* ignore */
+  }
+}
 const fc = (features) => ({ type: "FeatureCollection", features });
 function fit(map, r, isMobile = false, bottomPadding = 180) {
   if (!map || !r) return;
@@ -85,6 +137,8 @@ export default function Atlas({
   onPickEndpoint,
   onChangeMapPickMode,
   navActive = false,
+  navFullscreen = false,
+  onToggleNavFullscreen,
   navProgress = null,
   followCamera = true,
   onBreakFollow,
@@ -112,16 +166,26 @@ export default function Atlas({
     mapRef = useRef(null),
     latest = useRef(null),
     lastRecenterSeqRef = useRef(-1),
+    hasAutoCenteredNativeRef = useRef(false),
+    lastFittedNativeRouteRef = useRef(""),
+    lastNavCamRef = useRef({ lng: 0, lat: 0, bearing: 0, ts: 0 }),
+    prevFollowCamRef = useRef(followCamera),
     destRef = useRef(destination);
   destRef.current = destination;
   const [internalActivityMode, setInternalActivityMode] = useState("typical"),
     [activitySection, selectActivity] = useState(null);
-  const [internalPoiScope, setInternalPoiScope] = useState("route");
+  const [internalPoiScope, setInternalPoiScope] = useState(() =>
+    typeof window !== "undefined" &&
+    (Boolean(window.WayoraNative) || window.innerWidth < 768)
+      ? "none"
+      : "route",
+  );
   const activityMode = controlledActivityMode ?? internalActivityMode;
   const setActivityMode = onChangeActivityMode ?? setInternalActivityMode;
   const poiScope = controlledPoiScope ?? internalPoiScope;
   const setPoiScope = onChangePoiScope ?? setInternalPoiScope;
   const [mapPlaces, setMapPlaces] = useState([]);
+  const [nativeBearing, setNativeBearing] = useState(0);
   const [layersOpen, setLayersOpen] = useState(false);
   const [layersTab, setLayersTab] = useState("layers");
   const layersRef = useRef(null);
@@ -165,11 +229,17 @@ export default function Atlas({
     isMobile,
     mobileBottomPadding,
     intelligenceOverlay,
+    routeCameras,
+    onOpenCctv,
+    routes,
+    selected,
   };
   const popup = useRef(null),
-    livePopup = useRef(null);
+    livePopup = useRef(null),
+    lastHydratedRouteRef = useRef(null);
   const [theme] = useWayoraTheme();
   const isLightTheme = theme === "light";
+  const [mapGfx, setMapGfx] = useState(() => resolveMapGraphicsPrefs(loadFeatureSettings()));
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
     [attempt, retry] = useState(0),
@@ -195,6 +265,276 @@ export default function Atlas({
     return () => window.clearTimeout(holdTimer);
   }, [isMobile, veilVisible, ready]);
   useEffect(() => {
+    const syncGraphics = () => {
+      const gfx = resolveMapGraphicsPrefs(loadFeatureSettings());
+      setMapGfx(gfx);
+      document.documentElement.classList.toggle("wayora-glass-on", gfx.enableMobileGlassBlur);
+      const map = mapRef.current;
+      if (!map) return;
+      try {
+        map.setMaxPitch(gfx.enableMapTilt ? 60 : 0);
+        if (gfx.enableMapTilt) {
+          map.touchPitch?.enable?.();
+          map.dragRotate?.enable?.();
+        } else {
+          map.touchPitch?.disable?.();
+          map.dragRotate?.disable?.();
+        }
+        if (!gfx.enableMapTilt && map.getPitch() > 0) {
+          map.easeTo({ pitch: 0, duration: 250 });
+        }
+        if (map.getLayer("wayora-building-3d")) {
+          map.setLayoutProperty(
+            "wayora-building-3d",
+            "visibility",
+            gfx.enable3dBuildings ? "visible" : "none",
+          );
+        } else if (gfx.enable3dBuildings) {
+          const bldgLayer = map.getStyle()?.layers?.find((l) => l.id === "building" || (l.type === "fill" && /building/i.test(l.id)));
+          const firstLabel = map.getStyle()?.layers?.find((l) => l.type === "symbol" && l.layout?.["text-field"] && /highway_name|place_|poi/i.test(l.id));
+          if (bldgLayer?.source && bldgLayer?.["source-layer"]) {
+            map.addLayer(
+              {
+                id: "wayora-building-3d",
+                type: "fill-extrusion",
+                source: bldgLayer.source,
+                "source-layer": bldgLayer["source-layer"],
+                minzoom: 14.5,
+                paint: {
+                  "fill-extrusion-color": theme === "light" ? "#d7e2dd" : "#25292e",
+                  "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 14.5, 0, 15.2, ["coalesce", ["get", "render_height"], 7]],
+                  "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+                  "fill-extrusion-opacity": theme === "light" ? 0.62 : 0.68,
+                },
+              },
+              firstLabel?.id,
+            );
+          }
+        }
+      } catch {
+        /* ignore while style loads */
+      }
+    };
+    syncGraphics();
+    window.addEventListener("wayora-feature-settings-changed", syncGraphics);
+    return () => window.removeEventListener("wayora-feature-settings-changed", syncGraphics);
+  }, [ready, theme]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return undefined;
+    const abort = new AbortController();
+    const initialView = readLastMapView();
+    const gfx = resolveMapGraphicsPrefs(loadFeatureSettings());
+
+    setNativeMapEnabled(true);
+    setNativeMapTiltEnabled(Boolean(gfx.enableMapTilt));
+    pushNativeMapCamera({
+      lng: initialView.center[0],
+      lat: initialView.center[1],
+      zoom: initialView.zoom,
+      animate: false,
+    });
+
+    const stopRectSync = startNativeMapUiRectSync();
+
+    mapStyle(abort.signal, theme, { enable3dBuildings: gfx.enable3dBuildings })
+      .then((style) => {
+        if (!abort.signal.aborted) {
+          pushNativeMapStyle(style);
+        }
+      })
+      .catch(() => {});
+
+    window.WAYORA_NATIVE_MAP_READY = () => {
+      setReady(true);
+      fail("");
+      setViewBox((prev) => {
+        if (prev) return prev;
+        const saved = readLastMapView();
+        const center =
+          (Array.isArray(latest.current?.origin) && latest.current.origin.length === 2
+            ? latest.current.origin
+            : null) ||
+          saved?.center ||
+          DEFAULT_BLR_CENTER;
+        const zoom = saved?.zoom ?? 14.5;
+        return {
+          zoom,
+          west: center[0] - 0.025,
+          east: center[0] + 0.025,
+          south: center[1] - 0.025,
+          north: center[1] + 0.025,
+        };
+      });
+    };
+    window.WAYORA_NATIVE_MAP_GESTURE = () => {
+      try {
+        window.dispatchEvent(new Event("wayora:map-interact"));
+        const ae = document.activeElement;
+        if (ae && ae.closest?.(".place-input")) ae.blur?.();
+      } catch {
+        /* ignore */
+      }
+      if (latest.current.navActive) {
+        latest.current.onBreakFollow?.();
+      }
+    };
+    window.WAYORA_NATIVE_MAP_CAMERA_IDLE = (rawJson) => {
+      try {
+        const p = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+        if (!p || !Number.isFinite(p.lng) || !Number.isFinite(p.lat)) return;
+        localStorage.setItem(
+          LAST_MAP_VIEW_KEY,
+          JSON.stringify({
+            center: [Number(p.lng.toFixed(5)), Number(p.lat.toFixed(5))],
+            zoom: Number((p.zoom ?? 14).toFixed(2)),
+          }),
+        );
+        setViewBox({
+          zoom: p.zoom ?? 14,
+          west: p.lng - 0.025,
+          east: p.lng + 0.025,
+          south: p.lat - 0.025,
+          north: p.lat + 0.025,
+        });
+        if (Number.isFinite(p.bearing)) {
+          setNativeBearing(p.bearing);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    window.WAYORA_NATIVE_MAP_CLICK = (rawJson) => {
+      try {
+        window.dispatchEvent(new Event("wayora:map-interact"));
+        const ae = document.activeElement;
+        if (ae && ae.closest?.(".place-input")) ae.blur?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        const p = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+        if (!p || !Number.isFinite(p.lng) || !Number.isFinite(p.lat)) return;
+        if (latest.current.pickingVia) {
+          latest.current.onPickVia?.([p.lng, p.lat]);
+          return;
+        }
+        if (latest.current.mapPickMode) {
+          latest.current.onPickEndpoint?.(latest.current.mapPickMode, [p.lng, p.lat]);
+          return;
+        }
+        if (latest.current.community?.picking) {
+          latest.current.community.mark([p.lng, p.lat]);
+          latest.current.community.pick(false);
+          return;
+        }
+        if (p.cameraId) {
+          const cam = (latest.current.routeCameras || []).find((c) => String(c.id) === String(p.cameraId));
+          if (cam) latest.current.onOpenCctv?.(cam);
+          return;
+        }
+        if (p.communityId) {
+          const rep = (latest.current.community?.reports || []).find((x) => String(x.id) === String(p.communityId));
+          if (rep) {
+            latest.current.community?.openReport?.(rep);
+            latest.current.community?.select?.(rep);
+          }
+          return;
+        }
+        if (p.pinId) {
+          const curRoute = (latest.current.routes || []).find((x) => x.id === latest.current.selected);
+          const place =
+            (curRoute?.places || []).find((x) => String(x.id) === String(p.pinId)) ||
+            (latest.current.mapPlaces || []).find((x) => String(x.id) === String(p.pinId));
+          if (place) {
+            latest.current.onPlace?.(place.id, place);
+          } else {
+            latest.current.onPlace?.(String(p.pinId), null);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const syncNativePrefs = () => {
+      const next = resolveMapGraphicsPrefs(loadFeatureSettings());
+      setNativeMapTiltEnabled(Boolean(next.enableMapTilt));
+      mapStyle(abort.signal, theme, { enable3dBuildings: next.enable3dBuildings })
+        .then((style) => {
+          if (!abort.signal.aborted) pushNativeMapStyle(style);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("wayora-feature-settings-changed", syncNativePrefs);
+
+    return () => {
+      abort.abort();
+      stopRectSync();
+      window.removeEventListener("wayora-feature-settings-changed", syncNativePrefs);
+      delete window.WAYORA_NATIVE_MAP_READY;
+      delete window.WAYORA_NATIVE_MAP_CAMERA_IDLE;
+      delete window.WAYORA_NATIVE_MAP_CLICK;
+      setNativeMapEnabled(false);
+    };
+  }, [theme]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    if (navActive && navProgress?.snappedCoords?.length === 2) {
+      // Hide static dot during turn-by-turn nav; show directional arrow puck instead
+      pushNativeMapData("wayora-user-loc", { type: "FeatureCollection", features: [] });
+      const bearing = Number.isFinite(navProgress?.bearing) ? navProgress.bearing : 0;
+      pushNativeMapData("wayora-nav-arrow", {
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          geometry: { type: "Point", coordinates: navProgress.snappedCoords },
+          properties: { bearing },
+        }],
+      });
+      if (followCamera) {
+        const isPip = typeof document !== "undefined" && document.documentElement.classList.contains("wayora-pip-mode");
+        const justReenabled = !prevFollowCamRef.current;
+        const now = Date.now();
+        const prev = lastNavCamRef.current;
+        const dLng = Math.abs(navProgress.snappedCoords[0] - prev.lng);
+        const dLat = Math.abs(navProgress.snappedCoords[1] - prev.lat);
+        const dBrg = Math.abs(bearing - prev.bearing);
+        // Bypass throttle immediately when Recenter re-enables follow mode
+        if (justReenabled || dLng > 0.00004 || dLat > 0.00004 || dBrg > 6 || now - prev.ts >= 1200) {
+          lastNavCamRef.current = { lng: navProgress.snappedCoords[0], lat: navProgress.snappedCoords[1], bearing, ts: now };
+          pushNativeMapCamera({
+            lng: navProgress.snappedCoords[0],
+            lat: navProgress.snappedCoords[1],
+            zoom: isPip ? 17.6 : 19.0,
+            bearing,
+            pitch: !isPip && mapGfx.enableMapTilt ? 32 : 0,
+            animate: !isPip,
+          });
+        }
+      }
+      prevFollowCamRef.current = followCamera;
+      return;
+    }
+    pushNativeMapData("wayora-nav-arrow", { type: "FeatureCollection", features: [] });
+    const userFeatures = position?.coords?.length === 2
+      ? [{ type: "Feature", geometry: { type: "Point", coordinates: position.coords }, properties: {} }]
+      : [];
+    pushNativeMapData("wayora-user-loc", { type: "FeatureCollection", features: userFeatures });
+    if (!hasAutoCenteredNativeRef.current && position?.coords?.length === 2) {
+      hasAutoCenteredNativeRef.current = true;
+      pushNativeMapCamera({
+        lng: position.coords[0],
+        lat: position.coords[1],
+        zoom: 15.2,
+        animate: true,
+      });
+    }
+  }, [position?.coords, navActive, navProgress?.snappedCoords, navProgress?.bearing, followCamera, mapGfx.enableMapTilt]);
+
+  useEffect(() => {
+    if (isNativeMapSupported()) return undefined;
     const abort = new AbortController();
     let map, resize;
     const started = performance.now();
@@ -202,14 +542,16 @@ export default function Atlas({
     fail("");
     (async () => {
       try {
-        const style = await mapStyle(abort.signal, theme);
+        const gfx = resolveMapGraphicsPrefs(loadFeatureSettings());
+        const initialView = readLastMapView();
+        const style = await mapStyle(abort.signal, theme, { enable3dBuildings: gfx.enable3dBuildings });
         if (abort.signal.aborted) return;
         const isNativeWebView = Boolean(typeof window !== "undefined" && window.WayoraNative);
         map = new maplibregl.Map({
           container: el.current,
           style,
-          center: [77.595, 12.974],
-          zoom: 13,
+          center: initialView.center,
+          zoom: initialView.zoom,
           pixelRatio: isMobile
             ? isNativeWebView
               ? 1
@@ -217,7 +559,14 @@ export default function Atlas({
             : Math.min(window.devicePixelRatio || 1, 2),
           antialias: !isMobile,
           fadeDuration: isMobile ? 0 : 120,
-          maxTileCacheSize: isMobile ? 64 : 96,
+          maxTileCacheSize: isMobile ? 36 : 96,
+          maxPitch: gfx.enableMapTilt ? 60 : 0,
+          touchPitch: gfx.enableMapTilt,
+          dragRotate: gfx.enableMapTilt,
+          pitchWithRotate: gfx.enableMapTilt,
+          dragPan: isMobile
+            ? { linearity: 0.2, maxSpeed: 2400, deceleration: 1850 }
+            : true,
           renderWorldCopies: false,
           refreshExpiredTiles: false,
           collectResourceTiming: false,
@@ -237,6 +586,21 @@ export default function Atlas({
         map.on("dragstart", breakFollow);
         map.on("wheel", breakFollow);
         map.on("touchstart", breakFollow);
+        let saveViewTimer = null;
+        map.on("moveend", () => {
+          if (saveViewTimer) clearTimeout(saveViewTimer);
+          saveViewTimer = setTimeout(() => {
+            try {
+              const c = map.getCenter();
+              localStorage.setItem(
+                LAST_MAP_VIEW_KEY,
+                JSON.stringify({ center: [Number(c.lng.toFixed(5)), Number(c.lat.toFixed(5))], zoom: Number(map.getZoom().toFixed(2)) }),
+              );
+            } catch {
+              /* ignore */
+            }
+          }, 500);
+        });
         map.on("click", (event) => {
           const c = latest.current.community;
           if (c.picking) {
@@ -279,7 +643,17 @@ export default function Atlas({
             control?.querySelector(".maplibregl-ctrl-attrib-button")?.click();
           });
         }
-        resize = new ResizeObserver(() => map.resize());
+        let resizeTimer = null;
+        let resizeRaf = 0;
+        resize = new ResizeObserver(() => {
+          if (resizeTimer) clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(() => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            resizeRaf = requestAnimationFrame(() => {
+              if (!abort.signal.aborted) map.resize();
+            });
+          }, 120);
+        });
         resize.observe(el.current);
         map.on("error", (e) => {
           if (
@@ -1239,19 +1613,32 @@ export default function Atlas({
             const b = map.getBounds();
             const padLng = Math.max(0.002, (b.getEast() - b.getWest()) * 0.15);
             const padLat = Math.max(0.002, (b.getNorth() - b.getSouth()) * 0.15);
-            setViewBox({
+            const next = {
               zoom: map.getZoom(),
               west: b.getWest() - padLng,
               east: b.getEast() + padLng,
               south: b.getSouth() - padLat,
               north: b.getNorth() + padLat,
+            };
+            setViewBox((prev) => {
+              if (
+                prev &&
+                Math.abs(prev.zoom - next.zoom) < 0.25 &&
+                Math.abs(prev.west - next.west) < 0.0008 &&
+                Math.abs(prev.east - next.east) < 0.0008 &&
+                Math.abs(prev.south - next.south) < 0.0008 &&
+                Math.abs(prev.north - next.north) < 0.0008
+              ) {
+                return prev;
+              }
+              return next;
             });
           };
           syncView();
           let viewTimer;
           map.on("moveend", () => {
             clearTimeout(viewTimer);
-            viewTimer = setTimeout(syncView, isMobile ? 320 : 180);
+            viewTimer = setTimeout(syncView, isMobile ? 420 : 180);
           });
         });
       } catch (e) {
@@ -1294,6 +1681,235 @@ export default function Atlas({
   }, [ready, community.draft]);
   const isSignedIn = Boolean(user?.id);
   const r = routes.find((x) => x.id === selected);
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const altFeatures = (routes || [])
+      .filter((x) => x && x.id !== r?.id && x.line?.coordinates?.length >= 2)
+      .map((x) => ({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: x.line.coordinates },
+        properties: { color: "#64748b" },
+      }));
+    pushNativeMapData("wayora-alt-routes", { type: "FeatureCollection", features: altFeatures });
+
+    const routeFeatures = r?.line?.coordinates?.length >= 2
+      ? [{
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: r.line.coordinates },
+          properties: { color: r.score >= 70 ? "#a3e635" : r.score >= 45 ? "#facc15" : "#fb7185" },
+        }]
+      : [];
+    pushNativeMapData("wayora-active-route", { type: "FeatureCollection", features: routeFeatures });
+
+    const transitFeatures = (r?.transitSegments || [])
+      .filter((s) => s?.coordinates?.length >= 2 && s.kind !== "walk")
+      .map((s) => ({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: s.coordinates },
+        properties: { color: s.color || (s.kind === "metro" ? "#c084fc" : "#f59e0b") },
+      }));
+    pushNativeMapData("wayora-transit-lines", { type: "FeatureCollection", features: transitFeatures });
+
+    const walkFeatures = (r?.transitSegments || [])
+      .filter((s) => s?.coordinates?.length >= 2 && s.kind === "walk")
+      .map((s) => ({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: s.coordinates },
+        properties: { color: "#38bdf8" },
+      }));
+    pushNativeMapData("wayora-walk-lines", { type: "FeatureCollection", features: walkFeatures });
+
+    const endpoints = [];
+    if (origin?.length === 2) {
+      endpoints.push({ type: "Feature", geometry: { type: "Point", coordinates: origin }, properties: { color: "#22c55e" } });
+    }
+    if (r?.line?.coordinates?.length >= 2) {
+      const last = r.line.coordinates[r.line.coordinates.length - 1];
+      endpoints.push({ type: "Feature", geometry: { type: "Point", coordinates: last }, properties: { color: "#ef4444" } });
+    }
+    pushNativeMapData("wayora-endpoints", { type: "FeatureCollection", features: endpoints });
+
+    if (r?.line?.coordinates?.length >= 2) {
+      const routeFitKey = `${r.id || ""}|${r.line.coordinates.length}`;
+      if (lastFittedNativeRouteRef.current !== routeFitKey) {
+        lastFittedNativeRouteRef.current = routeFitKey;
+        let w = 180, s = 90, e = -180, n = -90;
+        for (const [lng, lat] of r.line.coordinates) {
+          if (lng < w) w = lng;
+          if (lng > e) e = lng;
+          if (lat < s) s = lat;
+          if (lat > n) n = lat;
+        }
+        fitNativeMapBounds(w, s, e, n, { left: 42, top: 135, right: 42, bottom: 230 });
+      }
+    } else {
+      lastFittedNativeRouteRef.current = "";
+    }
+  }, [r, routes, origin]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    let sourcePlaces = [];
+    if (poiScope === "all") {
+      const routePlaces = (r?.places || []).filter((p) => p.metres <= corridorWidth);
+      const seenIds = new Set(routePlaces.map((p) => p.id));
+      sourcePlaces = [
+        ...routePlaces,
+        ...mapPlaces.filter((m) => !seenIds.has(m.id)),
+      ];
+    } else if (poiScope === "route") {
+      sourcePlaces = r?.places?.length
+        ? r.places.filter((p) => p.metres <= corridorWidth)
+        : mapPlaces;
+    }
+    const pinFeatures = sourcePlaces
+      .filter((p) => filters.includes(p.displayGroup))
+      .slice(0, 600)
+      .map((p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: p.coords },
+        properties: {
+          id: String(p.id ?? ""),
+          name: p.p?.name || "",
+          icon: `poi-${p.displayGroup || "retail"}`,
+          color: PLACE_COLOR_BY_GROUP[p.displayGroup] || "#a3e635",
+        },
+      }));
+    pushNativeMapData("wayora-pins", { type: "FeatureCollection", features: pinFeatures });
+  }, [r, filters, poiScope, corridorWidth, mapPlaces]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const suppressForTransit = Boolean(r?.transitSegments?.length);
+    if (suppressForTransit || activityMode === "off" || !sections?.length) {
+      pushNativeMapData("wayora-route-segments", { type: "FeatureCollection", features: [] });
+      return;
+    }
+    const typicalColors = {
+      "Incomplete information": "#697988",
+      "Quiet stretch (no open shops)": "#ef4444",
+      "Fewer listed business activity indicators": "#f59e0b",
+      "Moderate listed business activity": "#38bdf8",
+      "More listed business activity": "#39e75f",
+    };
+    const rows = new Map((pulse?.rows || []).map((row) => [row.segment, row]));
+    const segFeatures = sections
+      .filter((s) => s?.geometry?.coordinates?.length >= 2)
+      .map((section) => {
+        const row = rows.get(section.key);
+        const color =
+          activityMode === "typical"
+            ? typicalColors[section.level] || "#f59e0b"
+            : row
+              ? ["", "#f59e0b", "#38bdf8", "#39e75f"][row.activity] || typicalColors[section.level] || "#f59e0b"
+              : typicalColors[section.level] || "#f59e0b";
+        return {
+          type: "Feature",
+          geometry: section.geometry,
+          properties: { index: section.index, color },
+        };
+      });
+    pushNativeMapData("wayora-route-segments", { type: "FeatureCollection", features: segFeatures });
+  }, [activityMode, sections, pulse?.rows, r?.transitSegments?.length]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const rawTraffic = showTraffic && Array.isArray(trafficData?.features) ? trafficData.features : [];
+    const trafficFeatures = rawTraffic
+      .filter((f) => f?.geometry?.coordinates?.length >= 2)
+      .map((f) => {
+        const pr = f.properties || {};
+        const color =
+          pr.color ||
+          (pr.severity === "severe" || pr.level === "severe"
+            ? "#ef4444"
+            : pr.severity === "heavy" || pr.level === "heavy"
+              ? "#f97316"
+              : pr.severity === "moderate" || pr.level === "moderate"
+                ? "#eab308"
+                : "#22c55e");
+        return { type: "Feature", geometry: f.geometry, properties: { color } };
+      });
+    pushNativeMapData("wayora-traffic", { type: "FeatureCollection", features: trafficFeatures });
+  }, [showTraffic, trafficData]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const commFeatures = (community?.visible ? community.reports || [] : [])
+      .map((x) => {
+        const lng = Number.isFinite(x?.longitude) ? x.longitude : Number.isFinite(x?.lng) ? x.lng : x?.coords?.[0];
+        const lat = Number.isFinite(x?.latitude) ? x.latitude : Number.isFinite(x?.lat) ? x.lat : x?.coords?.[1];
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+        const isHazard = /hazard|danger|dark|unsafe/i.test(String(x.category || ""));
+        return {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [lng, lat] },
+          properties: {
+            id: String(x.id ?? ""),
+            icon: isHazard ? "icon-community-hazard" : "icon-community",
+            color: isHazard ? "#ef4444" : "#fb923c",
+          },
+        };
+      })
+      .filter(Boolean);
+    pushNativeMapData("wayora-community", { type: "FeatureCollection", features: commFeatures });
+  }, [community?.visible, community?.reports]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const camFeatures = (showCameras ? routeCameras || [] : [])
+      .filter((c) => Array.isArray(c?.coords) && c.coords.length === 2)
+      .map((c) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: c.coords },
+        properties: { id: String(c.id ?? ""), label: c.label || "" },
+      }));
+    pushNativeMapData("wayora-cameras", { type: "FeatureCollection", features: camFeatures });
+  }, [showCameras, routeCameras]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const viaFeatures = (customVias || [])
+      .filter((pt) => Array.isArray(pt) && pt.length === 2)
+      .map((pt, idx) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: pt },
+        properties: { idx },
+      }));
+    pushNativeMapData("wayora-vias", { type: "FeatureCollection", features: viaFeatures });
+  }, [customVias]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported()) return;
+    const hazards = [];
+    const env = r?.environmentalHazards;
+    if (Array.isArray(env?.points)) {
+      for (const h of env.points) {
+        if (Number.isFinite(h?.lng) && Number.isFinite(h?.lat)) {
+          hazards.push({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [h.lng, h.lat] },
+            properties: {
+              color: /flood|high|severe/i.test(String(h.level || h.kind || "")) ? "#38bdf8" : "#f59e0b",
+              radius: 11.0,
+            },
+          });
+        }
+      }
+    }
+    if (Array.isArray(intelligenceOverlay?.anomalies)) {
+      for (const a of intelligenceOverlay.anomalies) {
+        if (Number.isFinite(a?.lng) && Number.isFinite(a?.lat)) {
+          hazards.push({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [a.lng, a.lat] },
+            properties: { color: "#f97316", radius: 8.5 },
+          });
+        }
+      }
+    }
+    pushNativeMapData("wayora-hazards", { type: "FeatureCollection", features: hazards });
+  }, [r?.environmentalHazards, intelligenceOverlay]);
   const routeWeather = isSignedIn ? r?.environmentalHazards?.worstWeather || null : null;
   const visibleWeather = isSignedIn ? routeWeather || mapWeather : null;
   useEffect(() => {
@@ -1302,7 +1918,15 @@ export default function Atlas({
       return;
     }
     if (!ready || routeWeather || mapWeather) return;
-    const center = mapRef.current?.getCenter?.();
+    const getWeatherCoords = () => {
+      const c = mapRef.current?.getCenter?.();
+      if (c && Number.isFinite(c.lng) && Number.isFinite(c.lat)) return c;
+      if (position?.coords?.length === 2) return { lng: position.coords[0], lat: position.coords[1] };
+      if (origin?.length === 2) return { lng: origin[0], lat: origin[1] };
+      const lv = readLastMapView();
+      return lv?.center?.length === 2 ? { lng: lv.center[0], lat: lv.center[1] } : null;
+    };
+    const center = getWeatherCoords();
     if (!center) return;
     let alive = true;
     const passMs = Date.now();
@@ -1314,7 +1938,7 @@ export default function Atlas({
     return () => {
       alive = false;
     };
-  }, [ready, isSignedIn, routeWeather, mapWeather]);
+  }, [ready, isSignedIn, routeWeather, mapWeather, position?.coords, origin]);
   const toggleWeatherCard = async () => {
     setLayersOpen(false);
     if (weatherCardOpen) {
@@ -1325,7 +1949,18 @@ export default function Atlas({
     setWeatherError("");
     if (!isSignedIn) return;
     if (routeWeather) return;
-    const center = mapRef.current?.getCenter?.();
+    const c = mapRef.current?.getCenter?.();
+    const lv = readLastMapView();
+    const center =
+      c && Number.isFinite(c.lng) && Number.isFinite(c.lat)
+        ? c
+        : position?.coords?.length === 2
+          ? { lng: position.coords[0], lat: position.coords[1] }
+          : origin?.length === 2
+            ? { lng: origin[0], lat: origin[1] }
+            : lv?.center?.length === 2
+              ? { lng: lv.center[0], lat: lv.center[1] }
+              : null;
     if (!center) {
       setWeatherError("Map location is not ready yet.");
       return;
@@ -1749,12 +2384,38 @@ export default function Atlas({
             );
       measure("visible POIs", strictRoutePlaces.length);
 
-      // Progressive zoom-driven map element filtering:
-      // - Zoomed out (< 13.8): keep <= 300 key landmarks along route for zero lag
-      // - Zoomed in (>= 13.8): show detailed POIs & footprints only inside visible viewport
+      // Progressive Google-Maps-style zoom detailing:
+      // Mobile:
+      // - zoom < 14.5: essentials only (support, hospital, transport, clinic, fuel, large), max 80, 0 polygons
+      // - zoom 14.5 - 15.4: add landmarks & food, max 180, 0 polygons
+      // - zoom >= 15.5: full street-level POIs (max 360) + up to 40 footprints
+      // Desktop: full viewport density preserved.
       let mapVisiblePlaces = strictRoutePlaces;
       if (viewBox) {
-        if (viewBox.zoom >= 13.8) {
+        if (isMobile) {
+          const pad = viewBox.zoom >= 15.5 ? 0.004 : 0.006;
+          const pRank = { support: 0, hospital: 1, clinic: 2, transport: 3, fuel: 4, large: 5, landmark: 6, food: 7, retail: 8 };
+          const allowedGroups =
+            viewBox.zoom < 14.5
+              ? new Set(["support", "hospital", "transport", "clinic", "fuel", "large"])
+              : viewBox.zoom < 15.5
+                ? new Set(["support", "hospital", "transport", "clinic", "fuel", "large", "landmark", "food"])
+                : null;
+          mapVisiblePlaces = strictRoutePlaces
+            .filter(
+              (p) =>
+                (!allowedGroups || allowedGroups.has(p.displayGroup)) &&
+                p.coords[0] >= viewBox.west - pad &&
+                p.coords[0] <= viewBox.east + pad &&
+                p.coords[1] >= viewBox.south - pad &&
+                p.coords[1] <= viewBox.north + pad,
+            )
+            .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9));
+          const maxVisible = viewBox.zoom < 14.5 ? 80 : viewBox.zoom < 15.5 ? 180 : 360;
+          if (mapVisiblePlaces.length > maxVisible) {
+            mapVisiblePlaces = mapVisiblePlaces.slice(0, maxVisible);
+          }
+        } else if (viewBox.zoom >= 13.8) {
           const pad = 0.008;
           const pRank = { support: 0, hospital: 1, clinic: 2, large: 3, landmark: 4, transport: 5, fuel: 6, food: 7, retail: 8 };
           mapVisiblePlaces = strictRoutePlaces
@@ -1799,35 +2460,41 @@ export default function Atlas({
           group: p.displayGroup,
           id: p.id,
           name: p.p?.name || "",
-          icon: placeGroups.find((g) => g[0] === p.displayGroup)?.[3],
+          icon: PLACE_ICON_BY_GROUP[p.displayGroup],
         },
       });
+      const footprintMinZoom = isMobile ? 15.5 : 14.5;
+      const maxFootprints = isMobile ? 40 : 180;
       const footprints =
-        viewBox && viewBox.zoom < 14.5
+        viewBox && viewBox.zoom < footprintMinZoom
           ? []
           : mapVisiblePlaces
               .filter((p) => ["Polygon", "MultiPolygon"].includes(p.geometry?.type))
-              .slice(0, 180)
+              .slice(0, maxFootprints)
               .map((p) => ({
                 type: "Feature",
                 properties: {
                   id: p.id,
-                  color: placeGroups.find((g) => g[0] === p.displayGroup)?.[2],
+                  color: PLACE_COLOR_BY_GROUP[p.displayGroup],
                 },
                 geometry: p.geometry,
               }));
 
-      // Render route line FIRST with zero lag, then progressively load elements
-      const priorityPlaces = mapVisiblePlaces
-        .filter((p) => ["support", "hospital", "transport", "clinic", "fuel"].includes(p.group))
-        .slice(0, 60);
-      const isHeavyBatch = mapVisiblePlaces.length > 80 || footprints.length > 40;
+      // Only do the 2-stage clear/hydrate when the active route itself changes.
+      // During normal panning, update smoothly in place with zero disappearing pins!
+      const routeChanged = lastHydratedRouteRef.current !== r;
+      lastHydratedRouteRef.current = r;
+      const isHeavyBatch = routeChanged && (mapVisiblePlaces.length > 80 || footprints.length > 40);
 
       if (!isHeavyBatch) {
         mapRef.current?.getSource("footprints")?.setData(fc(footprints));
         mapRef.current?.getSource("places")?.setData(fc(mapVisiblePlaces.map(toPlaceFeature)));
         return;
       }
+
+      const priorityPlaces = mapVisiblePlaces
+        .filter((p) => ["support", "hospital", "transport", "clinic", "fuel"].includes(p.group))
+        .slice(0, 60);
 
       // Stage 1: Clear old clutter and show essential safety/transit stops after the route draws
       mapRef.current?.getSource("footprints")?.setData(fc([]));
@@ -1901,10 +2568,13 @@ export default function Atlas({
       const north = Math.min(b.getNorth(), c.lat + span);
       try {
         const bounds = { west, south, east, north };
-        // Only query Overpass when zoomed in on street view (z >= 13.5) to save API quota
-        const list = await viewportPlaces(bounds, abort.signal, { skipOverpass: z < 13.5 });
+        // Only query Overpass when zoomed in on street view to save CPU & API quota
+        const list = await viewportPlaces(bounds, abort.signal, {
+          skipOverpass: isMobile ? z < 14.5 : z < 13.5,
+        });
         if (abort.signal.aborted) return;
         const pRank = { support: 0, hospital: 1, clinic: 2, large: 3, landmark: 4, transport: 5, fuel: 6, food: 7, retail: 8 };
+        const maxViewportCap = isMobile ? 280 : 2200;
         const scoped =
           z < 12.2
             ? list
@@ -1912,7 +2582,7 @@ export default function Atlas({
                   ["support", "hospital", "clinic", "transport", "fuel", "large", "landmark"].includes(p.displayGroup),
                 )
                 .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9))
-                .slice(0, 320)
+                .slice(0, isMobile ? 120 : 320)
             : list
                 .filter(
                   (p) =>
@@ -1922,7 +2592,7 @@ export default function Atlas({
                     p.coords[1] <= north,
                 )
                 .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9))
-                .slice(0, 2200);
+                .slice(0, maxViewportCap);
         if (scoped.length > 0 || z >= 12.2) {
           setMapPlaces((prev) => {
             const preserved = prev.filter(
@@ -1936,18 +2606,20 @@ export default function Atlas({
                     item.displayGroup,
                   )),
             );
-            return mergeCatalogPlaces(scoped, preserved).slice(0, 2200);
+            return mergeCatalogPlaces(scoped, preserved).slice(0, maxViewportCap);
           });
         }
 
-        // Also populate sparse areas in view with Google Places
-        const sparseGoogle = await discoverGooglePlacesForSparseQuadrants(
-          bounds,
-          list,
-          abort.signal,
-        ).catch(() => []);
-        if (!abort.signal.aborted && sparseGoogle.length) {
-          setMapPlaces((prev) => mergeCatalogPlaces(prev, sparseGoogle));
+        // Also populate sparse areas in view with Google Places (street zoom only on mobile)
+        if (!isMobile || z >= 15.0) {
+          const sparseGoogle = await discoverGooglePlacesForSparseQuadrants(
+            bounds,
+            list,
+            abort.signal,
+          ).catch(() => []);
+          if (!abort.signal.aborted && sparseGoogle.length) {
+            setMapPlaces((prev) => mergeCatalogPlaces(prev, sparseGoogle).slice(0, maxViewportCap));
+          }
         }
       } catch {
         // silent on abort or transient network error
@@ -1965,6 +2637,80 @@ export default function Atlas({
       m.off("moveend", onMove);
     };
   }, [ready, showViewportLayer]);
+
+  useEffect(() => {
+    if (!isNativeMapSupported() || mapRef.current || !showViewportLayer) return undefined;
+    const saved = readLastMapView();
+    const fallbackCenter =
+      (Array.isArray(origin) && origin.length === 2 ? origin : null) ||
+      saved?.center ||
+      DEFAULT_BLR_CENTER;
+    const effectiveBox = viewBox || {
+      zoom: saved?.zoom ?? 14.5,
+      west: fallbackCenter[0] - 0.025,
+      east: fallbackCenter[0] + 0.025,
+      south: fallbackCenter[1] - 0.025,
+      north: fallbackCenter[1] + 0.025,
+    };
+    let abort = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const z = effectiveBox.zoom ?? 14.5;
+      if (z < 10.5) {
+        setMapPlaces((prev) =>
+          prev.filter((p) => ["support", "hospital", "clinic", "transport", "landmark"].includes(p.displayGroup)).slice(0, 200),
+        );
+        return;
+      }
+      const cLng = (effectiveBox.west + effectiveBox.east) / 2;
+      const cLat = (effectiveBox.south + effectiveBox.north) / 2;
+      const span = z < 12.2 ? 0.028 : z >= 14.0 ? 0.016 : 0.022;
+      const west = Math.max(effectiveBox.west, cLng - span);
+      const east = Math.min(effectiveBox.east, cLng + span);
+      const south = Math.max(effectiveBox.south, cLat - span);
+      const north = Math.min(effectiveBox.north, cLat + span);
+      try {
+        const list = await viewportPlaces({ west, south, east, north }, abort.signal, {
+          skipOverpass: z < 13.5,
+        });
+        if (abort.signal.aborted) return;
+        const pRank = { support: 0, hospital: 1, clinic: 2, large: 3, landmark: 4, transport: 5, fuel: 6, food: 7, retail: 8 };
+        const maxViewportCap = 280;
+        const scoped = (
+          z < 12.2
+            ? list.filter((p) =>
+                ["support", "hospital", "clinic", "transport", "fuel", "large", "landmark"].includes(p.displayGroup),
+              )
+            : list.filter(
+                (p) =>
+                  p.coords[0] >= west &&
+                  p.coords[0] <= east &&
+                  p.coords[1] >= south &&
+                  p.coords[1] <= north,
+              )
+        )
+          .sort((a, b) => (pRank[a.displayGroup] ?? 9) - (pRank[b.displayGroup] ?? 9))
+          .slice(0, z < 12.2 ? 120 : maxViewportCap);
+        if (scoped.length > 0 || z >= 12.2) {
+          setMapPlaces((prev) => {
+            const preserved = prev.filter(
+              (item) =>
+                item.coords?.[0] >= west - 0.005 &&
+                item.coords?.[0] <= east + 0.005 &&
+                item.coords?.[1] >= south - 0.005 &&
+                item.coords?.[1] <= north + 0.005,
+            );
+            return mergeCatalogPlaces(scoped, preserved).slice(0, maxViewportCap);
+          });
+        }
+      } catch {
+        // silent on abort or transient network error
+      }
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [ready, showViewportLayer, viewBox, origin?.[0], origin?.[1]]);
   useEffect(() => {
     if (!ready) return;
     if (!showViewportLayer) {
@@ -2063,10 +2809,34 @@ export default function Atlas({
     if (!onAtlasApi) return;
     onAtlasApi({
       ready,
-      fitRoute: () => fit(mapRef.current, r, isMobile, mobileBottomPadding),
-      flyTo: (coords, zoom = 15) =>
-        mapRef.current?.flyTo({ center: coords, zoom }),
-      getCenter: () => mapRef.current?.getCenter().toArray(),
+      fitRoute: () => {
+        if (isNativeMapSupported() && r?.line?.coordinates?.length >= 2) {
+          let w = 180, s = 90, e = -180, n = -90;
+          for (const [lng, lat] of r.line.coordinates) {
+            if (lng < w) w = lng;
+            if (lng > e) e = lng;
+            if (lat < s) s = lat;
+            if (lat > n) n = lat;
+          }
+          fitNativeMapBounds(w, s, e, n, { left: 42, top: 135, right: 42, bottom: 230 });
+          return;
+        }
+        fit(mapRef.current, r, isMobile, mobileBottomPadding);
+      },
+      flyTo: (coords, zoom = 15) => {
+        if (isNativeMapSupported() && Array.isArray(coords) && coords.length === 2) {
+          pushNativeMapCamera({ lng: coords[0], lat: coords[1], zoom, animate: true });
+          return;
+        }
+        mapRef.current?.flyTo({ center: coords, zoom });
+      },
+      getCenter: () => {
+        const c = mapRef.current?.getCenter?.();
+        if (c) return c.toArray();
+        if (position?.coords?.length === 2) return position.coords;
+        if (origin?.length === 2) return origin;
+        return readLastMapView()?.center || null;
+      },
       hasOpenPopup: () => Boolean(popup.current?.isOpen?.()),
       closeOpenPopup: () => {
         if (popup.current?.isOpen?.()) {
@@ -2141,7 +2911,7 @@ export default function Atlas({
           </span>
         </div>
       )}
-      {!navActive && (
+      {(!navActive || !navFullscreen) && (
         <div className="atlas-topbar">
           <div className="atlas-topbar-group right">
             <StreetActivity
@@ -2234,6 +3004,34 @@ export default function Atlas({
 
                   {layersTab === "layers" && (
                     <div className="map-menu-tab-body">
+                      <div className="map-menu-section">
+                        <div className="map-menu-row-head">
+                          <span className="map-menu-heading">3D Map &amp; Graphics</span>
+                          <small className="map-menu-count">{mapGfx.enable3dBuildings ? "3D on" : "2D fast"}</small>
+                        </div>
+                        <div className="poi-scope-bar compact" role="group" aria-label="3D map controls">
+                          <button
+                            type="button"
+                            aria-pressed={mapGfx.enable3dBuildings}
+                            onClick={() => {
+                              const curr = loadFeatureSettings();
+                              saveFeatureSettings({ ...curr, enable3dBuildings: !mapGfx.enable3dBuildings });
+                            }}
+                          >
+                            {mapGfx.enable3dBuildings ? "3D Buildings: On" : "3D Buildings: Off"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={mapGfx.enableMapTilt}
+                            onClick={() => {
+                              const curr = loadFeatureSettings();
+                              saveFeatureSettings({ ...curr, enableMapTilt: !mapGfx.enableMapTilt });
+                            }}
+                          >
+                            {mapGfx.enableMapTilt ? "3D Tilt: On" : "3D Tilt: Off"}
+                          </button>
+                        </div>
+                      </div>
                       <div className="map-menu-section">
                         <div className="map-menu-row-head">
                           <span className="map-menu-heading">Place visibility</span>
@@ -2659,17 +3457,97 @@ export default function Atlas({
           title="Recenter map to your location"
           aria-label="Recenter map to your location"
           onClick={() => {
-            if (position?.coords && mapRef.current) {
-              mapRef.current.easeTo({
-                center: position.coords,
-                zoom: Math.max(mapRef.current.getZoom(), 15.5),
-                duration: 450,
-              });
+            if (position?.coords) {
+              if (isNativeMapSupported()) {
+                pushNativeMapCamera({
+                  lng: position.coords[0],
+                  lat: position.coords[1],
+                  zoom: 15.8,
+                  animate: true,
+                });
+              } else if (mapRef.current) {
+                mapRef.current.easeTo({
+                  center: position.coords,
+                  zoom: Math.max(mapRef.current.getZoom(), 15.5),
+                  duration: 450,
+                });
+              }
             }
             onRecenter?.();
           }}
         >
           <LocateFixed size={16} aria-hidden="true" />
+        </button>
+      )}
+      {isNativeMapSupported() && !navFullscreen && (
+        <div
+          className="native-zoom-compass-ctrl"
+          role="group"
+          aria-label="Map zoom and compass controls"
+        >
+          <button
+            type="button"
+            aria-label="Zoom in"
+            title="Zoom in"
+            onClick={() => window.WayoraNative?.zoomNativeMapBy?.(1)}
+          >
+            <span aria-hidden="true">+</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out"
+            onClick={() => window.WayoraNative?.zoomNativeMapBy?.(-1)}
+          >
+            <span aria-hidden="true">−</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Reset bearing to north"
+            title="Reset north"
+            onClick={() => {
+              window.WayoraNative?.resetNativeMapNorth?.();
+              setNativeBearing(0);
+            }}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              style={{
+                transform: `rotate(${-nativeBearing}deg)`,
+                transition: "transform 180ms ease-out",
+              }}
+            >
+              <polygon points="12,3 15.8,12 8.2,12" fill="currentColor" opacity="0.92" />
+              <polygon points="12,21 15.8,12 8.2,12" fill="currentColor" opacity="0.30" />
+            </svg>
+          </button>
+        </div>
+      )}
+      {navActive && onToggleNavFullscreen && (
+        <button
+          type="button"
+          className="map-recenter-btn"
+          style={{ top: "calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 152px)" }}
+          title={navFullscreen ? "Show controls & menu" : "Enter fullscreen navigation"}
+          aria-label={navFullscreen ? "Exit fullscreen navigation" : "Enter fullscreen navigation"}
+          onClick={() => onToggleNavFullscreen()}
+        >
+          {navFullscreen ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+        </button>
+      )}
+      {!navActive && !isMobile && r && onTogglePickVia && (
+        <button
+          type="button"
+          className={`map-recenter-btn map-prefer-route-btn ${pickingVia ? "active" : ""}`}
+          aria-pressed={pickingVia}
+          title={pickingVia ? "Cancel road pick" : "Prefer route — click any road on map"}
+          aria-label={pickingVia ? "Cancel road pick" : "Prefer route"}
+          onClick={() => onTogglePickVia()}
+        >
+          <Route size={16} aria-hidden="true" />
         </button>
       )}
       {navActive && navChildren}
@@ -2686,7 +3564,7 @@ export default function Atlas({
                   minute: "2-digit",
                   })
                   : "Current hour"}{" "}
-                IST · {visibleWeather?.source || "Open-Meteo"}
+                IST · {visibleWeather?.source || "WeatherAPI.com"}
               </small>
             </div>
             <button

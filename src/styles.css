@@ -352,7 +352,7 @@ html[data-theme="dark"] a.wl-home-cta.wl-explore-glass-pill:hover {
   border-radius: 999px;
   color: var(--w-ink);
 }
-body.wayora-nav-active .explore-floating-chrome {
+body.wayora-nav-fullscreen .explore-floating-chrome {
   display: none !important;
 }
 @media (max-width: 1023px) {
@@ -1284,7 +1284,7 @@ html[data-theme="dark"] .mobile-drawer-theme-btn.is-active {
     left: auto;
     width: min(310px, calc(100vw - 24px));
   }
-  body.wayora-nav-active .mobile-bottom-nav {
+  body.wayora-nav-fullscreen .mobile-bottom-nav {
     display: none;
   }
 }

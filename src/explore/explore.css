@@ -346,7 +346,7 @@ html[data-theme="dark"] .explore-app {
     position: relative;
     overflow: hidden;
   }
-  body.wayora-nav-active .explore-app {
+  body.wayora-nav-fullscreen .explore-app {
     height: 100dvh;
   }
   .mapspace {
@@ -2615,7 +2615,7 @@ html[data-theme="dark"] .explore-app {
 
 .mobile-cat-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 7px;
 }
 
@@ -2642,9 +2642,10 @@ html[data-theme="dark"] .explore-app {
 }
 
 .mobile-cat-item .cat-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 auto;
+  white-space: normal;
+  line-height: 1.28;
+  overflow: visible;
 }
 
 .mobile-cat-item small {
@@ -2790,7 +2791,7 @@ html[data-theme="dark"] .explore-app {
   }
 }
 
-@media (max-width: 920px) and (max-height: 500px) {
+@media (max-width: 920px) and (max-height: 500px) and (orientation: landscape) {
   .mobile-search-overlay {
     top: calc(var(--safe-top, 0px) + 50px);
     max-width: 52vw;
@@ -5988,13 +5989,28 @@ html:not([data-theme="dark"]) .community-obs-body small {
 }
 .mobile-search-bar.mobile-search-pill {
   position: relative;
-  min-height: 46px;
-  height: auto;
-  width: 100%;
-  flex: 1 1 100%;
+  min-height: 46px !important;
+  height: 46px !important;
+  max-height: 46px !important;
+  width: 100% !important;
+  min-width: 100% !important;
+  flex: 1 0 100% !important;
   padding: 2px 6px 2px 14px;
   border-radius: 999px;
   gap: 8px;
+}
+.mobile-search-bar.mobile-search-pill .mobile-search-input-wrap {
+  flex: 1 1 auto !important;
+  min-width: 0;
+  width: 100%;
+}
+.map-prefer-route-btn {
+  top: 250px !important;
+}
+.map-prefer-route-btn.active {
+  border-color: rgba(197, 243, 106, 0.9) !important;
+  background: rgba(34, 60, 28, 0.94) !important;
+  color: #e9ff9c !important;
 }
 .map-sos-btn {
   display: inline-flex;
@@ -6099,13 +6115,161 @@ html[data-theme="light"] .map-recenter-btn {
 }
 .explore-app.is-mobile .map-filters[data-open="true"] .map-filters-menu {
   position: fixed;
-  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 152px);
+  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 108px);
+  bottom: calc(var(--mobile-bnav-h, 58px) + var(--safe-bottom, 0px) + 12px);
   left: 10px;
   right: 10px;
   width: auto;
-  max-height: 62dvh;
+  max-height: none;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   z-index: 1200;
+  display: block !important;
+  padding: 14px !important;
+  background: rgba(11, 18, 21, 0.99) !important;
+}
+html:not([data-theme="dark"]) .explore-app.is-mobile .map-filters[data-open="true"] .map-filters-menu {
+  background: rgba(255, 255, 255, 0.99) !important;
+}
+.explore-app.is-mobile .map-filters-menu > * {
+  margin-bottom: 12px;
+}
+.explore-app.is-mobile .map-filters-menu > *:last-child {
+  margin-bottom: 0;
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-tab-body {
+  display: block !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-section {
+  display: block !important;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-section > * {
+  margin-bottom: 8px;
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-section > *:last-child {
+  margin-bottom: 0;
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-cat-grid,
+.explore-app.is-mobile .map-filters-menu .map-legend-grid {
+  display: grid !important;
+  grid-template-columns: 1fr !important;
+  gap: 6px !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-row,
+.explore-app.is-mobile .map-filters-menu .map-legend-item {
+  position: static !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  min-height: 36px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: normal;
+  width: 100%;
+  box-sizing: border-box;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-row *,
+.explore-app.is-mobile .map-filters-menu .map-legend-item * {
+  position: static !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-row .cat-name,
+.explore-app.is-mobile .map-filters-menu .map-legend-item span:last-child {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  text-align: left !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-row input[type="checkbox"] {
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px !important;
+  margin: 0 !important;
+  flex: 0 0 16px !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-swatch {
+  width: 10px !important;
+  height: 10px !important;
+  flex: 0 0 10px !important;
+  display: inline-block !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-glyph {
+  width: 16px !important;
+  flex: 0 0 16px !important;
+  text-align: center !important;
+  display: inline-block !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-cat-row small {
+  margin-left: auto !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-overlay-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: 100% !important;
+  text-align: left !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-popover-head {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-seg-tabs {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 4px !important;
+  width: 100% !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-seg-tabs button,
+.explore-app.is-mobile .map-filters-menu .poi-scope-bar.compact button {
+  white-space: normal !important;
+  line-height: 1.2 !important;
+  min-height: 36px !important;
+  height: auto !important;
+  padding: 7px 6px !important;
+  font-size: 11.5px !important;
+}
+.explore-app.is-mobile .map-filters-menu .poi-scope-bar.compact {
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr)) !important;
+  gap: 5px !important;
+  height: auto !important;
+  width: 100% !important;
+  margin-top: 6px !important;
+}
+.explore-app.is-mobile .map-filters-menu .map-menu-row-head {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.explore-app.is-mobile .mobile-search-overlay {
+  left: 10px !important;
+  right: 10px !important;
+  width: auto !important;
+}
+.explore-app.is-mobile .mobile-search-bar.mobile-search-pill {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 46px !important;
+  min-height: 46px !important;
+  flex-shrink: 0 !important;
 }
 .explore-app.is-mobile .map-recenter-btn {
   top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 256px);
@@ -6125,6 +6289,77 @@ html[data-theme="light"] .map-recenter-btn {
   position: sticky;
   bottom: 8px;
   z-index: 12;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: linear-gradient(135deg, rgba(163, 230, 53, 0.24) 0%, rgba(34, 197, 94, 0.20) 100%) !important;
+  color: #eaffb8 !important;
+  border: 1px solid rgba(197, 243, 106, 0.58) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+  backdrop-filter: blur(14px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.35) !important;
+}
+.floating-planner-card .journey-primary-cta:hover:not(:disabled),
+.mobile-planner-wrap .journey-primary-cta:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(163, 230, 53, 0.36) 0%, rgba(34, 197, 94, 0.30) 100%) !important;
+  border-color: rgba(197, 243, 106, 0.85) !important;
+}
+html:not([data-theme="dark"]) .floating-planner-card .journey-primary-cta,
+html:not([data-theme="dark"]) .mobile-planner-wrap .journey-primary-cta {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.16) 0%, rgba(132, 204, 22, 0.18) 100%) !important;
+  color: #14532d !important;
+  border-color: rgba(22, 163, 74, 0.45) !important;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
+}
+
+/* Native Android MapLibre + / - / Compass control pill (matches web NavigationControl) */
+.native-zoom-compass-ctrl {
+  position: fixed;
+  right: 10px;
+  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 206px);
+  z-index: 28;
+  display: flex;
+  flex-direction: column;
+  width: 34px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: rgba(16, 24, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+.native-zoom-compass-ctrl button {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f1f5f9;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.native-zoom-compass-ctrl button + button {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.native-zoom-compass-ctrl button:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+html:not([data-theme="dark"]) .native-zoom-compass-ctrl,
+html[data-theme="light"] .native-zoom-compass-ctrl {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.14);
+}
+html:not([data-theme="dark"]) .native-zoom-compass-ctrl button,
+html[data-theme="light"] .native-zoom-compass-ctrl button {
+  color: #1f2937;
+}
+html:not([data-theme="dark"]) .native-zoom-compass-ctrl button + button,
+html[data-theme="light"] .native-zoom-compass-ctrl button + button {
+  border-top: 1px solid rgba(15, 23, 42, 0.10);
+}
+html:not([data-theme="dark"]) .native-zoom-compass-ctrl button:active,
+html[data-theme="light"] .native-zoom-compass-ctrl button:active {
+  background: rgba(15, 23, 42, 0.06);
 }

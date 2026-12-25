@@ -25,13 +25,14 @@ html:not([data-theme="dark"]) .wavy-splash {
 
 .wavy-splash-ambient {
   position: absolute;
-  width: min(76vw, 480px);
-  height: min(76vw, 480px);
+  width: min(74vw, 420px);
+  height: min(74vw, 420px);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(163, 230, 53, 0.24) 0%, rgba(16, 185, 129, 0.08) 44%, transparent 72%);
-  filter: blur(28px);
-  animation: ws-breathe 2.2s ease-in-out infinite;
+  background: radial-gradient(circle, rgba(163, 230, 53, 0.16) 0%, rgba(16, 185, 129, 0.05) 48%, transparent 74%);
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+  animation: ws-breathe 2.2s ease-in-out infinite;
 }
 
 html:not([data-theme="dark"]) .wavy-splash-ambient {
@@ -113,8 +114,17 @@ html:not([data-theme="dark"]) .wavy-splash-sparkles .sp {
 .wavy-splash-mascot {
   position: relative;
   z-index: 2;
-  animation: ws-drop-in 680ms cubic-bezier(0.22, 1.38, 0.36, 1) both;
-  filter: drop-shadow(0 16px 26px rgba(16, 185, 129, 0.28));
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  animation: ws-smooth-wave 1.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ws-smooth-wave {
+  0% { opacity: 0; transform: translate3d(0, -18px, 0) scale(0.88); }
+  28% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.03); }
+  55% { transform: translate3d(0, -6px, 0) rotate(-3deg) scale(1); }
+  80% { transform: translate3d(0, 0, 0) rotate(2deg) scale(1.01); }
+  100% { opacity: 1; transform: translate3d(0, -2px, 0) rotate(0deg) scale(1); }
 }
 
 .wavy-splash-mascot.step-1 {
@@ -284,4 +294,18 @@ html:not([data-theme="dark"]) .wavy-route-loader-ring {
 @keyframes wrl-hop {
   0%, 100% { transform: translateY(0) scale(1); }
   50% { transform: translateY(-9px) scale(1.04, 0.96); }
+}
+
+/* Mobile WebView performance: replace heavy 28px ambient blur & SVG drop-shadow */
+@media (max-width: 767px) {
+  .wavy-splash-ambient {
+    filter: none !important;
+    opacity: 0.72;
+  }
+  .wavy-splash-mascot,
+  .wavy-route-loader-mascot {
+    filter: none !important;
+    transform: translateZ(0);
+    will-change: transform;
+  }
 }

@@ -19,7 +19,7 @@ export const DEFAULT_FEATURE_SETTINGS = {
   // Proactive Wavy Safety & Visible SOS Capture
   enableGeminiProactiveWelfare: true,
   enableEmergencyVisibleCapture: false,
-  enableWakeWordWayora: true,
+  enableWakeWordWayora: false,
   // Granular Guardian live sharing channels + video quality ("battery" vs "hd_video")
   guardianShareGps: true,
   guardianShareCamera: true,
@@ -31,7 +31,50 @@ export const DEFAULT_FEATURE_SETTINGS = {
   allowBackgroundExecution: true,
   // Opt-in Android floating companion over Google Maps (Overlay + Notification access)
   enableGoogleMapsCompanion: false,
+  // Map graphics & performance (null = smart auto: ON on desktop, OFF on phones/WebView)
+  enable3dBuildings: null,
+  enableMapTilt: null,
+  enableMobileGlassBlur: false,
 };
+
+export function isMobileOrWebView() {
+  if (typeof window === "undefined") return false;
+  if (window.WayoraNative) return true;
+  return window.innerWidth < 768 || /android|iphone|ipad|mobile/i.test(navigator.userAgent || "");
+}
+
+export function getDeviceRamGb() {
+  if (typeof window === "undefined") return 0;
+  try {
+    const nativeMb = Number(window.WayoraNative?.getDeviceRamMb?.() || 0);
+    if (nativeMb > 0) return nativeMb / 1024;
+  } catch {
+    /* ignore */
+  }
+  const webMem = Number(navigator?.deviceMemory || 0);
+  if (webMem > 0) return webMem;
+  return 0;
+}
+
+export function isHighRamDevice() {
+  const mobile = isMobileOrWebView();
+  if (!mobile) return true;
+  const gb = getDeviceRamGb();
+  // > 4GB RAM threshold (6GB+ phones report ~5.4-5.8GB usable; 4GB phones report ~3.5-3.9GB)
+  return gb > 4.1;
+}
+
+export function resolveMapGraphicsPrefs(settings) {
+  const highRam = isHighRamDevice();
+  return {
+    enable3dBuildings:
+      typeof settings?.enable3dBuildings === "boolean" ? settings.enable3dBuildings : highRam,
+    enableMapTilt:
+      typeof settings?.enableMapTilt === "boolean" ? settings.enableMapTilt : highRam,
+    enableMobileGlassBlur: Boolean(settings?.enableMobileGlassBlur),
+    deviceRamGb: getDeviceRamGb(),
+  };
+}
 
 function keyFor(userId = "") {
   const clean = String(userId || "").replace(/[^a-zA-Z0-9_-]/g, "");
@@ -61,6 +104,7 @@ export function saveFeatureSettings(next, userId = "") {
   if (typeof window !== "undefined") {
     window.WayoraNative?.setAllowBackgroundExecution?.(Boolean(clean.allowBackgroundExecution));
     window.WayoraNative?.setMapsCompanionEnabled?.(Boolean(clean.enableGoogleMapsCompanion));
+    document.documentElement.classList.toggle("wayora-glass-on", Boolean(clean.enableMobileGlassBlur));
     window.dispatchEvent(new CustomEvent("wayora-feature-settings-changed", { detail: clean }));
   }
   return clean;

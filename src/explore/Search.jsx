@@ -19,11 +19,33 @@ export default function Search({
   placeholder = "Street, landmark or address",
 }) {
   const id = useId(),
+    rootRef = useRef(null),
     input = useRef(null),
     [open, toggle] = useState(false),
     [items, set] = useState([]),
     [active, index] = useState(-1),
     [status, note] = useState("");
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOutside = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) {
+        toggle(false);
+        input.current?.blur?.();
+      }
+    };
+    const closeOnMapInteract = () => {
+      toggle(false);
+      input.current?.blur?.();
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    document.addEventListener("mousedown", closeOutside, true);
+    window.addEventListener("wayora:map-interact", closeOnMapInteract);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside, true);
+      document.removeEventListener("mousedown", closeOutside, true);
+      window.removeEventListener("wayora:map-interact", closeOnMapInteract);
+    };
+  }, [open]);
   const biasLng = Array.isArray(bias) ? bias[0] : undefined;
   const biasLat = Array.isArray(bias) ? bias[1] : undefined;
   const hasCoords = Boolean(value.coords);
@@ -74,6 +96,7 @@ export default function Search({
   }
   return (
     <div
+      ref={rootRef}
       className={`place-input ${variant === "track" ? "track-variant" : ""}`}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) toggle(false);

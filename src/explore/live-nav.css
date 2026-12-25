@@ -1,4 +1,65 @@
-/* ── Upgraded Interactive Journey Panel ─────────────────────────────────── */
+/* ── Modern Turn-by-Turn Navigation Polish ──────────────────────────────── */
+.nav-turn-banner {
+  border-radius: 20px !important;
+  background: linear-gradient(145deg, #065f46 0%, #064e3b 62%, #052e2b 100%) !important;
+  border: 1px solid rgba(163, 230, 53, 0.38) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+  animation: wayora-ui-fade-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.nav-turn-banner.approaching {
+  background: linear-gradient(145deg, #0c4a6e 0%, #075985 60%, #082f49 100%) !important;
+  border-color: rgba(56, 189, 248, 0.55) !important;
+}
+.nav-turn-banner.offroute {
+  background: linear-gradient(145deg, #7f1d1d 0%, #991b1b 100%) !important;
+  border-color: rgba(252, 165, 165, 0.55) !important;
+}
+.nav-maneuver-icon {
+  background: rgba(255, 255, 255, 0.14) !important;
+  border-radius: 14px !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+}
+.nav-bottom-bar,
+.nav-bottom-wrap {
+  animation: wayora-page-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.explore-app.is-mobile .nav-top-wrap {
+  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 54px) !important;
+  left: 10px !important;
+  right: 10px !important;
+  width: auto !important;
+}
+.explore-app.is-mobile.is-nav-open .atlas-topbar {
+  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 148px) !important;
+}
+body.wayora-nav-fullscreen .explore-app.is-mobile .nav-top-wrap {
+  top: calc(max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) + 10px) !important;
+}
+body.wayora-nav-fullscreen .explore-app.is-mobile .nav-bottom-bar {
+  bottom: calc(var(--safe-bottom, 0px) + 10px) !important;
+}
+.explore-app.is-mobile .nav-bottom-bar {
+  left: 10px !important;
+  right: 10px !important;
+  bottom: calc(var(--mobile-bnav-h, 58px) + var(--safe-bottom, 0px) + 8px) !important;
+  border-radius: 20px !important;
+  background: linear-gradient(145deg, rgba(12, 20, 22, 0.96), rgba(8, 13, 15, 0.98)) !important;
+  border: 1px solid rgba(163, 230, 53, 0.28) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
+}
+.explore-app.is-mobile .nav-recenter-btn {
+  bottom: calc(var(--mobile-bnav-h, 58px) + var(--safe-bottom, 0px) + 128px) !important;
+  left: 12px !important;
+  right: auto !important;
+  border-radius: 999px !important;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4) !important;
+}
+.gva-root.in-nav.is-mobile .gva-fab {
+  right: 12px !important;
+  left: auto !important;
+  bottom: calc(var(--mobile-bnav-h, 58px) + var(--safe-bottom, 0px) + 128px) !important;
+}
+
 .journey-head {
   display: flex;
   align-items: center;
@@ -1566,6 +1627,21 @@ html.wayora-pip-mode .nav-voice-btn,
 html.wayora-pip-mode .nav-expand-caret,
 html.wayora-pip-mode .nav-recenter-btn,
 html.wayora-pip-mode .nav-steps-sheet,
+html.wayora-pip-mode .atlas-topbar,
+html.wayora-pip-mode .map-filters,
+html.wayora-pip-mode .street-activity,
+html.wayora-pip-mode .map-recenter-btn,
+html.wayora-pip-mode .map-prefer-route-btn,
+html.wayora-pip-mode .map-sos-btn,
+html.wayora-pip-mode .map-weather-btn,
+html.wayora-pip-mode .mobile-left-route-rail,
+html.wayora-pip-mode .nav-close-btn,
+html.wayora-pip-mode .nav-banner-close,
+html.wayora-pip-mode .nav-banner-sub,
+html.wayora-pip-mode .nav-banner-meta,
+html.wayora-pip-mode .nav-banner-actions,
+html.wayora-pip-mode .wavy-splash,
+html.wayora-pip-mode .wavy-route-loader,
 html.wayora-pip-mode .maplibregl-control-container,
 html.wayora-pip-mode .pick-hint,
 html.wayora-pip-mode .sos-live-pill,
@@ -1587,6 +1663,16 @@ html.wayora-pip-mode .canvas {
   padding: 0 !important;
   background: #0b1416 !important;
 }
+html.wayora-native-map-active.wayora-pip-mode,
+html.wayora-native-map-active.wayora-pip-mode body,
+html.wayora-native-map-active.wayora-pip-mode #root,
+html.wayora-native-map-active.wayora-pip-mode .explore-app,
+html.wayora-native-map-active.wayora-pip-mode .mapspace,
+html.wayora-native-map-active.wayora-pip-mode .atlas,
+html.wayora-native-map-active.wayora-pip-mode .canvas {
+  background: transparent !important;
+  background-color: transparent !important;
+}
 
 html.wayora-pip-mode .nav-puck {
   display: flex !important;
@@ -1595,38 +1681,63 @@ html.wayora-pip-mode .nav-puck {
   opacity: 1 !important;
 }
 
-html.wayora-pip-mode .nav-top-wrap {
+html.wayora-pip-mode .nav-top-wrap,
+html.wayora-pip-mode .explore-app.is-mobile .nav-top-wrap,
+html.wayora-pip-mode .explore-app .nav-top-wrap {
+  position: fixed !important;
   top: auto !important;
-  bottom: 4px !important;
-  left: 4px !important;
-  right: 4px !important;
+  bottom: 6px !important;
+  left: 6px !important;
+  right: 6px !important;
   width: auto !important;
+  margin: 0 !important;
+  z-index: 99 !important;
 }
 
 html.wayora-pip-mode .nav-turn-banner {
   border-radius: 10px !important;
-  background: rgba(11, 22, 24, 0.94) !important;
-  border: 1px solid rgba(197, 243, 106, 0.45) !important;
+  background: rgba(9, 18, 20, 0.94) !important;
+  border: 1px solid rgba(163, 230, 53, 0.48) !important;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5) !important;
+  max-height: 48px !important;
+  overflow: hidden !important;
 }
 
 html.wayora-pip-mode .nav-banner-main {
-  padding: 5px 8px !important;
-  gap: 7px !important;
+  padding: 5px 7px !important;
+  gap: 6px !important;
+  min-height: 0 !important;
 }
 
 html.wayora-pip-mode .nav-maneuver-icon {
-  width: 24px !important;
-  height: 24px !important;
+  width: 20px !important;
+  height: 20px !important;
+  flex: 0 0 20px !important;
+  border-radius: 6px !important;
+  border: 0 !important;
+}
+html.wayora-pip-mode .nav-maneuver-icon svg {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+html.wayora-pip-mode .nav-banner-copy {
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
 }
 
 html.wayora-pip-mode .nav-banner-dist {
-  font-size: 13px !important;
+  font-size: 11.5px !important;
   line-height: 1.1 !important;
+  display: block !important;
+  white-space: nowrap !important;
 }
 
 html.wayora-pip-mode .nav-banner-text {
-  font-size: 10.5px !important;
+  font-size: 9.5px !important;
+  line-height: 1.15 !important;
+  display: block !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;

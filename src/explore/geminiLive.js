@@ -563,7 +563,7 @@ export function buildWayoraLiveSetup(model = DEFAULT_LIVE_MODEL, liveContext = n
               "6) PROACTIVE SUSPICION & SAFETY QUESTIONS: Whenever you receive a [SYSTEM SAFETY EVENT], [ROUTE SAFETY AHEAD], or notice anomalies in telemetry (off-route at night, prolonged unexpected pause on a dark/quiet road, vehicle deviation, loud acoustic spike, or hesitant/distressed user speech), immediately ask 1 brief, calm question checking if they are alright and offering help ('Should I alert your Guardian or route to an open safe shop?'). Act via respond_to_safety_warning({ action: 'user_safe' | 'escalate_guardian' | 'switch_safest_route' }).",
               "7) FULL APP DETAILS, ONBOARDING & GUARDIAN GUARDRAIL: Use get_app_state_and_settings to inspect current setup, theme, Drive backup, feature flags, and whether a Guardian email is configured. NEVER call escalate_guardian or claim a Guardian email was sent if guardian email is not configured — if missing, clearly tell the user no Guardian email is set yet, ask for their Guardian's email (and name), and save it via configure_app_and_guardian (or open Settings > Guardian). You can also switch themes, toggle features, and navigate new users between '/', '/explore', '/community', and '/safety' directly via configure_app_and_guardian.",
               "8) SIGNED-IN USER MEMORY: For signed-in users, use get_user_memory to recall saved details (nickname, home/work, frequent spots, travel mode, route/language preferences, notes) and use save_user_memory whenever the user shares basic details they want remembered for future trips.",
-              "CRITICAL RULES: Whenever asked 'where am I', 'nearest ...', or bus times, call your tools first before answering. Always prioritize fast spoken replies over verbose text.",
+              "CRITICAL RULES: Whenever asked 'where am I', 'nearest ...', or bus times, FIRST say 3-5 friendly words aloud (like 'Finding your route now' or 'Checking nearby reports') before calling the tool so the user never hears silence. Always prioritize fast spoken replies over verbose text.",
               `Current Wayora session snapshot (IST): ${ctxSummary}`,
             ].join(" "),
           },
@@ -1136,6 +1136,11 @@ export class GeminiLiveSession {
     this.userInterrupted = true;
     this.serverTurnComplete = true;
     this.assistantSpeaking = false;
+    try {
+      window.speechSynthesis?.cancel?.();
+    } catch {
+      /* ignore */
+    }
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -1295,16 +1300,52 @@ export class GeminiLiveSession {
 
     // Real function calling during live audio/text conversation
     if (msg.toolCall?.functionCalls?.length) {
+      const TOOL_STATUS_COPY = {
+        plan_route: "Finding the best route…",
+        get_community_map_reports: "Checking local reports…",
+        get_map_safety_insights: "Checking street safety details…",
+        get_acoustic_intelligence: "Scanning street activity data…",
+        get_environmental_and_trip_warnings: "Checking weather and alerts…",
+        get_transit_schedule: "Checking bus and metro timings…",
+        get_nearby_places: "Looking up nearby places…",
+        search_places: "Searching places…",
+        get_sos_drive_recordings: "Checking SOS recordings…",
+        get_app_state_and_settings: "Checking app settings…",
+      };
+      const speakStatus = (text) => {
+        try {
+          if (typeof window === "undefined" || !window.speechSynthesis || this.assistantSpeaking) return;
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(text);
+          u.rate = 1.08;
+          u.volume = 0.85;
+          window.speechSynthesis.speak(u);
+        } catch {
+          /* ignore */
+        }
+      };
       const responses = [];
       for (const call of msg.toolCall.functionCalls) {
+        const statusText = TOOL_STATUS_COPY[call.name] || "Fetching data for you…";
+        this.onState?.("thinking");
+        this.onTranscript?.({
+          role: "tool",
+          text: statusText,
+          final: true,
+        });
+        speakStatus(statusText.replace(/…$/, ""));
         let output;
         try {
-          output = await this.onToolCall?.(call.name, call.args || {});
-          this.onTranscript?.({
-            role: "tool",
-            text: `Ran ${call.name}`,
-            final: true,
-          });
+          const timeoutPromise = new Promise((_, reject) =>
+            window.setTimeout(() => reject(new Error(`Timed out waiting for ${call.name}`)), 8000),
+          );
+          const rawOut = await Promise.race([
+            Promise.resolve(this.onToolCall?.(call.name, call.args || {})),
+            timeoutPromise,
+          ]);
+          output = rawOut && typeof rawOut === "object"
+            ? JSON.parse(JSON.stringify(rawOut))
+            : { result: rawOut ?? "done" };
         } catch (err) {
           output = { error: err?.message || "Tool execution failed" };
         }

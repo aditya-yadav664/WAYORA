@@ -170,6 +170,52 @@
   padding: 12px 14px 16px;
 }
 
+/* ── Light-mode theme for mobile bottom sheets (Route Details, Planner, Places) ─ */
+html:not([data-theme="dark"]) .mbs-backdrop,
+html[data-theme="light"] .mbs-backdrop {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+html:not([data-theme="dark"]) .mbs-sheet,
+html[data-theme="light"] .mbs-sheet {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 249, 252, 0.99) 100%) !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  color: #0f172a;
+  box-shadow: 0 -14px 40px rgba(15, 23, 42, 0.16) !important;
+}
+
+html:not([data-theme="dark"]) .mbs-handle-zone,
+html[data-theme="light"] .mbs-handle-zone {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+html:not([data-theme="dark"]) .mbs-drag-pill span,
+html[data-theme="light"] .mbs-drag-pill span {
+  background: rgba(100, 116, 139, 0.35);
+}
+
+html:not([data-theme="dark"]) .mbs-title,
+html[data-theme="light"] .mbs-title {
+  color: #0f172a;
+}
+
+html:not([data-theme="dark"]) .mbs-subtitle,
+html[data-theme="light"] .mbs-subtitle {
+  color: #475569;
+}
+
+html:not([data-theme="dark"]) .mbs-icon-btn,
+html[data-theme="light"] .mbs-icon-btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+html:not([data-theme="dark"]) .mbs-body,
+html[data-theme="light"] .mbs-body {
+  color: #0f172a;
+}
+
 /* ── Persistent Mobile Bottom Navigation Bar ─────────────────────────────── */
 .mobile-bottom-nav {
   display: none;
@@ -394,18 +440,22 @@ html.wayora-native-app .mobile-drawer-backdrop {
       0 10px 26px rgba(74, 222, 128, 0.42);
   }
 
-  /* Hardware-accelerate WebGL map & keep glassy dock smooth (lighter blur radius on mobile GPUs) */
+  /* Hardware-accelerate WebGL map — no redundant will-change on both wrapper & canvas */
   body.route-explore .maplibregl-map,
   body.route-explore .maplibregl-canvas {
     touch-action: none;
-    transform: translateZ(0);
-    will-change: transform;
   }
 
-  body.route-explore .mobile-bottom-nav,
-  body.route-explore .wl-explore-glass-pill {
-    backdrop-filter: blur(8px) saturate(1.22) !important;
-    -webkit-backdrop-filter: blur(8px) saturate(1.22) !important;
+  /* Avoid !important backdrop-filter blur over the live WebGL map canvas unless user opts in */
+  html:not(.wayora-glass-on) body.route-explore .mobile-bottom-nav,
+  html:not(.wayora-glass-on) body.route-explore .wl-explore-glass-pill {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(11, 18, 22, 0.94) !important;
+  }
+  html:not([data-theme="dark"]):not(.wayora-glass-on) body.route-explore .mobile-bottom-nav,
+  html:not([data-theme="dark"]):not(.wayora-glass-on) body.route-explore .wl-explore-glass-pill {
+    background: rgba(255, 255, 255, 0.96) !important;
   }
 
   /* Hide duplicate horizontal route strip in the lower sheet since routes float on the left rail */
@@ -424,11 +474,9 @@ html.wayora-native-app .mobile-drawer-backdrop {
     gap: 6px;
     padding: 5px;
     border-radius: 16px;
-    background: linear-gradient(155deg, rgba(14, 22, 21, 0.84), rgba(9, 15, 16, 0.78));
-    backdrop-filter: blur(8px) saturate(1.25);
-    -webkit-backdrop-filter: blur(8px) saturate(1.25);
+    background: rgba(12, 19, 20, 0.93);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
     max-height: calc(100dvh - 220px);
     overflow-y: auto;
   }
@@ -638,7 +686,7 @@ html.wayora-native-app .mobile-drawer-backdrop {
   }
 
   body.wayora-kb-open .mobile-bottom-nav,
-  body.wayora-nav-active .mobile-bottom-nav {
+  body.wayora-nav-fullscreen .mobile-bottom-nav {
     opacity: 0;
     transform: translateY(24px);
     pointer-events: none;
@@ -702,7 +750,7 @@ html.wayora-native-app .mobile-drawer-backdrop {
 }
 
 /* Landscape mobile adjustments: conserve vertical height */
-@media (max-width: 920px) and (max-height: 500px) {
+@media (max-width: 920px) and (max-height: 500px) and (orientation: landscape) {
   :root {
     --mobile-header-h: 46px;
     --mobile-bnav-h: 46px;
@@ -725,5 +773,173 @@ html.wayora-native-app .mobile-drawer-backdrop {
     gap: 5px;
     font-size: 11px;
     min-height: 36px;
+  }
+}
+
+/* ── Performance fast-path for mobile phones & Android WebView ──────────────
+   Eliminates heavy multi-layer backdrop-filter blur over live WebGL map tiles,
+   which causes frame drops and hanging on mid-range Android GPUs. */
+@media (max-width: 767px) {
+  html:not(.wayora-glass-on) .topbar,
+  html:not(.wayora-glass-on) .top-profile-popover,
+  html:not(.wayora-glass-on) .map-floating-card,
+  html:not(.wayora-glass-on) .explore-controls,
+  html:not(.wayora-glass-on) .route-card,
+  html:not(.wayora-glass-on) .mobile-bottom-dock,
+  html:not(.wayora-glass-on) .mobile-left-route-rail button,
+  html:not(.wayora-glass-on) .street-controls,
+  html:not(.wayora-glass-on) .profile-editor-backdrop,
+  html:not(.wayora-glass-on) .ws-settings-sheet {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html:not(.wayora-glass-on) .mobile-bottom-dock {
+    background: rgba(11, 18, 22, 0.94) !important;
+  }
+  html:not([data-theme="dark"]):not(.wayora-glass-on) .mobile-bottom-dock {
+    background: rgba(255, 255, 255, 0.96) !important;
+  }
+  html:not(.wayora-glass-on) .top-profile-popover {
+    background: rgba(12, 19, 23, 0.97) !important;
+  }
+  html:not([data-theme="dark"]):not(.wayora-glass-on) .top-profile-popover {
+    background: rgba(255, 255, 255, 0.98) !important;
+  }
+  html:not(.wayora-glass-on) .profile-editor-backdrop {
+    background: rgba(5, 10, 12, 0.78) !important;
+  }
+}
+
+/* ── Google-Maps-grade smoothness guards for phones ───────────────────────── */
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* Pause ALL CSS animations immediately when app is locked / backgrounded */
+html.wayora-hidden *,
+html.wayora-hidden *::before,
+html.wayora-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+@media (max-width: 767px) {
+  /* Isolate layout/paint inside floating sheets & cards so updates never reflow the whole app */
+  .mobile-bottom-dock,
+  .top-profile-popover,
+  .mobile-left-route-rail,
+  .ws-settings-sheet,
+  .profile-editor-glass,
+  .street-controls {
+    contain: layout style;
+  }
+  .mobile-sheet,
+  .ws-body,
+  .profile-editor-glass {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* Lighter shadow over WebGL canvas reduces GPU fill-rate on older Android phones */
+  html:not(.wayora-glass-on) .mobile-bottom-dock,
+  html:not(.wayora-glass-on) .mobile-left-route-rail button,
+  html:not(.wayora-glass-on) .map-recenter-btn,
+  html:not(.wayora-glass-on) .street-controls {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28) !important;
+  }
+}
+
+/* ── Global mobile GPU fast-path: kill ALL backdrop-filter readbacks over WebGL ─
+   Only re-enabled if the user explicitly turns on "Glass Blur Effects (Mobile)"
+   inside Settings -> Map, Hazards & Weather (adds html.wayora-glass-on). */
+@media (max-width: 767px) {
+  html:not(.wayora-glass-on) *,
+  html:not(.wayora-glass-on) *::before,
+  html:not(.wayora-glass-on) *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* ── Native Android MapLibre (Vulkan / OpenGL ES 3) transparent underlay ──── */
+html.wayora-native-map-active,
+html.wayora-native-map-active body,
+html.wayora-native-map-active #root,
+html.wayora-native-map-active .explore-app,
+html.wayora-native-map-active .atlas,
+html.wayora-native-map-active .canvas {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+html.wayora-native-map-active .maplibregl-map,
+html.wayora-native-map-active .maplibregl-canvas-container,
+html.wayora-native-map-active .maplibregl-canvas {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ── Silky GPU-composited micro-transitions for mobile controls & views ── */
+@keyframes wayora-ui-fade-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes wayora-page-enter {
+  from {
+    opacity: 0.01;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@media (max-width: 767px) {
+  button,
+  a,
+  .mobile-bottom-nav button,
+  .map-recenter-btn,
+  .mobile-map-fab {
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, background-color 160ms ease !important;
+  }
+  button:active:not(:disabled),
+  .mobile-map-fab:active,
+  .map-recenter-btn:active {
+    transform: scale(0.96) !important;
+  }
+  .map-filters-menu,
+  .street-controls,
+  .map-weather-popover,
+  .intel-layers-popover,
+  .intel-detail-card,
+  .top-profile-popover,
+  .gva-panel {
+    animation: wayora-ui-fade-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+  main,
+  .community-hub,
+  .safety-guard,
+  .ws-settings-sheet {
+    animation: wayora-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  /* Leading-app perf: isolate layout/style recalculations & contain scroll flings */
+  .mbs-sheet,
+  .map-filters-menu,
+  .street-controls,
+  .map-weather-popover,
+  .intel-layers-popover,
+  .intel-detail-card,
+  .ws-settings-sheet,
+  .gva-panel,
+  .suggest {
+    contain: layout style;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
   }
 }
