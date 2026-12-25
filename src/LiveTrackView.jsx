@@ -21,6 +21,7 @@ import { DateTime } from "luxon";
 import { useViewport } from "./useViewport";
 import { MobileBottomSheet } from "./MobileBottomSheet";
 import { mapStyle } from "./explore/style";
+import { useWayoraTheme } from "./theme";
 import {
   getOrCreateSafetySessionId,
   sendGuardianStreamCommand,
@@ -77,6 +78,8 @@ export function LiveTrackView() {
     updatedAt: hasQueryCoords ? Date.now() : null,
   }));
   const [followCam, setFollowCam] = useState(true);
+  const [theme] = useWayoraTheme();
+  const loadedThemeRef = useRef(theme);
   const [nowTick, setNowTick] = useState(Date.now());
   const { isMobile } = useViewport();
   const [sheetSnap, setSheetSnap] = useState("peek");
@@ -260,15 +263,82 @@ export function LiveTrackView() {
     return unsub;
   }, [sid]);
 
+  function ensureTrackLayers(m) {
+    if (!m) return;
+    if (!m.getSource("planned-route")) {
+      m.addSource("planned-route", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+    }
+    if (!m.getLayer("planned-route-line")) {
+      m.addLayer({
+        id: "planned-route-line",
+        type: "line",
+        source: "planned-route",
+        paint: {
+          "line-color": "#22c55e",
+          "line-width": 4,
+          "line-opacity": 0.65,
+          "line-dasharray": [2, 2],
+        },
+      });
+    }
+    if (!m.getSource("live-trail")) {
+      m.addSource("live-trail", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+    }
+    if (!m.getLayer("live-trail-glow")) {
+      m.addLayer({
+        id: "live-trail-glow",
+        type: "line",
+        source: "live-trail",
+        paint: {
+          "line-color": "#fb7185",
+          "line-width": 9,
+          "line-opacity": 0.28,
+        },
+      });
+    }
+    if (!m.getLayer("live-trail-line")) {
+      m.addLayer({
+        id: "live-trail-line",
+        type: "line",
+        source: "live-trail",
+        paint: {
+          "line-color": "#fb7185",
+          "line-width": 4,
+        },
+      });
+    }
+    const snap = snapshotRef.current;
+    if (snap?.trail?.length >= 2) {
+      m.getSource("live-trail")?.setData({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: snap.trail },
+      });
+    }
+    if (snap?.routeCoords?.length >= 2) {
+      m.getSource("planned-route")?.setData({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: snap.routeCoords },
+      });
+    }
+  }
+
   useEffect(() => {
     if (!mapEl.current) return;
     const ac = new AbortController();
     let m;
     let resizeObs;
+    const initTheme = theme;
     (async () => {
       try {
-        const style = await mapStyle(ac.signal);
+        const style = await mapStyle(ac.signal, initTheme);
         if (ac.signal.aborted) return;
+        loadedThemeRef.current = initTheme;
         m = new maplibregl.Map({
           container: mapEl.current,
           style,
@@ -281,52 +351,14 @@ export function LiveTrackView() {
         resizeObs = new ResizeObserver(() => m.resize());
         resizeObs.observe(mapEl.current);
         m.on("load", () => {
-          m.addSource("planned-route", {
-            type: "geojson",
-            data: { type: "FeatureCollection", features: [] },
-          });
-          m.addLayer({
-            id: "planned-route-line",
-            type: "line",
-            source: "planned-route",
-            paint: {
-              "line-color": "#22c55e",
-              "line-width": 4,
-              "line-opacity": 0.65,
-              "line-dasharray": [2, 2],
-            },
-          });
-
-          m.addSource("live-trail", {
-            type: "geojson",
-            data: { type: "FeatureCollection", features: [] },
-          });
-          m.addLayer({
-            id: "live-trail-glow",
-            type: "line",
-            source: "live-trail",
-            paint: {
-              "line-color": "#fb7185",
-              "line-width": 9,
-              "line-opacity": 0.28,
-            },
-          });
-          m.addLayer({
-            id: "live-trail-line",
-            type: "line",
-            source: "live-trail",
-            paint: {
-              "line-color": "#fb7185",
-              "line-width": 4,
-            },
-          });
+          ensureTrackLayers(m);
 
           const el = document.createElement("div");
           el.className = "lt-pulse-pin";
           el.innerHTML = '<span class="lt-pin-ring"></span><span class="lt-pin-core"></span>';
           const marker = new maplibregl.Marker({ element: el });
-          if (snapshot.coords) {
-            marker.setLngLat(snapshot.coords).addTo(m);
+          if (snapshotRef.current.coords) {
+            marker.setLngLat(snapshotRef.current.coords).addTo(m);
           }
           markerRef.current = marker;
           setMapReady(true);
@@ -343,6 +375,27 @@ export function LiveTrackView() {
       m?.remove();
     };
   }, []);
+
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return undefined;
+    if (loadedThemeRef.current === theme) return undefined;
+    const ac = new AbortController();
+    const m = mapRef.current;
+    (async () => {
+      try {
+        const nextStyle = await mapStyle(ac.signal, theme);
+        if (ac.signal.aborted || !mapRef.current) return;
+        loadedThemeRef.current = theme;
+        m.once("style.load", () => {
+          if (!ac.signal.aborted) ensureTrackLayers(m);
+        });
+        m.setStyle(nextStyle);
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => ac.abort();
+  }, [mapReady, theme]);
 
   useEffect(() => {
     if (!mapReady || !mapRef.current || !snapshot.coords) return;
